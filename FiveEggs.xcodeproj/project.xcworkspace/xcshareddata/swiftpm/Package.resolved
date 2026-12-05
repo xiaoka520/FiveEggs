@@ -1,0 +1,24 @@
+{
+  "originHash" : "25d7a65f524bdcb5bd264c1a06b50f4ec0647e8ead54b6d59455efec078b6d74",
+  "pins" : [
+    {
+      "identity" : "swiftsoup",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/scinfu/SwiftSoup.git",
+      "state" : {
+        "revision" : "83ccafb50878ed7ea8886f4a3b107fa4caece252",
+        "version" : "2.14.5"
+      }
+    },
+    {
+      "identity" : "wustfoundation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/xiaoka520/WUSTFoundation.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "dfa626a383c494f7f1f43f68906d679730cc0ce2"
+      }
+    }
+  ],
+  "version" : 3
+}

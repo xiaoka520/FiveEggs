@@ -1,0 +1,98 @@
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+typealias FiveEggsPlatformView = NSViewRepresentable
+#else
+import UIKit
+typealias FiveEggsPlatformView = UIViewRepresentable
+#endif
+
+extension View {
+    @ViewBuilder
+    func fiveEggsInlineTitle() -> some View {
+        #if os(macOS)
+        self
+            .navigationBarBackButtonHidden()
+            .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
+                FiveEggsBackButton()
+                    .padding(.leading, 12)
+                    .padding(.vertical, 8)
+            }
+        #else
+        navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    /// 以 sheet 呈现的页面用这个：sheet 自带关闭方式，不要再加「上一级」。
+    @ViewBuilder
+    func fiveEggsSheetTitle() -> some View {
+        #if os(macOS)
+        self
+        #else
+        navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    @ViewBuilder
+    func fiveEggsNoCapitalization() -> some View {
+        #if os(macOS)
+        self
+        #else
+        textInputAutocapitalization(.never)
+        #endif
+    }
+}
+
+#if os(macOS)
+/// 页面顶部左侧的「上一级」。只用于二级页面，根页面不调用 `fiveEggsInlineTitle()`。
+private struct FiveEggsBackButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button {
+            dismiss()
+        } label: {
+            Label("上一级", systemImage: "chevron.backward")
+        }
+        .labelStyle(.iconOnly)
+        .help("返回上一级")
+    }
+}
+#endif
+
+extension Color {
+    #if os(macOS)
+    static var fiveEggsSystemGroupedBackground: Color { Color(nsColor: .windowBackgroundColor) }
+    static var fiveEggsSecondarySystemGroupedBackground: Color { Color(nsColor: .controlBackgroundColor) }
+    static var fiveEggsTertiarySystemFill: Color { Color.primary.opacity(0.07) }
+    static var fiveEggsSeparator: Color { Color(nsColor: .separatorColor) }
+    #else
+    static var fiveEggsSystemGroupedBackground: Color { Color(uiColor: .systemGroupedBackground) }
+    static var fiveEggsSecondarySystemGroupedBackground: Color { Color(uiColor: .secondarySystemGroupedBackground) }
+    static var fiveEggsTertiarySystemFill: Color { Color(uiColor: .tertiarySystemFill) }
+    static var fiveEggsSeparator: Color { Color(uiColor: .separator) }
+    #endif
+}
+
+extension View {
+    @ViewBuilder
+    func fiveEggsGroupedList() -> some View {
+        #if os(macOS)
+        listStyle(.inset).fiveEggsListBackground()
+        #else
+        listStyle(.insetGrouped).fiveEggsListBackground()
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func fiveEggsSettingsForm() -> some View {
+        #if os(macOS)
+        formStyle(.grouped).fiveEggsListBackground()
+        #else
+        fiveEggsListBackground()
+        #endif
+    }
+}

@@ -1,0 +1,713 @@
+//
+//  MeView.swift
+//  FiveEggs
+//
+//  Created by 曹恩铭 on 2026/11/28.
+//
+
+import CoreImage
+import SwiftUI
+import WUSTFoundation
+#if os(iOS)
+import UIKit
+#endif
+
+struct MeView: View {
+    let student: StudentProfile
+    @Binding var avatar: StudentAvatar?
+    @Binding var theme: AppTheme
+    @Binding var showsIdentityCode: Bool
+    let campus: CampusSession?
+    let onReauthenticate: () -> Void
+    let onSignOut: () -> Void
+    var isDemo = false
+
+    #if os(macOS)
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var nickname: String?
+    @State private var showsStudentInfo = false
+
+    private var displayName: String {
+        if let name = nickname?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        let name = student.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? String(localized: "校园账号") : name
+    }
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            profileNavigation
+                .frame(maxHeight: .infinity)
+            Divider()
+            desktopFooter
+        }
+        .frame(width: 540, height: 525)
+        .background(AppPaletteBackground())
+        #else
+        profileNavigation
+        #endif
+    }
+
+    private var demoSettings: some View {
+        SettingView(theme: $theme, studentID: "fiveeggs-review")
+    }
+
+    private var profileNavigation: some View {
+        NavigationStack {
+            profileContent
+                .navigationTitle("我")
+                .navigationDestination(isPresented: $showsStudentInfo) {
+                    StudentInfoView(student: student, avatar: $avatar)
+                }
+                .sheet(isPresented: $showsIdentityCode) {
+                    if let campus {
+                        CampusIdentityCodeView(campus: campus, student: student, avatar: avatar,
+                                               onReauthenticate: onReauthenticate)
+                    } else if isDemo {
+                        CampusIdentityCodePreview()
+                    }
+                }
+                .task(id: scenePhase) {
+                    guard scenePhase == .active else { return }
+                    _ = try? await campus?.loadIdentityCode()
+                }
+                .task {
+                    guard let campus else { return }
+                    do {
+                        let name = try await campus.request { try await $0.fetchStudentNickname() }
+                        try Task.checkCancellation()
+                        nickname = name
+                    } catch {
+                        // Keep the last available display name when a refresh fails.
+                    }
+                }
+            #if !os(macOS)
+                .safeAreaInset(edge: .bottom) {
+                    TwoTapConfirmationButton("退出登录", confirmation: "再次点击退出登录",
+                                             systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        onSignOut()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .tint(.red)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+                    .background(AppPaletteBackground())
+                }
+            #endif
+
+        }
+    }
+
+    @ViewBuilder
+    private var profileContent: some View {
+        #if os(macOS)
+        desktopProfile
+        #else
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Button {
+                        showsStudentInfo = true
+                    } label: {
+                        HStack(spacing: 16) {
+                            StudentAvatarView(avatar: avatar, size: 56)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(displayName).font(.title3.bold())
+                                Text("学号 \(student.studentID)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+
+                    Button {
+                        showsIdentityCode = true
+                    } label: {
+                        Image(systemName: "qrcode")
+                            .font(.title2)
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("校园身份二维码")
+                    .disabled(campus == nil && !isDemo)
+                }
+                .padding(.vertical, 12)
+            }
+
+            Section {
+                NavigationLink {
+                    if isDemo {
+                        demoSettings
+                    } else {
+                        SettingView(theme: $theme, cache: CampusCache(studentID: student.studentID),
+                                    studentID: student.studentID)
+                    }
+                } label: {
+                    Label("设置", systemImage: "gearshape")
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    AboutView()
+                } label: {
+                    Label {
+                        Text("关于五颗蛋")
+                    } icon: {
+                        appIcon(size: 22)
+                    }
+                }
+            }
+        }
+        .fiveEggsGroupedList()
+        #endif
+    }
+
+    private func appIcon(size: CGFloat) -> some View {
+        Image("AppIconDisplay")
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(.rect(cornerRadius: size * 0.23))
+            .accessibilityHidden(true)
+    }
+
+    #if os(macOS)
+    private var desktopProfile: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                VStack(spacing: 10) {
+                    StudentAvatarView(avatar: avatar, size: 84)
+                        .overlay { Circle().strokeBorder(Color.primary.opacity(0.1)) }
+                        .accessibilityHidden(true)
+                    Text(displayName)
+                        .font(.system(size: 29, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("学号 \(student.studentID)")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+
+                    HStack(spacing: 10) {
+                        Button("个人资料", systemImage: "person.text.rectangle") { showsStudentInfo = true }
+                            .buttonStyle(.bordered)
+                        Button("校园码", systemImage: "qrcode") { showsIdentityCode = true }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(campus == nil && !isDemo)
+                    }
+                    .controlSize(.large)
+                    .padding(.top, 6)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 26)
+                .background {
+                    let tones = avatar?.tones ?? []
+                    let accent = Color.accentColor
+                    RoundedRectangle(cornerRadius: 22)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    (tones.first ?? accent).opacity(colorScheme == .dark ? 0.24 : 0.15),
+                                    (tones.dropFirst().first ?? accent).opacity(colorScheme == .dark ? 0.08 : 0.04)
+                                ],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            )
+                        )
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.09))
+                        .allowsHitTesting(false)
+                }
+
+                VStack(spacing: 0) {
+                    if isDemo {
+                        NavigationLink {
+                            demoSettings
+                        } label: {
+                            desktopRow("设置", symbol: "gearshape", trailingSymbol: "chevron.right")
+                        }
+                    } else {
+                        SettingsLink {
+                            desktopRow("设置", symbol: "gearshape", trailingSymbol: "arrow.up.right")
+                        }
+                    }
+                    Divider().padding(.leading, 54)
+                    NavigationLink {
+                        AboutView()
+                    } label: {
+                        desktopRow("关于五颗蛋", symbol: nil, trailingSymbol: "chevron.right")
+                    }
+                }
+                .buttonStyle(.plain)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.09))
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 21)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(AppPaletteBackground())
+    }
+
+    private func desktopRow(_ title: LocalizedStringKey, symbol: String?, trailingSymbol: String) -> some View {
+        HStack(spacing: 12) {
+            Group {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                } else {
+                    appIcon(size: 25)
+                }
+            }
+            .frame(width: 26)
+            .accessibilityHidden(true)
+            Text(title).font(.body.weight(.medium))
+            Spacer(minLength: 8)
+            Image(systemName: trailingSymbol)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 15)
+        .frame(minHeight: 50)
+        .contentShape(Rectangle())
+    }
+
+    private var desktopFooter: some View {
+        HStack {
+            TwoTapConfirmationButton("退出登录", confirmation: "再次点击退出登录",
+                                     systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                dismiss()
+                onSignOut()
+            }
+            .foregroundStyle(.red)
+            .buttonStyle(.plain)
+            Spacer()
+            Button("关闭") { dismiss() }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+        }
+        .controlSize(.large)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .background(AppPaletteBackground())
+    }
+    #endif
+
+}
+
+private enum IdentityCodeFailure {
+    case authentication
+    case unavailable
+}
+
+private struct CampusIdentityCodeView: View {
+    let campus: CampusSession
+    let student: StudentProfile
+    let avatar: StudentAvatar?
+    let onReauthenticate: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var code: CampusIdentityCode?
+    @State private var failure: IdentityCodeFailure?
+    @State private var verification: SecondaryVerificationModel?
+    @State private var retry = 0
+    @State private var manualRefreshRequested = false
+
+    init(campus: CampusSession, student: StudentProfile, avatar: StudentAvatar?,
+         onReauthenticate: @escaping () -> Void) {
+        self.campus = campus
+        self.student = student
+        self.avatar = avatar
+        self.onReauthenticate = onReauthenticate
+        _code = State(initialValue: campus.cachedIdentityCode)
+    }
+
+    var body: some View {
+        IdentityPassSheet {
+            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                let now = max(context.date, .now)
+                let valid = scenePhase == .active ? code.flatMap { $0.expiresAt > now ? $0 : nil } : nil
+                IdentityPassCard(student: student, avatar: avatar, code: valid, now: now,
+                                 failure: scenePhase == .active ? failure : nil,
+                                 isLoading: campus.pendingVerification == nil) {
+                    requestManualRefresh()
+                } signIn: {
+                    dismiss()
+                    onReauthenticate()
+                }
+            }
+        } close: {
+            dismiss()
+        } refresh: {
+            requestManualRefresh()
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, idealWidth: 440, minHeight: 470, idealHeight: 590)
+        #else
+        .presentationDetents([.large])
+        #endif
+        #if os(iOS)
+        .background {
+            IdentityCodeBrightness(isActive: scenePhase == .active && verification == nil)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        #endif
+        .privacySensitive()
+        .sheet(item: $verification) { model in
+            SecondaryVerificationView(model: model)
+        }
+        .onChange(of: campus.requestedVerification?.id, initial: true) {
+            verification = campus.requestedVerification
+        }
+        .task(id: scenePhase == .active ? retry : nil) { await refreshWhileActive() }
+    }
+
+    private func requestManualRefresh() {
+        campus.retryFailedRecovery()
+        manualRefreshRequested = true
+        retry += 1
+    }
+
+    private func refreshWhileActive() async {
+        guard scenePhase == .active, !Task.isCancelled else { return }
+        let isManual = manualRefreshRequested
+        manualRefreshRequested = false
+        failure = nil
+        do {
+            var current = try await CampusSession.$isManualRefresh.withValue(isManual) {
+                do {
+                    return try await campus.loadIdentityCode(refreshing: isManual ? code : nil)
+                } catch is SecondaryVerificationRequired where isManual {
+                    // A concurrent automatic request may have been waiting on the same request.
+                    return try await campus.loadIdentityCode(refreshing: code)
+                }
+            }
+            while true {
+                try Task.checkCancellation()
+                code = current
+                let lifetime = current.expiresAt.timeIntervalSince(current.fetchedAt)
+                let lead = min(5, lifetime / 4)
+                try await Task.sleep(for: .seconds(max(0, current.expiresAt.timeIntervalSinceNow - lead)))
+                do {
+                    current = try await campus.loadIdentityCode(refreshing: current)
+                } catch {
+                    try Task.checkCancellation()
+                    guard current.expiresAt > .now else { throw error }
+                    try await Task.sleep(for: .seconds(max(0, current.expiresAt.timeIntervalSinceNow)))
+                    current = try await campus.loadIdentityCode(refreshing: current)
+                }
+            }
+        } catch is SecondaryVerificationRequired {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            switch error {
+            case WUSTLoginClientError.notAuthenticated,
+                 PersonalCenterError.authenticationRequired, PersonalCenterError.unexpectedStatusCode(401):
+                failure = .authentication
+            default:
+                failure = .unavailable
+            }
+        }
+    }
+}
+
+#if os(iOS)
+private struct IdentityCodeBrightness: UIViewRepresentable {
+    let isActive: Bool
+
+    func makeUIView(context: Context) -> BrightnessView {
+        BrightnessView()
+    }
+
+    func updateUIView(_ view: BrightnessView, context: Context) {
+        view.isActive = isActive
+    }
+
+    static func dismantleUIView(_ view: BrightnessView, coordinator: ()) {
+        view.isActive = false
+    }
+
+    final class BrightnessView: UIView {
+        var isActive = false {
+            didSet { updateBrightness() }
+        }
+
+        private var previousBrightness: (screen: UIScreen, value: CGFloat)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateBrightness()
+        }
+
+        private func updateBrightness() {
+            let screen = isActive ? window?.windowScene?.screen : nil
+            if let previous = previousBrightness, previous.screen !== screen {
+                previous.screen.brightness = previous.value
+                previousBrightness = nil
+            }
+            if let screen, previousBrightness == nil {
+                previousBrightness = (screen, screen.brightness)
+                screen.brightness = 1
+            }
+        }
+    }
+}
+#endif
+
+private struct IdentityPassSheet<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    let close: () -> Void
+    var refresh: (() -> Void)? = nil
+
+    var body: some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: 380)
+                .padding(24)
+                .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Text("校园身份码")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .overlay(alignment: .leading) {
+                    Button("关闭", action: close)
+                        .buttonStyle(.bordered)
+                        .keyboardShortcut(.cancelAction)
+                        .padding(.leading, 24)
+                }
+                .overlay(alignment: .trailing) {
+                    if let refresh {
+                        Button("刷新校园身份码", systemImage: "arrow.clockwise", action: refresh)
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.bordered)
+                            .padding(.trailing, 24)
+                    }
+                }
+                .padding(.top, 8)
+                .background(.regularMaterial)
+        }
+        .background {
+            Color.fiveEggsSystemGroupedBackground
+                .overlay(alignment: .top) {
+                    LinearGradient(colors: [Color.indigo.opacity(0.16), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 450)
+                }
+                .ignoresSafeArea()
+        }
+    }
+}
+
+private struct IdentityPassCard: View {
+    @Environment(\.appPalette) private var palette
+    let student: StudentProfile
+    let avatar: StudentAvatar?
+    let code: CampusIdentityCode?
+    let now: Date
+    let failure: IdentityCodeFailure?
+    var isLoading = true
+    let retry: () -> Void
+    let signIn: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 18) {
+                Label {
+                    sceneTitle
+                        .lineLimit(2)
+                } icon: {
+                    Image(systemName: "checkmark.shield")
+                        .accessibilityHidden(true)
+                }
+                .font(.headline)
+                .foregroundStyle(.white)
+
+                codeSurface
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 264)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity)
+            .background {
+                LinearGradient(colors: [
+                    Color(red: 0.24, green: 0.21, blue: 0.52),
+                    Color(red: 0.12, green: 0.13, blue: 0.30)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            .clipShape(.rect(cornerRadius: 28))
+            .shadow(color: .indigo.opacity(0.16), radius: 16, y: 8)
+
+            HStack(spacing: 12) {
+                StudentAvatarView(avatar: avatar, size: 42)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(student.name).font(.headline)
+                    Text("学号 \(student.studentID)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .background(.background, in: .rect(cornerRadius: 20))
+            .accessibilityElement(children: .combine)
+
+            Text("请将二维码对准闸机扫码口")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private var sceneTitle: Text {
+        guard let name = code?.sceneName, !name.isEmpty else { return Text("扫码通行") }
+        return Text(verbatim: name)
+    }
+
+    private var codeSurface: some View {
+        RoundedRectangle(cornerRadius: 18)
+            .fill(Color.white)
+            .overlay {
+                if let code {
+                    Image(code.image, scale: 1, label: Text("校园身份二维码"))
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .padding(16)
+                } else if let failure {
+                    let message: LocalizedStringKey = failure == .authentication ? "学校登录已过期" : "暂时无法获取二维码"
+                    let action: LocalizedStringKey = failure == .authentication ? "重新登录" : "重试"
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.title2)
+                            .accessibilityHidden(true)
+                        Text(message)
+                            .font(.subheadline)
+                            .multilineTextAlignment(.center)
+                        Button(action, action: failure == .authentication ? signIn : retry)
+                            .buttonStyle(.bordered)
+                            .tint(palette.accent(in: .light))
+                    }
+                    .padding(8)
+                    .foregroundStyle(Color.black.opacity(0.82))
+                    .environment(\.colorScheme, .light)
+                } else if isLoading {
+                    ProgressView("正在获取二维码")
+                        .font(.subheadline)
+                        .environment(\.colorScheme, .light)
+                }
+            }
+            .overlay {
+                if let code {
+                    countdownBorder(for: code)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let code {
+                    countdownLabel(for: code)
+                }
+            }
+    }
+
+    private func countdownBorder(for code: CampusIdentityCode) -> some View {
+        let outline = RoundedRectangle(cornerRadius: 21)
+        let lifetime = code.expiresAt.timeIntervalSince(code.fetchedAt)
+
+        return outline.stroke(.white.opacity(0.25), lineWidth: 3)
+            .overlay {
+                TimelineView(.animation) { context in
+                    let remaining = max(0, code.expiresAt.timeIntervalSince(context.date))
+                    let fraction = lifetime > 0 ? min(1, remaining / lifetime) : 0
+                    outline.trim(from: 0, to: fraction)
+                        .stroke(countdownTint(remaining: remaining),
+                                style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                }
+            }
+            .padding(-3)
+    }
+
+    private func countdownLabel(for code: CampusIdentityCode) -> some View {
+        let remaining = max(0, code.expiresAt.timeIntervalSince(now))
+        let seconds = Int(ceil(remaining))
+
+        return Text("\(seconds) 秒")
+            .font(.footnote.weight(.medium).monospacedDigit())
+            .foregroundStyle(countdownTint(remaining: remaining))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(Color(red: 0.16, green: 0.15, blue: 0.36), in: Capsule())
+            .visualEffect { content, geometry in
+                content.offset(y: geometry.size.height / 2 + 3)
+            }
+            .accessibilityLabel("剩余 \(seconds) 秒")
+    }
+
+    private func countdownTint(remaining: TimeInterval) -> Color {
+        remaining <= 10 ? Color(red: 1, green: 0.78, blue: 0.49) : Color(red: 0.72, green: 0.78, blue: 1)
+    }
+}
+
+#if DEBUG
+#Preview {
+    @Previewable @State var theme: AppTheme = .system
+    MeView(student: .preview, avatar: .constant(nil), theme: $theme, showsIdentityCode: .constant(false), campus: nil,
+           onReauthenticate: {}, onSignOut: {})
+}
+
+#endif
+
+private struct CampusIdentityCodePreview: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var sample = Self.makeSample()
+
+    var body: some View {
+        IdentityPassSheet {
+            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                let code = sample.expiresAt > context.date ? sample : nil
+                IdentityPassCard(student: .demo, avatar: nil, code: code, now: context.date,
+                                 failure: nil, retry: {}, signIn: {})
+            }
+        } close: { dismiss() }
+    }
+
+    private static func makeSample() -> CampusIdentityCode {
+        let filter = CIFilter(name: "CIQRCodeGenerator")!
+        filter.setValue(Data("FiveEggs preview".utf8), forKey: "inputMessage")
+        let scaled = filter.outputImage!.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
+        let image = CIContext().createCGImage(scaled, from: scaled.extent)!
+        return CampusIdentityCode(image: image, sceneName: "图书馆门禁",
+                                  fetchedAt: .now.addingTimeInterval(-18), expiresAt: .now.addingTimeInterval(42))
+    }
+}
+
+#if DEBUG
+#Preview("校园身份码") {
+    CampusIdentityCodePreview()
+}
+#endif

@@ -1,0 +1,165 @@
+import Foundation
+import WidgetKit
+#if os(watchOS)
+import RelevanceKit
+#endif
+
+struct CampusWidgetEvent: Equatable {
+    let name: String
+    let location: String?
+    let start: Date?
+    let end: Date?
+    var detail: String? = nil
+}
+
+struct CampusWidgetEntry: TimelineEntry {
+    let date: Date
+    let kind: CampusWidgetKind
+    let events: [CampusWidgetEvent]
+    let todayCourses: [CampusWidgetEvent]
+    let hasData: Bool
+    let relevance: TimelineEntryRelevance?
+
+    var first: CampusWidgetEvent? { events.first }
+}
+
+struct CampusWidgetProvider: TimelineProvider {
+    let kind: CampusWidgetKind
+    private let calendar = WatchSnapshot.calendar
+
+    func placeholder(in context: Context) -> CampusWidgetEntry {
+        preview()
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (CampusWidgetEntry) -> Void) {
+        completion(context.isPreview ? preview() : entry(at: .now, data: CampusWidgetStore.read()))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<CampusWidgetEntry>) -> Void) {
+        completion(timeline(at: .now, data: CampusWidgetStore.read()))
+    }
+
+    func timeline(at now: Date, data: CampusWidgetData?) -> Timeline<CampusWidgetEntry> {
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        let dayAfterTomorrow = calendar.date(byAdding: .day, value: 1, to: tomorrow)!
+        let events = allEvents(around: now, data: data)
+        let changes = events.flatMap { event in
+            [event.start, event.end, displayUntil(event), relevanceWindow(event)?.start]
+                .compactMap { $0 }
+        }
+        let dates = Set([now, tomorrow] + changes.filter { now < $0 && $0 < dayAfterTomorrow }).sorted()
+        let entries = dates.map { entry(at: $0, data: data) }
+        return Timeline(entries: entries, policy: .after(dayAfterTomorrow))
+    }
+
+    func entry(at date: Date, data: CampusWidgetData?) -> CampusWidgetEntry {
+        let events = allEvents(around: date, data: data)
+            .filter { displayUntil($0).map { $0 > date } ?? false }
+        let today = courses(on: date, schedule: data?.schedule)
+        let relevanceEnd = events.compactMap(relevanceWindow).filter { $0.start <= date && date < $0.end }.map(\.end).max()
+        let relevance = relevanceEnd.map {
+            TimelineEntryRelevance(score: kind == .exams ? 100 : 75, duration: max(0, $0.timeIntervalSince(date)))
+        }
+        let hasData = switch kind {
+        case .timetable: data?.schedule != nil
+        case .exams: data?.exams != nil
+        case .laundry: data?.washers != nil
+        }
+        return CampusWidgetEntry(date: date, kind: kind, events: events,
+                                 todayCourses: today, hasData: hasData, relevance: relevance)
+    }
+
+    #if os(watchOS)
+    func relevance() async -> WidgetRelevance<Void> {
+        let now = Date.now
+        let upcoming = allEvents(around: now, data: CampusWidgetStore.read())
+            .compactMap(relevanceWindow)
+            .filter { $0.end > now && $0.start < now.addingTimeInterval(48 * 3600) }
+        return WidgetRelevance(upcoming.map { window in
+            if #available(watchOS 26, *) {
+                return WidgetRelevanceAttribute(context: .date(interval: window, kind: .scheduled))
+            }
+            return legacyRelevance(for: window)
+        })
+    }
+
+    @available(watchOS, introduced: 11, deprecated: 26)
+    private func legacyRelevance(for window: DateInterval) -> WidgetRelevanceAttribute<Void> {
+        WidgetRelevanceAttribute(context: .date(from: window.start, to: window.end))
+    }
+    #endif
+
+    private func allEvents(around date: Date, data: CampusWidgetData?) -> [CampusWidgetEvent] {
+        switch kind {
+        case .timetable:
+            let day = calendar.startOfDay(for: date)
+            return (0...7).flatMap { offset in
+                courses(on: calendar.date(byAdding: .day, value: offset, to: day)!, schedule: data?.schedule)
+            }
+        case .exams:
+            return (data?.exams ?? []).compactMap { exam in
+                guard let start = exam.start else { return nil }
+                let location = [exam.campus, exam.location].compactMap { $0 }.joined(separator: " · ")
+                return CampusWidgetEvent(name: exam.name, location: location.isEmpty ? nil : location,
+                                         start: start, end: exam.end ?? start)
+            }
+            .sorted { ($0.start ?? .distantFuture, $0.name) < ($1.start ?? .distantFuture, $1.name) }
+        case .laundry:
+            return (data?.washers ?? []).compactMap { washer in
+                guard let end = washer.estimatedEnd else { return nil }
+                return CampusWidgetEvent(name: washer.name, location: washer.location, start: nil, end: end)
+            }
+            .sorted { ($0.end ?? .distantFuture, $0.name) < ($1.end ?? .distantFuture, $1.name) }
+        }
+    }
+
+    private func courses(on date: Date, schedule: WatchSnapshot.Schedule?) -> [CampusWidgetEvent] {
+        let day = calendar.startOfDay(for: date)
+        return (schedule?.courses(on: day) ?? []).map { course in
+            let start = course.startMinute.map { day.addingTimeInterval(Double($0) * 60) }
+            // Older phone snapshots carry the end as part of the display range.
+            let endMinute = course.endMinute ?? course.time?.split(separator: "–").last.flatMap { part -> Int? in
+                let time = part.split(separator: ":").compactMap { Int($0) }
+                guard time.count == 2, (0..<24).contains(time[0]), (0..<60).contains(time[1]) else { return nil }
+                return time[0] * 60 + time[1]
+            }
+            let end = endMinute.map { day.addingTimeInterval(Double($0) * 60) }
+            return CampusWidgetEvent(name: course.name, location: course.location, start: start,
+                                     end: end ?? start, detail: course.time ?? course.sections)
+        }
+    }
+
+    private func displayUntil(_ event: CampusWidgetEvent) -> Date? {
+        event.end.map { kind == .laundry ? $0.addingTimeInterval(10 * 60) : $0 }
+    }
+
+    private func relevanceWindow(_ event: CampusWidgetEvent) -> DateInterval? {
+        let lead: TimeInterval = switch kind {
+        case .timetable: 20 * 60
+        case .exams: 60 * 60
+        case .laundry: 3 * 60
+        }
+        guard let anchor = kind == .laundry ? event.end : event.start else { return nil }
+        let start = anchor.addingTimeInterval(-lead)
+        let end = kind == .laundry ? anchor.addingTimeInterval(10 * 60) : anchor.addingTimeInterval(5 * 60)
+        return DateInterval(start: start, end: end)
+    }
+
+    private func preview() -> CampusWidgetEntry {
+        let now = Date.now
+        let start = now.addingTimeInterval(25 * 60)
+        let end = start.addingTimeInterval(95 * 60)
+        let events: [CampusWidgetEvent] = switch kind {
+        case .timetable:
+            [.init(name: "高等数学", location: "教一楼 305", start: start, end: end),
+             .init(name: "大学英语", location: "教二楼 408", start: end.addingTimeInterval(1200), end: nil),
+             .init(name: "大学物理", location: "教一楼 204", start: end.addingTimeInterval(8100), end: nil)]
+        case .exams:
+            [.init(name: "大学物理", location: "黄家湖 · 教一楼 204", start: start, end: end)]
+        case .laundry:
+            [.init(name: "07 号洗衣机", location: "北苑洗衣房", start: nil, end: start)]
+        }
+        return CampusWidgetEntry(date: now, kind: kind, events: events,
+                                 todayCourses: kind == .timetable ? events : [], hasData: true, relevance: nil)
+    }
+}

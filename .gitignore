@@ -1,0 +1,14 @@
+.DS_Store
+/build/
+/.build/
+/DerivedData/
+/tmp/
+*.xcuserstate
+**/xcuserdata/
+*.profraw
+*.profdata
+*.xcresult
+/-
+# Local research with account/device/order details; not application sources.
+/docs/qiekj-research.md
+/docs/qiekj-usage.md

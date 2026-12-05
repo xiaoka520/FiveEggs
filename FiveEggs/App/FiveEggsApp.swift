@@ -1,0 +1,477 @@
+//
+//  FiveEggsApp.swift
+//  FiveEggs
+//
+//  Created by 曹恩铭 on 2026/11/27.
+//
+
+import CloudKit
+import SwiftUI
+import SwiftData
+import WUSTFoundation
+#if os(iOS)
+import UIKit
+#endif
+
+@main
+struct FiveEggsApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("appTheme") private var theme: AppTheme = .system
+    @AppStorage(AppPalette.storageKey) private var palette: AppPalette = .single
+    @AppStorage(CloudSync.enabledKey) private var cloudSyncEnabled = true
+    @State private var accountRuntime = FiveEggsRuntime.shared
+    @State private var widgetRoute: CampusWidgetKind?
+    @AppStorage(TimetableCampus.storageKey) private var timetableCampus: TimetableCampus = .huangjiahu
+
+    init() {
+        CloudSync.ensureDefaultEnabled()
+        #if os(iOS)
+        // Install the delegate on process launch, including a Watch Connectivity wake.
+        _ = FiveEggsRuntime.shared.watch
+        Task { await LaundryLiveActivities.stopReviewDemo() }
+        #endif
+    }
+
+    private struct CloudTaskID: Equatable {
+        let phase: ScenePhase
+        let enabled: Bool
+        let request: Int
+        let didLoadAccount: Bool
+        let studentID: String?
+    }
+
+    var body: some Scene {
+        mainWindow
+        #if os(macOS)
+        Settings {
+            NavigationStack {
+                SettingView(theme: $theme, cache: accountRuntime.session?.campus.cache,
+                            studentID: accountRuntime.session?.student.studentID)
+            }
+            .frame(minWidth: 480, idealWidth: 540, minHeight: 460, idealHeight: 560)
+            .environment(accountRuntime.cloudSync)
+            .fiveEggsPalette(palette)
+            .preferredColorScheme(theme.colorScheme)
+        }
+        .modelContainer(accountRuntime.accountContainer)
+        #endif
+    }
+
+    private var mainWindow: some Scene {
+        WindowGroup {
+            Group {
+                if let session = accountRuntime.session {
+                    StudentTabs(
+                        student: session.student,
+                        theme: $theme,
+                        widgetRoute: $widgetRoute,
+                        timetable: session.timetable,
+                        campus: session.campus,
+                        laundry: session.laundry,
+                        cachedAvatar: session.avatar,
+                        loadAvatar: { try await session.campus.request { try await $0.fetchStudentAvatar() } },
+                        onReauthenticate: accountRuntime.returnToLogin
+                    ) {
+                        accountRuntime.returnToLogin()
+                    }
+                    .task(id: scenePhase) {
+                        if scenePhase == .active { await session.campus.maintainWhileActive() }
+                    }
+                    #if !os(iOS)
+                    .task(id: scenePhase) {
+                        if scenePhase == .active { await accountRuntime.refreshCompanionData() }
+                    }
+                    #endif
+                } else if accountRuntime.didLoadAccount {
+                    LoginView(widgetRoute: $widgetRoute) { client, student, cachedAvatar in
+                        accountRuntime.openSession(student: student, avatar: cachedAvatar, client: client)
+                    }
+                } else {
+                    ProgressView("正在读取账号")
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 680, minHeight: 540)
+            #endif
+            .environment(accountRuntime.cloudSync)
+            .fiveEggsPalette(palette)
+            .preferredColorScheme(theme.colorScheme)
+            .task { accountRuntime.loadSavedAccount() }
+            .onOpenURL { url in
+                guard let destination = CampusWidgetKind(url: url) else { return }
+                accountRuntime.loadSavedAccount()
+                widgetRoute = destination
+            }
+            #if os(iOS)
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                accountRuntime.loadSavedAccount()
+                await accountRuntime.refreshCompanionData()
+            }
+            #endif
+            .onChange(of: timetableCampus) { accountRuntime.republishCompanionData() }
+            .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)) { _ in
+                accountRuntime.republishCompanionData()
+            }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                accountRuntime.loadSavedAccount()
+                accountRuntime.watch.refreshWhenActive()
+            }
+            #endif
+            .task(id: CloudTaskID(
+                phase: scenePhase, enabled: cloudSyncEnabled, request: accountRuntime.cloudSync.requestID,
+                didLoadAccount: accountRuntime.didLoadAccount, studentID: accountRuntime.session?.student.studentID
+            )) {
+                guard scenePhase == .active, cloudSyncEnabled, accountRuntime.didLoadAccount else { return }
+                let session = accountRuntime.session
+                await accountRuntime.cloudSync.maintainWhileActive(
+                    localAccount: session?.cloudAccount, timetable: session?.timetable,
+                    laundry: session?.laundry, cache: session?.campus.cache
+                )
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                if cloudSyncEnabled { accountRuntime.cloudSync.appleAccountChanged() }
+            }
+        }
+        .modelContainer(accountRuntime.accountContainer)
+        #if os(macOS)
+        .defaultSize(width: 1080, height: 720)
+        #endif
+    }
+}
+
+@MainActor
+@Observable
+final class FiveEggsRuntime {
+    static let shared = FiveEggsRuntime()
+    private static let restoreKey = "restoreCampusSession"
+    private(set) var didLoadAccount = false
+    private(set) var session: Session?
+    let cloudSync = CloudSync()
+    private let widgets = CampusWidgetPublisher()
+    private var reviewCompanion: CompanionDataSource?
+
+    func beginReviewDemo(timetable: TimetableModel) {
+        guard session == nil else { return }
+        let source = CompanionDataSource(reviewTimetable: timetable)
+        reviewCompanion = source
+        widgets.setSource(source)
+        #if os(iOS)
+        watch.setSource(source)
+        #endif
+    }
+
+    func endReviewDemo() {
+        guard reviewCompanion != nil else { return }
+        reviewCompanion = nil
+        widgets.setSource(session?.companionData)
+        #if os(iOS)
+        watch.setSource(session?.companionData)
+        Task { await LaundryLiveActivities.stopReviewDemo() }
+        #endif
+    }
+
+    func setReviewWasherEnd(_ end: Date?) -> Bool {
+        guard let reviewCompanion else { return false }
+        reviewCompanion.demoWasherEnd = end
+        return true
+    }
+
+    #if os(iOS)
+    @ObservationIgnored lazy var watch = WatchCompanion { [weak self] in self?.loadSavedAccount() }
+    #endif
+
+    struct Session {
+        let campus: CampusSession
+        let student: StudentProfile
+        let avatar: StudentAvatar?
+        let timetable: TimetableModel
+        let laundry: LaundrySession
+        let cloudAccount: CloudAccount?
+        let companionData: CompanionDataSource
+    }
+
+    let accountContainer: ModelContainer = {
+        do {
+            return try ModelContainer(
+                for: WUSTAccount.self,
+                configurations: ModelConfiguration(cloudKitDatabase: .none)
+            )
+        } catch {
+            fatalError("Unable to open the account store: \(error)")
+        }
+    }()
+
+    func loadSavedAccount() {
+        guard !didLoadAccount else { return }
+        let shouldRestore = UserDefaults.standard.object(forKey: Self.restoreKey) as? Bool ?? true
+        #if os(iOS)
+        // A cold Watch Connectivity wake can occur while the phone's account data is locked.
+        if shouldRestore, !UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .active {
+            return
+        }
+        #endif
+        defer {
+            didLoadAccount = true
+            cloudSync.requestSync()
+            if session == nil {
+                widgets.setSource(nil)
+                #if os(iOS)
+                watch.setSource(nil)
+                #endif
+            }
+        }
+        guard shouldRestore else { return }
+        let context = accountContainer.mainContext
+        var query = FetchDescriptor<WUSTAccount>(sortBy: [
+            SortDescriptor(\WUSTAccount.lastLoginAt, order: .reverse),
+            SortDescriptor(\WUSTAccount.studentID)
+        ])
+        query.fetchLimit = 1
+        guard let account = try? context.fetch(query).first else { return }
+        let id = account.studentID
+        let student = (try? WUSTAccount.cachedProfile(studentID: id, in: context))
+            ?? StudentProfile(studentID: id)
+        let avatar = try? WUSTAccount.cachedAvatar(studentID: id, in: context)
+        openSession(student: student, avatar: avatar)
+    }
+
+    func openSession(student: StudentProfile, avatar: Data?, client: WUSTLoginClient? = nil) {
+        let context = accountContainer.mainContext
+        let campus = CampusSession(studentID: student.studentID, context: context, client: client)
+        let timetable = TimetableModel(session: campus) { [cloudSync] in
+            if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
+        }
+        let laundry = LaundrySession()
+        laundry.restore()
+        let companionData = CompanionDataSource(campus: campus, timetable: timetable, laundry: laundry)
+        session = Session(
+            campus: campus,
+            student: student,
+            avatar: StudentAvatar(data: avatar),
+            timetable: timetable,
+            laundry: laundry,
+            cloudAccount: try? WUSTAccount.cloudAccount(studentID: student.studentID, in: context),
+            companionData: companionData
+        )
+        if client != nil { UserDefaults.standard.set(true, forKey: Self.restoreKey) }
+        widgets.setSource(companionData)
+        #if os(iOS)
+        watch.setSource(companionData)
+        if client != nil { watch.refreshWhenActive() }
+        #endif
+        cloudSync.requestSync()
+    }
+
+    func refreshCompanionData() async {
+        #if os(iOS)
+        watch.refreshWhenActive()
+        #else
+        await session?.companionData.refresh(manual: false)
+        #endif
+    }
+
+    func republishCompanionData() {
+        guard didLoadAccount else { return }
+        widgets.republish()
+        #if os(iOS)
+        watch.republish()
+        #endif
+    }
+
+    func returnToLogin() {
+        UserDefaults.standard.set(false, forKey: Self.restoreKey)
+        session?.campus.close()
+        session = nil
+        widgets.setSource(nil)
+        #if os(iOS)
+        watch.setSource(nil)
+        #endif
+        cloudSync.requestSync()
+    }
+}
+
+struct StudentTabs: View {
+    @Environment(\.scenePhase) private var scenePhase
+    private let laundry: LaundrySession
+    @Environment(\.modelContext) private var modelContext
+    @Binding private var theme: AppTheme
+    @Binding private var widgetRoute: CampusWidgetKind?
+    @State private var toolRoute: CampusWidgetKind?
+    @State private var avatar: StudentAvatar?
+    @State private var didRefreshAvatar = false
+    @State private var selection: Destination = .timetable
+    @State private var showsIdentityCode = false
+    #if os(macOS)
+    @State private var showsProfile = false
+    #endif
+    /// Secondary verification the background session renewal needs a human to finish.
+    @State private var verification: SecondaryVerificationModel?
+
+    private let student: StudentProfile
+    private let timetable: TimetableModel
+    private let isDemo: Bool
+    private let campus: CampusSession?
+    private let loadAvatar: (() async throws -> Data?)?
+    private let onReauthenticate: () -> Void
+    private let onSignOut: () -> Void
+
+    init(
+        student: StudentProfile,
+        theme: Binding<AppTheme>,
+        widgetRoute: Binding<CampusWidgetKind?> = .constant(nil),
+        timetable: TimetableModel,
+        campus: CampusSession? = nil,
+        laundry: LaundrySession,
+        isDemo: Bool = false,
+        cachedAvatar: StudentAvatar? = nil,
+        loadAvatar: (() async throws -> Data?)? = nil,
+        onReauthenticate: (() -> Void)? = nil,
+        onSignOut: @escaping () -> Void
+    ) {
+        self.student = student
+        self.timetable = timetable
+        self.isDemo = isDemo
+        self.campus = campus
+        self.laundry = laundry
+        self.loadAvatar = loadAvatar
+        self.onReauthenticate = onReauthenticate ?? onSignOut
+        self.onSignOut = onSignOut
+        _theme = theme
+        _widgetRoute = widgetRoute
+        _avatar = State(initialValue: cachedAvatar)
+    }
+
+    private struct ActivityTaskID: Equatable {
+        let phase: ScenePhase
+        let orders: Set<String>
+    }
+
+    private enum Destination: Hashable {
+        case tools
+        case timetable
+        case profile
+    }
+
+    private var tools: some View {
+        CampusToolsView(campus: campus, onReauthenticate: onReauthenticate, laundry: laundry, isDemo: isDemo, widgetRoute: $toolRoute)
+    }
+
+    private var profile: some View {
+        MeView(student: student, avatar: $avatar, theme: $theme, showsIdentityCode: $showsIdentityCode, campus: campus,
+               onReauthenticate: onReauthenticate, onSignOut: onSignOut, isDemo: isDemo)
+    }
+
+    private var rootVerification: SecondaryVerificationModel? {
+        showsIdentityCode ? nil : campus?.requestedVerification
+    }
+
+    private var timetablePage: some View {
+        TimetableView(model: timetable, onSignOut: onReauthenticate)
+    }
+
+    @ViewBuilder
+    private var navigation: some View {
+        #if os(macOS)
+        Group {
+            if selection == .tools {
+                tools
+            } else {
+                timetablePage
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 4) {
+                    navigationButton("课表", icon: "calendar", isSelected: !showsProfile && selection == .timetable,
+                                     shortcut: "1") { selection = .timetable }
+                    navigationButton("工具", icon: "square.grid.2x2", isSelected: !showsProfile && selection == .tools,
+                                     shortcut: "2") { selection = .tools }
+                    navigationButton("我", icon: "person.crop.circle", isSelected: showsProfile,
+                                     shortcut: "3") { showsProfile = true }
+                }
+                .padding(4)
+                .background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(Color.fiveEggsSeparator.opacity(0.38)) }
+                .fixedSize()
+            }
+        }
+        .sheet(isPresented: $showsProfile) { profile }
+        #else
+        TabView(selection: $selection) {
+            Tab("工具", systemImage: "square.grid.2x2", value: .tools) { tools }
+            Tab("课表", systemImage: "calendar", value: .timetable) { timetablePage }
+            Tab("我", systemImage: "person.crop.circle", value: .profile) { profile }
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private func navigationButton(_ title: LocalizedStringKey, icon: String, isSelected: Bool,
+                                  shortcut: KeyEquivalent, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).accessibilityHidden(true)
+                Text(title)
+            }
+            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            .padding(.vertical, 5)
+            .padding(.horizontal, 13)
+            .background(isSelected ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(shortcut, modifiers: .command)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+    #endif
+
+    var body: some View {
+        navigation
+        .sheet(item: $verification) { model in
+            SecondaryVerificationView(model: model)
+        }
+        .onChange(of: rootVerification?.id, initial: true) {
+            verification = rootVerification
+        }
+        .onChange(of: widgetRoute, initial: true) {
+            guard let route = widgetRoute else { return }
+            #if os(macOS)
+            showsProfile = false
+            #endif
+            if route == .timetable {
+                toolRoute = nil
+                selection = .timetable
+            } else {
+                selection = .tools
+                toolRoute = route
+            }
+            widgetRoute = nil
+        }
+        #if os(iOS)
+        .task(id: ActivityTaskID(phase: scenePhase, orders: laundry.trackedOrderIDs)) {
+            guard !isDemo else { return }
+            laundry.restore()
+            if scenePhase == .active { await laundry.maintainActivities() }
+        }
+        #else
+        .task { if !isDemo { laundry.restore() } }
+        #endif
+        .task {
+            guard let loadAvatar, !didRefreshAvatar else { return }
+            do {
+                let data = try await loadAvatar()
+                try Task.checkCancellation()
+                let updatedAvatar = StudentAvatar(data: data)
+                guard data == nil || updatedAvatar != nil else { return }
+                avatar = updatedAvatar
+                try WUSTAccount.cacheAvatar(data, studentID: student.studentID, in: modelContext)
+                didRefreshAvatar = true
+            } catch {
+                // The cached avatar remains available when the request fails.
+            }
+        }
+    }
+}

@@ -1,0 +1,36 @@
+#if DEBUG
+import Foundation
+
+extension WatchSnapshot {
+    static var preview: Self {
+        let calendar = Self.calendar
+        let now = Date.now
+        let today = calendar.startOfDay(for: now)
+        let weekday = (calendar.component(.weekday, from: today) + 5) % 7 + 1
+        let monday = calendar.date(byAdding: .day, value: 1 - weekday, to: today) ?? today
+        return Self(sentAt: now, content: Content(
+            campusStatus: .ready,
+            schedule: Schedule(firstMonday: monday, totalWeeks: 18, courses: [
+                Course(name: "数据结构", location: "黄家湖 · 教四楼 402", weekday: weekday,
+                       weeks: [1], sections: "第 1、2 节", startMinute: 500, time: "08:20–10:00"),
+                Course(name: "大学物理", location: "黄家湖 · 教三楼 301", weekday: weekday,
+                       weeks: [1], sections: "第 5、6 节", startMinute: 840, time: "14:00–15:40"),
+            ]),
+            exams: [
+                Exam(name: "离散数学", time: "12月18日 14:00–16:00", start: now.addingTimeInterval(86400),
+                     end: now.addingTimeInterval(90_000), location: "教四楼 402", campus: "黄家湖", seat: "18"),
+            ],
+            laundrySignedIn: true,
+            washers: [
+                Washer(name: "3 号洗衣机", location: "黄家湖 · 学生公寓洗衣房",
+                       estimatedEnd: now.addingTimeInterval(18 * 60 + 42)),
+            ],
+            idleMachines: IdleMachines(shopName: "武汉科技大学黄家湖洗衣机", machines: [
+                IdleMachines.Machine(name: "南楼 9-1", isIdle: true),
+                IdleMachines.Machine(name: "南楼 9-2", isIdle: true),
+                IdleMachines.Machine(name: "南楼 12-4", isIdle: false),
+            ], idleCount: 2)
+        ))
+    }
+}
+#endif

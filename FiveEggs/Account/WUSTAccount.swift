@@ -1,0 +1,127 @@
+import Foundation
+import SwiftData
+
+@Model
+final class WUSTAccount {
+    @Attribute(.unique) var studentID: String
+    @Attribute(.unique) var phoneNumber: String?
+    var lastLoginAt: Date? = nil
+    private(set) var encryptedPassword: Data? = nil
+    private var encryptedProfile: Data?
+    private var encryptedSession: Data?
+    @Attribute(.externalStorage) private var encryptedAvatar: Data?
+
+    init(studentID: String, phoneNumber: String? = nil) {
+        self.studentID = studentID
+        self.phoneNumber = phoneNumber
+    }
+
+    enum LoginError: Error {
+        case passwordRequired
+    }
+
+    private static func find(studentID: String, in context: ModelContext) throws -> WUSTAccount? {
+        var query = FetchDescriptor<WUSTAccount>(
+            predicate: #Predicate { $0.studentID == studentID }
+        )
+        query.fetchLimit = 1
+        return try context.fetch(query).first
+    }
+
+    @MainActor
+    static func cachedProfile(studentID: String, in context: ModelContext) throws -> StudentProfile? {
+        guard let encryptedProfile = try find(studentID: studentID, in: context)?.encryptedProfile else {
+            return nil
+        }
+        let data = try AccountDataVault.open(encryptedProfile, authenticating: profileIdentity(studentID))
+        return try JSONDecoder().decode(StudentProfile.self, from: data)
+    }
+
+    static func cachedAvatar(studentID: String, in context: ModelContext) throws -> Data? {
+        guard let data = try find(studentID: studentID, in: context)?.encryptedAvatar else { return nil }
+        return try AccountDataVault.open(data, authenticating: avatarIdentity(studentID))
+    }
+
+    static func cachedSession(studentID: String, in context: ModelContext) throws -> [CampusCookie] {
+        guard let data = try find(studentID: studentID, in: context)?.encryptedSession else { return [] }
+        let plaintext = try AccountDataVault.open(data, authenticating: sessionIdentity(studentID))
+        return try JSONDecoder().decode([CampusCookie].self, from: plaintext)
+    }
+
+    static func savedPassword(studentID: String, in context: ModelContext) throws -> String? {
+        guard let data = try find(studentID: studentID, in: context)?.encryptedPassword else { return nil }
+        return try AccountPasswordVault.decrypt(data, studentID: studentID)
+    }
+
+    static func cloudAccount(studentID: String, in context: ModelContext) throws -> CloudAccount? {
+        guard let date = try find(studentID: studentID, in: context)?.lastLoginAt else { return nil }
+        return CloudAccount(studentID: studentID, lastLoginAt: date)
+    }
+
+    static func cacheSession(_ cookies: [CampusCookie], studentID: String, in context: ModelContext) throws {
+        guard let account = try find(studentID: studentID, in: context) else { return }
+        account.encryptedSession = cookies.isEmpty
+            ? nil
+            : try AccountDataVault.seal(JSONEncoder().encode(cookies), authenticating: sessionIdentity(studentID))
+        try save(in: context)
+    }
+
+    @MainActor
+    static func recordLogin(profile: StudentProfile, password: String?, allowPasswordless: Bool = false, in context: ModelContext) throws -> Data? {
+        let studentID = profile.studentID
+        let existingAccount = try find(studentID: studentID, in: context)
+        let account = existingAccount ?? WUSTAccount(studentID: studentID)
+
+        let passwordToSave = try password.map { try AccountPasswordVault.encrypt($0, studentID: studentID) }
+        if passwordToSave == nil && !allowPasswordless {
+            guard let encryptedPassword = account.encryptedPassword,
+                  (try? AccountPasswordVault.decrypt(encryptedPassword, studentID: studentID)) != nil else {
+                throw LoginError.passwordRequired
+            }
+        }
+        let profileData = try JSONEncoder().encode(profile)
+        let encryptedProfile = try AccountDataVault.seal(profileData, authenticating: profileIdentity(studentID))
+        let avatar = account.encryptedAvatar.flatMap {
+            try? AccountDataVault.open($0, authenticating: avatarIdentity(studentID))
+        }
+
+        if let passwordToSave { account.encryptedPassword = passwordToSave }
+        account.encryptedSession = nil
+        account.encryptedProfile = encryptedProfile
+        account.lastLoginAt = .now
+        if existingAccount == nil { context.insert(account) }
+        try save(in: context)
+        return avatar
+    }
+
+    @MainActor
+    static func cacheAvatar(_ data: Data?, studentID: String, in context: ModelContext) throws {
+        guard let account = try find(studentID: studentID, in: context) else { return }
+        let identity = avatarIdentity(studentID)
+        let cachedData = account.encryptedAvatar.flatMap { try? AccountDataVault.open($0, authenticating: identity) }
+        guard data != cachedData || (data == nil && account.encryptedAvatar != nil) else { return }
+        account.encryptedAvatar = try data.map { try AccountDataVault.seal($0, authenticating: identity) }
+        try save(in: context)
+    }
+
+    private static func profileIdentity(_ studentID: String) -> Data {
+        Data("student-profile:\(studentID)".utf8)
+    }
+
+    private static func avatarIdentity(_ studentID: String) -> Data {
+        Data("student-avatar:\(studentID)".utf8)
+    }
+
+    private static func sessionIdentity(_ studentID: String) -> Data {
+        Data("campus-session:\(studentID)".utf8)
+    }
+
+    private static func save(in context: ModelContext) throws {
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+}

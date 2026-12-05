@@ -1,0 +1,549 @@
+import SwiftUI
+import WUSTFoundation
+
+// MARK: - 考试安排
+//
+// 每场考试是一张“准考证”：上半截是课程和时间，打孔线下面是票根（校区 / 考场 / 座位）。
+// 能从时间文本里认出日期时，会按“下一场 → 接下来 → 已结束”排序，并给下一场一个倒计时；
+// 认不出的放进“时间待定”，原样展示接口给的文本。
+
+struct ExamsTool: View {
+    let campus: CampusSession?
+    @State private var term = ""
+    @State private var category = ""
+    @State private var hasNoTerms = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AcademicFilterBar {
+                CachedToolQuery(key: "exams.options", query: true, load: { _ in try await campus?.request { try await $0.fetchExamQueryOptions() } ?? ReviewSamples.examOptions }) { options in
+                    HStack(spacing: 8) {
+                        AcademicFilterMenu(
+                            title: "学期", allTitle: nil,
+                            options: Array(options.terms),
+                            id: \.id, name: \.name, selection: $term
+                        )
+                        if !options.categories.isEmpty {
+                            AcademicFilterMenu(
+                                title: "考试类别", allTitle: nil,
+                                options: options.categories.map { option in
+                                    option.id.isEmpty ? ExamOption(id: option.id, name: "全部") : option
+                                },
+                                id: \.id, name: \.name, selection: $category
+                            )
+                        }
+                    }
+                    .onAppear {
+                        hasNoTerms = options.terms.isEmpty
+                        if term.isEmpty { term = options.selectedTermID ?? options.terms.first?.id ?? "" }
+                        if category.isEmpty { category = options.selectedCategoryID ?? "" }
+                    }
+                }
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    if !term.isEmpty {
+                        CachedToolQuery(key: "exams.schedule", query: ExamQuery(termID: term, categoryID: category.isEmpty ? nil : category),
+                                        load: { query in try await campus?.request { try await $0.fetchExamSchedule(query: query) } ?? ReviewSamples.exams(query) }) { schedule in
+                            let exams: [ExamEntry] = schedule.arrangements.map { exam in
+                                ExamEntry(
+                                    course: exam.courseName,
+                                    time: academicText(exam.timeText),
+                                    campus: academicText(exam.campus),
+                                    location: academicText(exam.location),
+                                    seat: academicText(exam.seatNumber),
+                                    fields: exam.fields.map { (name: $0.name, value: $0.value) }
+                                )
+                            }
+                            ExamBoard(exams: exams)
+                        }
+                    } else if hasNoTerms {
+                        AcademicEmptyState(
+                            title: "暂无可查询学期",
+                            message: "教务系统还没有开放考试安排查询",
+                            systemImage: "calendar.badge.exclamationmark"
+                        )
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .academicPage()
+        .navigationTitle("考试安排")
+        .fiveEggsInlineTitle()
+    }
+}
+
+// MARK: - 数据
+
+private struct ExamEntry {
+    let course: String
+    let time: String?
+    let campus: String?
+    let location: String?
+    let seat: String?
+    let fields: [(name: String, value: String)]
+    let timing: ExamTiming?
+
+    init(course: String, time: String?, campus: String?, location: String?, seat: String?,
+         fields: [(name: String, value: String)]) {
+        self.course = course
+        self.time = time
+        self.campus = campus
+        self.location = location
+        self.seat = seat
+        self.fields = fields
+        self.timing = ExamTiming(time)
+    }
+}
+
+private struct ExamBadge {
+    let text: String
+    let tone: AcademicTone
+}
+
+private struct ExamCountdown {
+    let value: String
+    let unit: String
+}
+
+/// 从教务系统的时间文本里尽力解析出开始、结束时间（北京时间）。
+/// 兼容 “2024-01-08 14:00-16:00”“2024年1月8日(星期一) 14:00~16:00” 等写法；
+/// 认不出日期时返回 nil。
+private struct ExamTiming {
+    enum Phase { case upcoming, ongoing, finished }
+
+    let start: Date
+    let end: Date
+    /// 文本里是否带具体钟点；只有日期时按整天处理
+    let hasClock: Bool
+
+    private static let datePattern = try! NSRegularExpression(
+        pattern: #"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})"#
+    )
+    private static let clockPattern = try! NSRegularExpression(
+        pattern: #"(\d{1,2})\s*[:：]\s*(\d{2})"#
+    )
+
+    init?(_ text: String?) {
+        guard let text else { return nil }
+        let source = text as NSString
+        let whole = NSRange(location: 0, length: source.length)
+        let calendar = AcademicCalendar.shanghai
+
+        guard let dateMatch = Self.datePattern.firstMatch(in: text, range: whole),
+              let year = Self.number(in: source, dateMatch, group: 1),
+              let month = Self.number(in: source, dateMatch, group: 2),
+              let day = Self.number(in: source, dateMatch, group: 3),
+              let dayStart = calendar.date(from: DateComponents(year: year, month: month, day: day))
+        else { return nil }
+
+        let minutes: [Int] = Self.clockPattern.matches(in: text, range: whole).compactMap { match -> Int? in
+            guard let hour = ExamTiming.number(in: source, match, group: 1),
+                  let minute = ExamTiming.number(in: source, match, group: 2),
+                  hour < 24, minute < 60
+            else { return nil }
+            return hour * 60 + minute
+        }
+
+        let start = dayStart.addingTimeInterval(TimeInterval((minutes.first ?? 0) * 60))
+        var end: Date
+        if minutes.count > 1 {
+            end = dayStart.addingTimeInterval(TimeInterval(minutes[1] * 60))
+        } else if minutes.isEmpty {
+            end = dayStart.addingTimeInterval(24 * 3600)
+        } else {
+            end = start.addingTimeInterval(2 * 3600)
+        }
+        if end <= start { end = start.addingTimeInterval(2 * 3600) }
+
+        self.start = start
+        self.end = end
+        self.hasClock = !minutes.isEmpty
+    }
+
+    private static func number(in source: NSString, _ match: NSTextCheckingResult, group: Int) -> Int? {
+        let range = match.range(at: group)
+        guard range.location != NSNotFound else { return nil }
+        return Int(source.substring(with: range))
+    }
+
+    // MARK: 展示
+
+    /// “1月8日 周一”
+    var dateText: String {
+        let parts = AcademicCalendar.shanghai.dateComponents([.month, .day, .weekday], from: start)
+        let weekday = parts.weekday.map { TimetableWeekGrid.weekdayTitles[($0 + 5) % 7] } ?? ""
+        return String(localized: "\(parts.month ?? 0)月\(parts.day ?? 0)日 \(weekday)")
+    }
+
+    /// “14:00 – 16:00”；没有钟点时为 nil
+    var clockText: String? {
+        guard hasClock else { return nil }
+        return "\(Self.clock(start)) – \(Self.clock(end))"
+    }
+
+    private static func clock(_ date: Date) -> String {
+        let parts = AcademicCalendar.shanghai.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    // MARK: 状态
+
+    func phase(at now: Date) -> Phase {
+        if now < start { return .upcoming }
+        return now < end ? .ongoing : .finished
+    }
+
+    /// 距开考的自然日数（按北京时间的日期算，不是按 24 小时取整）
+    func daysUntilStart(from now: Date) -> Int {
+        let calendar = AcademicCalendar.shanghai
+        return calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: start)).day ?? 0
+    }
+
+    func badge(at now: Date) -> ExamBadge {
+        switch phase(at: now) {
+        case .finished:
+            return ExamBadge(text: String(localized: "已结束"), tone: .muted)
+        case .ongoing:
+            return ExamBadge(text: hasClock ? String(localized: "考试中") : String(localized: "今天"), tone: .negative)
+        case .upcoming:
+            let days = daysUntilStart(from: now)
+            switch days {
+            case ...0: return ExamBadge(text: String(localized: "今天"), tone: .negative)
+            case 1: return ExamBadge(text: String(localized: "明天"), tone: .warning)
+            case 2: return ExamBadge(text: String(localized: "后天"), tone: .warning)
+            default: return ExamBadge(text: String(localized: "\(days) 天后"), tone: days <= 7 ? .accent : .muted)
+            }
+        }
+    }
+
+    func countdown(at now: Date) -> ExamCountdown {
+        switch phase(at: now) {
+        case .finished:
+            return ExamCountdown(value: "—", unit: String(localized: "已结束"))
+        case .ongoing:
+            return hasClock
+                ? ExamCountdown(value: String(localized: "考试中"), unit: String(localized: "\(Self.clock(end)) 结束"))
+                : ExamCountdown(value: String(localized: "今天"), unit: String(localized: "开考"))
+        case .upcoming:
+            let days = daysUntilStart(from: now)
+            if days >= 1 { return ExamCountdown(value: "\(days)", unit: String(localized: "天后开考")) }
+            let minutes = max(1, Int(start.timeIntervalSince(now) / 60))
+            if minutes >= 60 { return ExamCountdown(value: "\(minutes / 60)", unit: String(localized: "小时后开考")) }
+            return ExamCountdown(value: "\(minutes)", unit: String(localized: "分钟后开考"))
+        }
+    }
+}
+
+// MARK: - 列表
+
+private struct ExamBoard: View {
+    let exams: [ExamEntry]
+
+    var body: some View {
+        if exams.isEmpty {
+            AcademicEmptyState(
+                title: "这个学期没有考试安排",
+                message: "考试安排一般在考试周前两三周发布，可以换个类别或晚些再来看",
+                systemImage: "checkmark.seal"
+            )
+        } else {
+            TimelineView(.everyMinute) { context in
+                ExamBoardContent(exams: exams, now: context.date)
+            }
+        }
+    }
+}
+
+private struct ExamBoardContent: View {
+    let exams: [ExamEntry]
+    let now: Date
+
+    var body: some View {
+        let upcoming = exams
+            .filter { exam in exam.timing.map { $0.end > now } ?? false }
+            .sorted { ($0.timing?.start ?? .distantFuture) < ($1.timing?.start ?? .distantFuture) }
+        let finished = exams
+            .filter { exam in exam.timing.map { $0.end <= now } ?? false }
+            .sorted { ($0.timing?.start ?? .distantPast) > ($1.timing?.start ?? .distantPast) }
+        let undated = exams.filter { $0.timing == nil }
+
+        LazyVStack(alignment: .leading, spacing: 14) {
+            ExamSeasonHeader(finished: finished.count, total: exams.count)
+
+            if let next = upcoming.first {
+                ExamTicket(exam: next, now: now, prominent: true)
+            }
+            ForEach(Array(upcoming.dropFirst().enumerated()), id: \.offset) { _, exam in
+                ExamTicket(exam: exam, now: now)
+            }
+
+            if !undated.isEmpty {
+                AcademicSectionHeader(title: "时间待定", detail: String(localized: "\(undated.count) 场"))
+                    .padding(.top, 10)
+                ForEach(Array(undated.enumerated()), id: \.offset) { _, exam in
+                    ExamTicket(exam: exam, now: now)
+                }
+            }
+
+            if !finished.isEmpty {
+                AcademicSectionHeader(title: "已结束", detail: String(localized: "\(finished.count) 场"))
+                    .padding(.top, 10)
+                ForEach(Array(finished.enumerated()), id: \.offset) { _, exam in
+                    ExamTicket(exam: exam, now: now)
+                }
+            }
+        }
+    }
+}
+
+/// 考试季进度：还剩几场 + 一串格子，每考完一场点亮一格
+private struct ExamSeasonHeader: View {
+    let finished: Int
+    let total: Int
+
+    var body: some View {
+        let remaining = total - finished
+        let headline = remaining > 0 ? String(localized: "还剩 \(remaining) 场") : String(localized: "全部考完了")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(headline)
+                    .font(.title2.weight(.bold))
+                Text("共 \(total) 场")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .monospacedDigit()
+            if total <= 24 {
+                HStack(spacing: 4) {
+                    ForEach(0..<total, id: \.self) { index in
+                        Capsule()
+                            .fill(index < finished ? Color.accentColor : Color.accentColor.opacity(0.15))
+                            .frame(height: 6)
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 6)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - 准考证
+
+private struct ExamTicket: View {
+    let exam: ExamEntry
+    let now: Date
+    var prominent = false
+
+    var body: some View {
+        NavigationLink {
+            ExamDetail(exam: exam)
+        } label: {
+            ExamTicketFace(exam: exam, now: now, prominent: prominent)
+                .accessibilityElement(children: .combine)
+        }
+        .buttonStyle(AcademicPressableStyle())
+    }
+}
+
+private struct ExamTicketFace: View {
+    @Environment(\.appPalette) private var palette
+    let exam: ExamEntry
+    let now: Date
+    var prominent = false
+
+    var body: some View {
+        let isFinished = exam.timing?.phase(at: now) == .finished
+        VStack(spacing: 0) {
+            ExamTicketHead(exam: exam, now: now, prominent: prominent)
+                .padding(prominent ? 18 : 16)
+            ExamPerforation()
+            ExamTicketStub(exam: exam, prominent: prominent)
+                .padding(.horizontal, prominent ? 18 : 16)
+                .padding(.vertical, 14)
+                .background(prominent ? palette.buttonFill : Color.clear)
+        }
+        .background(Color.fiveEggsSecondarySystemGroupedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        // 打孔线两端的半圆缺口靠 destinationOut 擦掉，必须先合成为一层
+        .compositingGroup()
+        .shadow(color: Color.black.opacity(isFinished ? 0 : 0.07), radius: 10, x: 0, y: 4)
+        .overlay(alignment: .topTrailing) {
+            if isFinished {
+                ExamDoneStamp()
+                    .padding(.top, 14)
+                    .padding(.trailing, 14)
+            }
+        }
+        .opacity(isFinished ? 0.6 : 1)
+    }
+}
+
+private struct ExamTicketHead: View {
+    let exam: ExamEntry
+    let now: Date
+    let prominent: Bool
+
+    @ScaledMetric(relativeTo: .largeTitle) private var countdownSize: CGFloat = 44
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(exam.course)
+                    .font(prominent ? Font.title3.weight(.bold) : Font.headline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if let timing = exam.timing {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(timing.dateText)
+                            .font(.subheadline.weight(.semibold))
+                        if let clock = timing.clockText {
+                            Text(clock)
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else if let time = exam.time {
+                    AcademicMeta(time, systemImage: "clock")
+                } else {
+                    Text("时间待定")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            if let timing = exam.timing, timing.phase(at: now) != .finished {
+                if prominent {
+                    let countdown = timing.countdown(at: now)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(countdown.value)
+                            .font(.system(size: countdownSize, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.tint)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                        Text(countdown.unit)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    let badge = timing.badge(at: now)
+                    AcademicTag(badge.text, tone: badge.tone)
+                }
+            }
+        }
+    }
+}
+
+/// 票根：校区、考场靠左，座位号像登机牌一样放在最右边
+private struct ExamTicketStub: View {
+    let exam: ExamEntry
+    let prominent: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ExamStubField(label: "校区", value: exam.campus, prominent: prominent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ExamStubField(label: "考场", value: exam.location, prominent: prominent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+            ExamStubField(label: "座位", value: exam.seat, prominent: prominent, isSeat: true)
+                .frame(minWidth: 44, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+private struct ExamStubField: View {
+    let label: String
+    let value: String?
+    let prominent: Bool
+    var isSeat = false
+
+    var body: some View {
+        VStack(alignment: isSeat ? .trailing : .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(prominent ? Color.white.opacity(0.75) : Color.secondary)
+            Text(value ?? "—")
+                .font(isSeat ? Font.system(.title2, design: .rounded).weight(.heavy) : Font.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(prominent ? Color.white : (isSeat ? Color.accentColor : Color.primary))
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
+                .multilineTextAlignment(isSeat ? .trailing : .leading)
+        }
+    }
+}
+
+/// 虚线 + 两端半圆缺口
+private struct ExamPerforation: View {
+    private let notch: CGFloat = 10
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Circle()
+                .fill(Color.black)
+                .frame(width: notch * 2, height: notch * 2)
+                .offset(x: -notch)
+                .blendMode(.destinationOut)
+            ExamDashedLine()
+                .stroke(Color.fiveEggsSeparator, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .frame(height: 1)
+            Circle()
+                .fill(Color.black)
+                .frame(width: notch * 2, height: notch * 2)
+                .offset(x: notch)
+                .blendMode(.destinationOut)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ExamDashedLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
+    }
+}
+
+private struct ExamDoneStamp: View {
+    var body: some View {
+        Text("已考")
+            .font(.system(.subheadline, design: .rounded).weight(.heavy))
+            .foregroundStyle(Color.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.secondary, lineWidth: 1.5)
+            }
+            .rotationEffect(.degrees(-12))
+            .accessibilityLabel("已结束")
+    }
+}
+
+// MARK: - 详情
+
+private struct ExamDetail: View {
+    let exam: ExamEntry
+
+    var body: some View {
+        AcademicDetailPage(title: exam.course, fields: exam.fields) {
+            TimelineView(.everyMinute) { context in
+                ExamTicketFace(
+                    exam: exam,
+                    now: context.date,
+                    prominent: exam.timing?.phase(at: context.date) != .finished
+                )
+            }
+        }
+    }
+}

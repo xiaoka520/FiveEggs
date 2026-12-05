@@ -1,0 +1,176 @@
+import Foundation
+import Observation
+import WUSTFoundation
+
+@MainActor
+@Observable
+final class CompanionDataSource {
+    private let campus: CampusSession?
+    private let timetable: TimetableModel
+    private let laundry: LaundrySession
+    private var examSchedule: ExamSchedule?
+    private var campusStatus: WatchSnapshot.CampusStatus = .ready
+    private var lastAcademicAttempt = Date.distantPast
+    private var lastLaundryAttempt = Date.distantPast
+    private var lastIdleAttempt = Date.distantPast
+    private var idleMachines: WatchSnapshot.IdleMachines?
+
+    init(campus: CampusSession, timetable: TimetableModel, laundry: LaundrySession) {
+        self.campus = campus
+        self.timetable = timetable
+        self.laundry = laundry
+    }
+
+    var demoWasherEnd: Date?
+
+    init(reviewTimetable: TimetableModel) {
+        campus = nil
+        timetable = reviewTimetable
+        laundry = LaundrySession()
+    }
+
+    var content: WatchSnapshot.Content {
+        guard campus != nil else { return demoContent }
+        let washers = laundry.running?.filter { $0.order.isRunningWasher }.map {
+            WatchSnapshot.Washer(name: $0.order.machineName ?? "洗衣机", location: $0.order.shopName,
+                                 estimatedEnd: $0.estimatedEnd)
+        } ?? fallbackWashers
+        return WatchSnapshot.Content(
+            campusStatus: campusStatus,
+            schedule: timetable.companionSchedule,
+            exams: (cachedExams ?? examSchedule)?.arrangements.map {
+                WatchSnapshot.Exam(name: $0.courseName, time: academicText($0.timeText),
+                                   start: $0.timeRange?.start, end: $0.timeRange?.end,
+                                   location: academicText($0.location), campus: academicText($0.campus),
+                                   seat: academicText($0.seatNumber))
+            },
+            laundrySignedIn: laundry.credential != nil,
+            washers: washers,
+            idleMachines: idleMachines
+        )
+    }
+
+    private var demoContent: WatchSnapshot.Content {
+        let calendar = WatchSnapshot.calendar
+        let today = calendar.startOfDay(for: .now)
+        let weekday = (calendar.component(.weekday, from: today) + 5) % 7
+        let monday = calendar.date(byAdding: .day, value: -weekday, to: today) ?? today
+        let courses = (1...7).map { day in
+            WatchSnapshot.Course(name: "示例 · 高等数学", location: "教三楼 302", weekday: day,
+                                 weeks: Array(1...4), sections: "第 1、2 节",
+                                 startMinute: 480, time: "08:00–09:35", endMinute: 575)
+        }
+        let examDate = calendar.date(byAdding: .day, value: 3, to: today) ?? today
+        let examStart = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: examDate) ?? examDate
+        let exams = [WatchSnapshot.Exam(name: "示例 · 高等数学", time: nil, start: examStart,
+                                        end: examStart.addingTimeInterval(7_200), location: "教三楼 302",
+                                        campus: "黄家湖", seat: "16")]
+        return WatchSnapshot.Content(
+            campusStatus: .ready,
+            schedule: .init(firstMonday: monday, totalWeeks: 4, courses: courses),
+            exams: exams,
+            laundrySignedIn: true,
+            washers: demoWasherEnd.map {
+                [WatchSnapshot.Washer(name: "示例 · 洗衣机 08", location: "演示洗衣房", estimatedEnd: $0)]
+            } ?? [],
+            idleMachines: .init(shopName: "演示洗衣房", machines: [.init(name: "洗衣机 09", isIdle: true)], idleCount: 1)
+        )
+    }
+
+    private var fallbackWashers: [WatchSnapshot.Washer]? {
+        #if os(iOS)
+        laundry.watchActivities
+        #else
+        nil
+        #endif
+    }
+
+    func refresh(manual: Bool, includesFollowedMachines: Bool = false) async {
+        guard campus != nil else { return }
+        laundry.restore()
+        async let academic: Void = refreshAcademic(manual: manual)
+        async let orders: Void = refreshLaundry(manual: manual)
+        async let idle: Void = includesFollowedMachines ? refreshIdleMachines(manual: manual) : ()
+        _ = await (academic, orders, idle)
+    }
+
+    /// 只推送关注过的设备及其空闲状态；不需要胖乖登录，只需要在 iPhone 上选过洗衣房并关注过设备。
+    private func refreshIdleMachines(manual: Bool) async {
+        let followed = LaundryPreferences.shared.followedMachines
+        // 取消了全部关注时，手表上也不该再留着旧列表。
+        guard let selection = LaundryPreferences.shared.shop, !followed.isEmpty else {
+            idleMachines = nil
+            return
+        }
+        guard Date.now.timeIntervalSince(lastIdleAttempt) >= (manual ? 15 : 60) else { return }
+        lastIdleAttempt = .now
+        do {
+            let inventory = try await LaundryIdleFetcher.load(selection: selection)
+            let idleIDs = Set(inventory.availableDevices.map { "\($0.id)" })
+            let machines = followed.map {
+                WatchSnapshot.IdleMachines.Machine(name: $0.name, isIdle: idleIDs.contains($0.id))
+            }
+            let ordered = machines.filter(\.isIdle) + machines.filter { !$0.isIdle }
+            try Task.checkCancellation()
+            idleMachines = WatchSnapshot.IdleMachines(
+                shopName: inventory.shop.name, machines: ordered, idleCount: ordered.count(where: \.isIdle)
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            // 拉不到就保留上一次的结果，手表上看到的仍是最近一次的空闲情况。
+            if !Task.isCancelled { lastIdleAttempt = .now.addingTimeInterval(-45) }
+        }
+    }
+
+    private func refreshAcademic(manual: Bool) async {
+        guard let campus, Date.now.timeIntervalSince(lastAcademicAttempt) >= (manual ? 60 : 15 * 60) else { return }
+        lastAcademicAttempt = .now
+        if timetable.selectedTerm == nil || timetable.isCurrentTerm {
+            await timetable.load(refresh: true)
+        }
+        do {
+            try Task.checkCancellation()
+            let options = try await campus.request { try await $0.fetchExamQueryOptions() }
+            let cache = campus.cache
+            cache.write(options, key: "exams.options", query: true)
+            if let query = Self.examQuery(options) {
+                let result = try await campus.request { try await $0.fetchExamSchedule(query: query) }
+                cache.write(result, key: "exams.schedule", query: query)
+                examSchedule = result
+            } else {
+                examSchedule = ExamSchedule(query: ExamQuery(termID: ""), lists: [])
+            }
+            campusStatus = timetable.problem == .signInRequired ? .signInRequired : .ready
+        } catch WUSTLoginClientError.notAuthenticated {
+            campusStatus = .signInRequired
+        } catch WUSTLoginClientError.teachingSessionUnavailable {
+            // School sign-in still works; only the teaching system is down.
+            campusStatus = .unavailable
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled { campusStatus = .unavailable }
+        }
+    }
+
+    private func refreshLaundry(manual: Bool) async {
+        guard laundry.credential != nil, Date.now.timeIntervalSince(lastLaundryAttempt) >= (manual ? 15 : 60) else { return }
+        lastLaundryAttempt = .now
+        await laundry.refreshRunning()
+    }
+
+    private var cachedExams: ExamSchedule? {
+        guard let campus else { return nil }
+        let cache = campus.cache
+        guard let options = cache.read(ExamQueryOptions.self, key: "exams.options", query: true),
+              let query = Self.examQuery(options) else { return nil }
+        return cache.read(ExamSchedule.self, key: "exams.schedule", query: query)
+    }
+
+    private static func examQuery(_ options: ExamQueryOptions) -> ExamQuery? {
+        guard let term = options.selectedTermID ?? options.terms.first?.id else { return nil }
+        let category = options.categories.contains { $0.id.isEmpty } ? nil : options.selectedCategoryID
+        return ExamQuery(termID: term, categoryID: category)
+    }
+}

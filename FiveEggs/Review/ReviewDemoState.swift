@@ -1,0 +1,57 @@
+import Foundation
+import SwiftUI
+
+/// One review session. No school client, keychain, account cache or CloudKit access.
+@MainActor
+@Observable
+final class ReviewDemoState {
+    let domain: String
+    let defaults: UserDefaults
+    var passkeyConfigured = false
+    var biometricEnabled = false
+    var tokenConfigured = false
+    var cacheDate: Date? = .now
+    var cloudEnabled = false
+    var cloudSynced = false
+    var cloudTimetable = true
+    var cloudPreferences = true
+    var cloudCaches = true
+    var cloudOTP = true
+    var cloudLaundry = false
+
+    init() {
+        domain = "top.listfx.FiveEggs.review.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: domain)!
+    }
+
+    var verificationPreference: VerificationPreference {
+        VerificationPreference(rawValue: defaults.string(forKey: VerificationPreference.storageKey) ?? "") ?? .sms
+    }
+
+    func removePasskey() {
+        passkeyConfigured = false
+        biometricEnabled = false
+        if defaults.string(forKey: CampusNetworkPreference.silentLoginKey) == "passkey" {
+            defaults.set("automatic", forKey: CampusNetworkPreference.silentLoginKey)
+        }
+    }
+
+    func validateCode(_ code: String) throws {
+        guard code == "123456" else { throw ReviewVerificationError.wrongCode }
+    }
+
+    func finish() {
+        defaults.removePersistentDomain(forName: domain)
+        passkeyConfigured = false
+        biometricEnabled = false
+        tokenConfigured = false
+        cloudEnabled = false
+        cloudSynced = false
+        cacheDate = nil
+    }
+}
+
+private enum ReviewVerificationError: LocalizedError {
+    case wrongCode
+    var errorDescription: String? { "演示验证码为 123456，请检查后重试。" }
+}

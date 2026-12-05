@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "FiveEggs";
+"NSCameraUsageDescription" = "Scan the QR code on a Pangguai machine to view its available cycles.";
+"NSLocationUsageDescription" = "Use your location to recommend nearby laundry rooms.";
+"NSLocationWhenInUseUsageDescription" = "Use your location to recommend nearby laundry rooms.";
