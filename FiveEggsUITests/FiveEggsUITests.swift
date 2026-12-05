@@ -34,6 +34,90 @@ final class FiveEggsUITests: XCTestCase {
     }
 
     @MainActor
+    func testCloudSyncSettingsAreAvailableBeforeCampusLogin() throws {
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-restoreCampusSession", "NO",
+            "-cloudSyncEnabled", "NO",
+            "-AppleLanguages", "(zh-Hans)"
+        ]
+        app.launch()
+
+        let entry = app.buttons["iCloud 同步"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        if !entry.isHittable { app.swipeUp() }
+        entry.tap()
+        let toggle = app.switches["同步账号与课表"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertFalse(app.buttons["立即同步"].exists)
+
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "iCloud 同步设置"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    func testReviewSecurityAndSettingsFlow() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        let password = app.secureTextFields["login.password"]
+        password.tap()
+        password.typeText("FiveEggsReview2026")
+        let agreement = app.buttons["同意用户服务协议及隐私政策"]
+        if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
+        app.buttons["login.submit"].tap()
+        XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["我"].tap()
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.buttons["学校通行密钥"].waitForExistence(timeout: 5))
+        app.buttons["学校通行密钥"].tap()
+        app.buttons["登记静默登录密钥"].tap()
+        XCTAssertTrue(app.buttons["获取验证码"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["未发送"].exists)
+        app.buttons["获取验证码"].tap()
+        let code = app.textFields["验证码"]
+        code.tap()
+        code.typeText("000000")
+        app.buttons["验证并继续"].tap()
+        XCTAssertTrue(app.staticTexts["演示验证码为 123456，请检查后重试。"].waitForExistence(timeout: 5))
+        // Input is cleared after submission, as in the production verification form.
+        code.tap()
+        code.typeText("123456")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "演示二次验证"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.buttons["验证并继续"].tap()
+        XCTAssertTrue(app.buttons["重新登记静默密钥"].waitForExistence(timeout: 5))
+        let settingsScreenshot = XCTAttachment(screenshot: app.screenshot())
+        settingsScreenshot.name = "演示通行密钥设置"
+        settingsScreenshot.lifetime = .keepAlways
+        add(settingsScreenshot)
+        XCTAssertTrue(app.switches[LoginBiometricLabel(app)].exists)
+        app.buttons["移除学校登录密钥"].tap()
+        app.buttons["再次点击确认移除"].tap()
+        XCTAssertTrue(app.buttons["获取验证码"].waitForExistence(timeout: 5))
+        app.buttons["获取验证码"].tap()
+        app.textFields["验证码"].tap()
+        app.textFields["验证码"].typeText("123456")
+        app.buttons["验证并继续"].tap()
+        XCTAssertTrue(app.buttons["登记静默登录密钥"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func LoginBiometricLabel(_ app: XCUIApplication) -> String {
+        for title in ["使用 Face ID 登录", "使用 Touch ID 登录", "使用通行密钥登录"] where app.switches[title].exists { return title }
+        return "使用 Face ID 登录"
+    }
+
+    @MainActor
     func testLaunchPerformance() throws {
         // This measures how long it takes to launch your application.
         measure(metrics: [XCTApplicationLaunchMetric()]) {

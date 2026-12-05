@@ -1,0 +1,389 @@
+//
+//  SettingView.swift
+//  FiveEggs
+//
+//  Created by 曹恩铭 on 2026/11/28.
+//
+
+import Combine
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+#endif
+
+enum AppTheme: String, CaseIterable {
+    case system
+    case light
+    case dark
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+struct SettingView: View {
+    @Binding var theme: AppTheme
+    var cache: CampusCache? = nil
+    var studentID: String? = nil
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
+    @Environment(\.openURL) private var openURL
+    @Environment(CloudSync.self) private var cloudSync: CloudSync?
+    @AppStorage(AppPalette.storageKey) private var palette: AppPalette = .single
+    @AppStorage(TimetableCampus.storageKey) private var campus = TimetableCampus.huangjiahu
+    @AppStorage(TimetableWeekGrid.currentCourseHDRKey) private var currentCourseHDR = TimetableWeekGrid.currentCourseHDRDefault
+    @AppStorage(CampusNetworkPreference.silentLoginKey) private var silentLogin = CampusNetworkPreference.SilentLogin.automatic
+    @AppStorage(VerificationPreference.storageKey) private var verificationPreference = VerificationPreference.sms
+    #if os(iOS)
+    @AppStorage(LaundryLiveActivities.autoStartKey) private var autoStartLiveActivity = true
+    #endif
+
+    @State private var hasRegisteredPasskey = false
+
+    private func refreshPasskeyAvailability() {
+        hasRegisteredPasskey = review?.passkeyConfigured ?? ((try? SchoolPasskey.silentBinding(studentID: studentID ?? "")) != nil)
+        if !hasRegisteredPasskey, silentLogin == .passkey { silentLogin = .automatic }
+    }
+
+    private func syncedPreference<Value: Equatable>(_ binding: Binding<Value>) -> Binding<Value> {
+        Binding {
+            binding.wrappedValue
+        } set: { value in
+            guard binding.wrappedValue != value else { return }
+            binding.wrappedValue = value
+            if review == nil {
+                CloudPreferences.touch()
+                cloudSync?.requestSync()
+            }
+        }
+    }
+
+    var body: some View {
+        Form {
+            if let studentID {
+                Section("校园账号") {
+                    NavigationLink {
+                        PasskeySettingsView(studentID: studentID).id(studentID)
+                            .onDisappear { refreshPasskeyAvailability() }
+                    } label: {
+                        Label("学校通行密钥", systemImage: "person.badge.key")
+                    }
+                    NavigationLink {
+                        if let review { ReviewOTPSettingsView(review: review) }
+                        else { OTPSettingsView(studentID: studentID).id(studentID) }
+                    } label: {
+                        Label("安全令牌（OTP）", systemImage: "key.horizontal")
+                    }
+                    Picker("默认验证码方式", selection: $verificationPreference) {
+                        ForEach(VerificationPreference.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    Picker("静默登录", selection: $silentLogin) {
+                        ForEach(CampusNetworkPreference.SilentLogin.options(hasPasskey: hasRegisteredPasskey)) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .onAppear { refreshPasskeyAvailability() }
+                    .onChange(of: studentID) { _, _ in refreshPasskeyAvailability() }
+                    // Without a registered key the passkey choice is meaningless.
+                    .onChange(of: silentLogin) { _, value in
+                        if value == .passkey, !hasRegisteredPasskey { silentLogin = .automatic }
+                    }
+                }
+            }
+
+            Section("外观") {
+                Picker("界面外观", selection: syncedPreference($theme)) {
+                    ForEach(AppTheme.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section("主题配色") {
+                Button {
+                    syncedPreference($palette).wrappedValue = .single
+                } label: {
+                    HStack {
+                        PaletteSwatch(palette: .single)
+                        Text("单色")
+                        Text(AppPalette.single.presetName)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if palette == .single { PaletteCheckmark() }
+                    }
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(palette == .single ? .isSelected : [])
+
+                NavigationLink {
+                    PalettePresetList(selection: syncedPreference($palette))
+                } label: {
+                    HStack {
+                        if palette != .single {
+                            PaletteSwatch(palette: palette)
+                        } else {
+                            Image(systemName: "circle.lefthalf.filled")
+                                .frame(width: 22, height: 22)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        Text("双色")
+                        if palette != .single {
+                            Spacer()
+                            Text(palette.presetName)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(minHeight: 28)
+                }
+            }
+
+            Section {
+                Picker("默认作息校区", selection: syncedPreference($campus)) {
+                    ForEach(TimetableCampus.allCases) { campus in
+                        Text("\(campus.title)校区").tag(campus)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *) {
+                    Toggle("\"上课中\"使用 HDR", isOn: syncedPreference($currentCourseHDR))
+                }
+            } header: {
+                Text("课表")
+            } footer: {
+                Text("用于判断课程是否正在进行。课程地点注明校区时，以该校区的作息为准。")
+            }
+
+            #if os(iOS)
+            Section {
+                Toggle("自动启动实时活动", isOn: syncedPreference($autoStartLiveActivity))
+                    .onChange(of: autoStartLiveActivity) { _, enabled in
+                        guard !enabled else { return }
+                        if review != nil { Task { await LaundryLiveActivities.stopReviewDemo() } }
+                        else { Task { await LaundryLiveActivities.stop() } }
+                    }
+            } header: {
+                Text("饮水洗衣")
+            } footer: {
+                Text(LaundryLiveActivities.enabled
+                     ? "存在洗涤任务时启动实时活动以显示进度；关闭后可在订单卡片中手动添加。"
+                     : "当前设备未开启实时活动，可在系统设置中为「五颗蛋」开启。")
+            }
+            #endif
+
+            Section {
+                Button {
+                    #if os(macOS)
+                    let address = "x-apple.systempreferences:com.apple.Localization-Settings.extension"
+                    #else
+                    let address = UIApplication.openSettingsURLString
+                    #endif
+                    if let url = URL(string: address) { openURL(url) }
+                } label: {
+                    Label("App 语言", systemImage: "globe")
+                }
+            } footer: {
+                #if os(macOS)
+                Text("在系统设置的「语言与地区」中，为「五颗蛋」选择语言。")
+                #else
+                Text("在系统设置的「五颗蛋」页面中选择语言。")
+                #endif
+            }
+
+            Section {
+                NavigationLink("网络设置") {
+                    if review != nil { ReviewNetworkSettingsView() }
+                    else { NetworkSettingsView() }
+                }
+            }
+
+            if let review {
+                Section {
+                    NavigationLink("iCloud 同步") { ReviewCloudSettingsView(review: review) }
+                    NavigationLink("缓存设置") { ReviewCacheSettingsView(review: review) }
+                    NavigationLink("体验二次验证") {
+                        ReviewVerificationLauncher(review: review)
+                    }
+                } footer: { Text("演示设置独立保存，退出演示后清除，不修改真实账号或同步真实数据。") }
+            } else if let cloudSync {
+                Section {
+                    NavigationLink {
+                        CloudSyncSettingsView(sync: cloudSync, studentID: studentID)
+                    } label: {
+                        Label("iCloud 同步", systemImage: "icloud")
+                    }
+                }
+            }
+
+            if let cache {
+                Section {
+                    NavigationLink("缓存设置") {
+                        CacheSettingsView(cache: cache)
+                    }
+                }
+            }
+        }
+        .fiveEggsSettingsForm()
+        .navigationTitle("设置")
+        .fiveEggsInlineTitle()
+    }
+}
+
+private struct PalettePresetList: View {
+    @Binding var selection: AppPalette
+
+    var body: some View {
+        List(AppPalette.twoColorPresets, id: \.self) { preset in
+            Button {
+                selection = preset
+            } label: {
+                HStack(spacing: 12) {
+                    PaletteSwatch(palette: preset)
+                    Text(preset.presetName)
+                    Spacer()
+                    if selection == preset { PaletteCheckmark() }
+                }
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selection == preset ? .isSelected : [])
+        }
+        .fiveEggsGroupedList()
+        .navigationTitle("双色预设")
+        .fiveEggsInlineTitle()
+    }
+}
+
+private struct PaletteSwatch: View {
+    let palette: AppPalette
+
+    var body: some View {
+        let colors = palette.swatch
+        Circle()
+            .fill(LinearGradient(
+                stops: [
+                    .init(color: colors.light, location: 0.5),
+                    .init(color: colors.dark, location: 0.5),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ))
+            .overlay { Circle().strokeBorder(Color.fiveEggsSeparator, lineWidth: 1) }
+            .frame(width: 22, height: 22)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PaletteCheckmark: View {
+    var body: some View {
+        Image(systemName: "checkmark")
+            .foregroundStyle(.tint)
+            .accessibilityHidden(true)
+    }
+}
+
+struct CacheSettingsView: View {
+    let cache: CampusCache
+    @State private var latestCacheDate: Date?
+    @State private var cacheClearResult: LocalizedStringKey?
+
+    var body: some View {
+        Form {
+            LabeledContent("最近缓存时间") {
+                if let latestCacheDate {
+                    Text(latestCacheDate, format: .dateTime.year().month().day().hour().minute().second())
+                } else {
+                    Text("暂无缓存")
+                }
+            }
+
+            Section {
+                TwoTapConfirmationButton("清理缓存", confirmation: "再次点击清理缓存", systemImage: "trash", role: .destructive,
+                                         message: "清除当前账号的校园数据缓存，保留登录状态和自建课程。") {
+                    do {
+                        try cache.clear()
+                        cacheClearResult = "缓存已清理"
+                    } catch { cacheClearResult = "无法清理缓存" }
+                    latestCacheDate = cache.latestWriteDate
+                }
+            }
+        }
+        .alert(cacheClearResult ?? "", isPresented: Binding(
+            get: { cacheClearResult != nil },
+            set: { if !$0 { cacheClearResult = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        }
+        .onAppear { latestCacheDate = cache.latestWriteDate }
+        .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)
+            .receive(on: RunLoop.main)) { notification in
+            guard notification.object as? String == cache.studentID else { return }
+            latestCacheDate = cache.latestWriteDate
+        }
+        .fiveEggsSettingsForm()
+        .navigationTitle("缓存设置")
+        .fiveEggsInlineTitle()
+    }
+}
+
+struct NetworkSettingsView: View {
+    var onChange: () -> Void = {}
+
+    var body: some View {
+        Form {
+            Section {
+                CampusIPv6Toggle(onChange: onChange)
+            } header: {
+                Text("教务网络")
+            } footer: {
+                Text("默认使用 IPv4。开启后由系统选择 IPv4 或 IPv6，下次登录时生效。")
+            }
+        }
+        .fiveEggsSettingsForm()
+        .navigationTitle("网络设置")
+        .fiveEggsInlineTitle()
+    }
+}
+
+struct CampusIPv6Toggle: View {
+    @AppStorage(CampusNetworkPreference.allowsIPv6Key) private var allowsIPv6 = false
+    var onChange: () -> Void = {}
+
+    var body: some View {
+        Toggle("允许教务连接使用 IPv6", isOn: $allowsIPv6)
+            .onChange(of: allowsIPv6) { _, _ in onChange() }
+    }
+}
+
+#Preview {
+    @Previewable @State var theme: AppTheme = .system
+    @Previewable @AppStorage(AppPalette.storageKey) var palette: AppPalette = .single
+    NavigationStack {
+        SettingView(theme: $theme)
+    }
+    .fiveEggsPalette(palette)
+    .preferredColorScheme(theme.colorScheme)
+}

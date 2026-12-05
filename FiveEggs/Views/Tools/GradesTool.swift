@@ -1,0 +1,549 @@
+import SwiftUI
+import WUSTFoundation
+
+// MARK: - 课程成绩
+//
+// 顶部是本次筛选结果的概览：平均学分绩点 + 绩点段分布；下面按学期分组。
+// 每门课前面是一枚按绩点填充的表盘，点进去是放大的表盘和全部字段。
+
+struct GradesTool: View {
+    let campus: CampusSession?
+    @State private var term = ""
+    @State private var nature = ""
+    @State private var bestOnly = false
+    @State private var includesRetakes = false
+    @State private var courseName = ""
+    @State private var submittedName = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AcademicFilterBar {
+                CachedToolQuery(key: "grades.options", query: true, load: { _ in try await campus?.request { try await $0.fetchGradeQueryOptions() } ?? ReviewSamples.gradeOptions }) { options in
+                    HStack(spacing: 8) {
+                        AcademicFilterMenu(
+                            title: "学期", allTitle: "全部学期",
+                            options: options.terms.filter { !$0.id.isEmpty },
+                            id: \.id, name: \.name, selection: $term
+                        )
+                        AcademicFilterMenu(
+                            title: "课程性质", allTitle: "全部性质",
+                            options: options.courseNatures.filter { !$0.id.isEmpty },
+                            id: \.id, name: \.name, selection: $nature
+                        )
+                    }
+                }
+                AcademicToggleChip(title: "只看最好成绩", isOn: $bestOnly)
+                AcademicToggleChip(title: "包含补重", isOn: $includesRetakes)
+            }
+            ScrollView {
+                CachedToolQuery(key: "grades.results", query: GradeQuery(
+                    termID: term.isEmpty ? nil : term, courseNatureID: nature.isEmpty ? nil : nature,
+                    courseName: submittedName, displayMode: bestOnly ? .best : .all, includesRetakes: includesRetakes
+                ), load: { query in try await campus?.request { try await $0.fetchGrades(query: query) } ?? ReviewSamples.grades(query) }) { report in
+                    let entries: [GradeEntry] = report.records.map { record in
+                        GradeEntry(
+                            course: record.courseName,
+                            score: academicText("\(record.score)") ?? "—",
+                            gradePoint: record.gradePoint.flatMap(academicText),
+                            term: academicText(record.termID),
+                            fields: record.fields.map { (name: $0.name, value: $0.value) }
+                        )
+                    }
+                    GradeBoard(entries: entries, isDemo: campus == nil)
+                }
+                .padding(16)
+            }
+        }
+        .academicPage()
+        .searchable(text: $courseName, prompt: "搜索课程名称")
+        .onSubmit(of: .search) {
+            submittedName = courseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        .onChange(of: courseName) { _, newValue in
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                submittedName = ""
+            }
+        }
+        .navigationTitle("课程成绩")
+        .fiveEggsInlineTitle()
+    }
+}
+
+// MARK: - 数据
+
+/// 一条成绩记录的中立描述，屏蔽 WUSTFoundation 的具体类型
+private struct GradeEntry {
+    let course: String
+    let score: String
+    /// 教务系统给出的课程绩点（原样文本，可能缺失）
+    let gradePoint: String?
+    let term: String?
+    let fields: [(name: String, value: String)]
+
+    /// 归段优先看绩点（教务绩点或换算绩点），没有绩点时才按成绩文本的关键词
+    var band: ScoreBand? {
+        if let point { return ScoreBand(point: point) }
+        return ScoreBand(score: score)
+    }
+    var tone: AcademicTone { AcademicTone(score: score) }
+    var creditText: String? { field("学分") }
+    var credits: Double? { creditText.flatMap { Double($0) } }
+    var nature: String? { field("课程性质", "课程属性") }
+
+    /// 课程绩点：优先用教务系统的“绩点”字段，缺失时按武科大学籍管理规定换算
+    var point: Double? {
+        if let gradePoint, let value = Double(gradePoint) { return value }
+        return GradePointTable.point(forScore: score)
+    }
+
+    /// 表盘填充比例：按绩点在 4 分制中的位置，无绩点时退回等级代表值
+    var dialProgress: Double {
+        if let point { return min(max(point / GradePointTable.maxPoint, 0), 1) }
+        return band?.representativeProgress ?? 0
+    }
+
+    /// 学分、课程性质（字段不存在时自动省略）
+    var metaItems: [String] {
+        [creditText.map { "\($0) 学分" }, nature].compactMap { $0 }
+    }
+
+    /// 详情页额外带上学期
+    var detailMetaItems: [String] {
+        [academicTermName(term)].compactMap { $0 } + metaItems
+    }
+
+    private func field(_ names: String...) -> String? {
+        fields.first { names.contains($0.name.trimmingCharacters(in: .whitespaces)) }
+            .flatMap { academicText($0.value) }
+    }
+}
+
+/// 绩点段：既决定表盘颜色，也是顶部分布图的分组（4 分制）
+private enum ScoreBand: Int, CaseIterable, Identifiable {
+    case fail, pass, fair, good, excellent
+
+    var id: Int { rawValue }
+
+    init?(score: String) {
+        if let value = Double(score) {
+            self.init(score: value)
+        } else if Self.mentions(score, ["不及格", "不合格", "缺考", "作弊", "取消", "未通过"]) {
+            self = .fail
+        } else if Self.mentions(score, ["优"]) {
+            self = .excellent
+        } else if Self.mentions(score, ["良"]) {
+            self = .good
+        } else if Self.mentions(score, ["中"]) {
+            self = .fair
+        } else if Self.mentions(score, ["及格", "合格", "通过"]) {
+            self = .pass
+        } else {
+            return nil
+        }
+    }
+
+    /// 按绩点归段，与校规分数段一一对应：4.0 ↔ 90–100，3.3–3.7 ↔ 82–89，2.7–3.0 ↔ 75–81，1.0–2.3 ↔ 60–74
+    init?(point: Double) {
+        if point >= 4.0 { self = .excellent }
+        else if point >= 3.3 { self = .good }
+        else if point >= 2.7 { self = .fair }
+        else if point > 0 { self = .pass }
+        else { self = .fail }
+    }
+
+    init(score value: Double) {
+        switch value {
+        case ..<60: self = .fail
+        case ..<70: self = .pass
+        case ..<80: self = .fair
+        case ..<90: self = .good
+        default: self = .excellent
+        }
+    }
+
+    private static func mentions(_ text: String, _ keywords: [String]) -> Bool {
+        keywords.contains { text.contains($0) }
+    }
+
+    /// 绩点段的范围文案（不及格段用“0”，避免出现“0–0.9”这种歧义）
+    var range: String { ["0", "1.0–2.3", "2.7–3.0", "3.3–3.7", "4.0"][rawValue] }
+    var title: String { ["不及格", "及格", "中等", "良好", "优秀"][rawValue] }
+    var representativeProgress: Double { [0.4, 0.65, 0.75, 0.85, 0.95][rawValue] }
+
+    var color: Color {
+        switch self {
+        case .fail: return .red
+        case .pass: return .orange
+        case .fair: return .yellow
+        case .good: return .teal
+        case .excellent: return .green
+        }
+    }
+}
+
+private struct GradeSummary {
+    /// 平均学分绩点：Σ(课程绩点 × 学分) / Σ学分（只算有绩点且有学分的课程）
+    let gpa: Double?
+    /// 未挂科课程的学分合计
+    let earnedCredits: Double?
+    let failCount: Int
+    let bandCounts: [ScoreBand: Int]
+
+    var headline: Double? { gpa }
+
+    init(_ entries: [GradeEntry]) {
+        var weightSum = 0.0
+        var pointSum = 0.0
+        var creditSum = 0.0
+        var hasCredits = false
+        var counts: [ScoreBand: Int] = [:]
+        for entry in entries {
+            if let band = entry.band { counts[band, default: 0] += 1 }
+            guard let credits = entry.credits, credits > 0 else { continue }
+            if entry.band != .fail {
+                creditSum += credits
+                hasCredits = true
+            }
+            if let point = entry.point {
+                weightSum += credits
+                pointSum += point * credits
+            }
+        }
+        gpa = weightSum > 0 ? pointSum / weightSum : nil
+        earnedCredits = hasCredits ? creditSum : nil
+        bandCounts = counts
+        failCount = counts[.fail] ?? 0
+    }
+}
+
+/// 平均学分绩点：Σ(绩点 × 学分) / Σ学分；没有可算的课程时为 nil
+private func gradePointAverage(_ entries: [GradeEntry]) -> Double? {
+    var weightSum = 0.0
+    var pointSum = 0.0
+    for entry in entries {
+        guard let credits = entry.credits, credits > 0, let point = entry.point else { continue }
+        weightSum += credits
+        pointSum += point * credits
+    }
+    return weightSum > 0 ? pointSum / weightSum : nil
+}
+
+private struct GradeTermGroup: Identifiable {
+    let id: String
+    let title: String
+    let entries: [GradeEntry]
+
+    var average: Double? { gradePointAverage(entries) }
+
+    /// 按学期首次出现的顺序分组，保留接口返回的排序
+    static func make(from entries: [GradeEntry]) -> [GradeTermGroup] {
+        var order: [String] = []
+        var buckets: [String: [GradeEntry]] = [:]
+        for entry in entries {
+            let key = entry.term ?? ""
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(entry)
+        }
+        return order.map { key in
+            GradeTermGroup(id: key, title: academicTermName(key) ?? "未标注学期", entries: buckets[key] ?? [])
+        }
+    }
+}
+
+private func gradeNumber(_ value: Double, digits: Int = 2) -> String {
+    value.formatted(.number.precision(.fractionLength(digits)))
+}
+
+private func gradePointText(_ point: Double?) -> String {
+    point.map { gradeNumber($0) } ?? "—"
+}
+
+/// 武科大 4 分制绩点对照表（《武汉科技大学普通本科学生学籍管理规定》武科大教发〔2024〕35 号 第三十一条）
+private enum GradePointTable {
+    static let maxPoint = 4.0
+
+    /// (分数下限, 绩点)，按分数降序；60 分以下为 0
+    private static let steps: [(minScore: Double, point: Double)] = [
+        (90, 4.0), (85, 3.7), (82, 3.3), (78, 3.0), (75, 2.7),
+        (72, 2.3), (68, 2.0), (64, 1.5), (60, 1.0),
+    ]
+
+    /// 等级制（A / A- / B+ …）对应的绩点
+    private static let letterGrades: [String: Double] = [
+        "A": 4.0, "A-": 3.7, "B+": 3.3, "B": 3.0, "B-": 2.7,
+        "C+": 2.3, "C": 2.0, "C-": 1.5, "D": 1.0, "F": 0,
+    ]
+
+    /// 按百分制成绩或等级制成绩换算绩点；两者都对不上时为 nil（如“免修”“缓考”等）
+    static func point(forScore score: String) -> Double? {
+        let text = score.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value = Double(text) {
+            guard value < 60 else {
+                for step in steps where value >= step.minScore { return step.point }
+                return maxPoint
+            }
+            return 0
+        }
+        return letterGrades[text.uppercased()]
+    }
+}
+
+// MARK: - 列表
+
+private struct GradeBoard: View {
+    let entries: [GradeEntry]
+    let isDemo: Bool
+
+    var body: some View {
+        if entries.isEmpty {
+            AcademicEmptyState(
+                title: "没有符合条件的成绩",
+                message: "换个学期或课程性质，或清空搜索后再试",
+                systemImage: "doc.text.magnifyingglass"
+            )
+        } else {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                GradeOverview(entries: entries, isDemo: isDemo)
+                ForEach(GradeTermGroup.make(from: entries)) { group in
+                    GradeTermSection(group: group)
+                }
+            }
+        }
+    }
+}
+
+private struct GradeOverview: View {
+    let entries: [GradeEntry]
+    let isDemo: Bool
+    @ScaledMetric(relativeTo: .largeTitle) private var figureSize: CGFloat = 52
+
+    var body: some View {
+        let summary = GradeSummary(entries)
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("平均学分绩点")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(gradePointText(summary.gpa))
+                            .font(.system(size: figureSize, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                        Text("/ 4.0")
+                            .font(.subheadline.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 6) {
+                    GradeOverviewFact(value: "\(entries.count)", label: "门课程")
+                    if let earned = summary.earnedCredits {
+                        GradeOverviewFact(value: gradeNumber(earned, digits: 1), label: "学分")
+                    }
+                    if summary.failCount > 0 {
+                        GradeOverviewFact(value: "\(summary.failCount)", label: "门不及格", tint: .red)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            GradeHistogram(counts: summary.bandCounts)
+            let source: LocalizedStringKey = isDemo
+                ? "示例成绩按学校 4 分制换算"
+                : "按当前筛选结果统计，绩点取自教务系统，缺失时按学校 4 分制换算"
+            Text(source)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .academicCard(padding: 18, radius: 22)
+    }
+}
+
+private struct GradeOverviewFact: View {
+    let value: String
+    let label: String
+    var tint: Color = .primary
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(value)
+                .font(.system(.headline, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 五个绩点段的柱状分布；这一页唯一的入场动画
+private struct GradeHistogram: View {
+    let counts: [ScoreBand: Int]
+
+    @State private var grown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let barArea: CGFloat = 64
+
+    var body: some View {
+        let peak = max(counts.values.max() ?? 0, 1)
+        HStack(alignment: .bottom, spacing: 10) {
+            ForEach(ScoreBand.allCases) { band in
+                let count = counts[band] ?? 0
+                VStack(spacing: 6) {
+                    Text("\(count)")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(count > 0 ? Color.primary : Color.secondary)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(band.color.gradient)
+                        .opacity(count > 0 ? 1 : 0.22)
+                        .frame(height: grown ? max(6, barArea * CGFloat(count) / CGFloat(peak)) : 6)
+                        .frame(height: barArea, alignment: .bottom)
+                    Text(band.range)
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(band.title) \(count) 门")
+            }
+        }
+        .onAppear {
+            guard !grown else { return }
+            if reduceMotion {
+                grown = true
+            } else {
+                withAnimation(.spring(response: 0.7, dampingFraction: 0.8).delay(0.1)) { grown = true }
+            }
+        }
+    }
+}
+
+private struct GradeTermSection: View {
+    let group: GradeTermGroup
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(group.title)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(Color.primary)
+                Spacer(minLength: 8)
+                Text("\(group.entries.count) 门")
+                if let average = group.average {
+                    Text("绩点 \(gradeNumber(average))")
+                }
+            }
+            .font(.subheadline)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+
+            VStack(spacing: 0) {
+                ForEach(group.entries.indices, id: \.self) { index in
+                    if index > 0 {
+                        AcademicHairline().padding(.leading, 74)
+                    }
+                    GradeRow(entry: group.entries[index])
+                }
+            }
+            .academicCard(padding: 0)
+        }
+    }
+}
+
+private struct GradeRow: View {
+    let entry: GradeEntry
+
+    var body: some View {
+        NavigationLink {
+            GradeDetail(entry: entry)
+        } label: {
+            HStack(spacing: 14) {
+                GradeDial(entry: entry, diameter: 46, lineWidth: 4)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.course)
+                        .font(.body.weight(.medium))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    AcademicMetaRow(items: entry.metaItems)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+        .buttonStyle(AcademicPressableStyle())
+    }
+}
+
+/// 绩点表盘：圆环按绩点在 4 分制中的位置填充、按绩点段着色，中间是课程绩点
+private struct GradeDial: View {
+    let entry: GradeEntry
+    let diameter: CGFloat
+    let lineWidth: CGFloat
+    var animated = false
+
+    var body: some View {
+        AcademicRing(
+            progress: entry.dialProgress,
+            lineWidth: lineWidth,
+            tint: entry.band?.color ?? .secondary,
+            animated: animated
+        ) {
+            Text(entry.point.map { gradeNumber($0) } ?? "—")
+                .font(.system(size: diameter * 0.3, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(entry.tone.color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .padding(.horizontal, lineWidth + 2)
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityLabel("绩点 \(gradePointText(entry.point))")
+    }
+}
+
+// MARK: - 详情
+
+private struct GradeDetail: View {
+    let entry: GradeEntry
+
+    var body: some View {
+        AcademicDetailPage(title: entry.course, fields: entry.fields) {
+            VStack(spacing: 14) {
+                GradeDial(entry: entry, diameter: 150, lineWidth: 12, animated: true)
+                    .padding(.bottom, 4)
+                Text(entry.course)
+                    .font(.title3.weight(.bold))
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                HStack(spacing: 6) {
+                    if let band = entry.band {
+                        AcademicTag(band.title, color: band.color)
+                    }
+                    AcademicTag("成绩 \(entry.score)", color: .secondary)
+                }
+                AcademicMetaRow(items: entry.detailMetaItems)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .academicCard(padding: 20, radius: 24, glow: entry.band?.color)
+        }
+    }
+}

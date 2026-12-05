@@ -1,0 +1,15 @@
+.DS_Store
+/build/
+/.build/
+/DerivedData/
+/tmp/
+*.xcuserstate
+**/xcuserdata/
+*.profraw
+*.profdata
+*.xcresult
+/-
+
+# Keep internal notes local.
+/docs/*
+!/docs/project-layout.md

@@ -1,0 +1,1105 @@
+import Foundation
+import LocalAuthentication
+import OSLog
+import SwiftData
+import SwiftUI
+import WebKit
+import WUSTFoundation
+
+@MainActor
+struct LoginView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(CloudSync.self) private var cloudSync: CloudSync?
+    @Query(sort: [
+        SortDescriptor(\WUSTAccount.lastLoginAt, order: .reverse),
+        SortDescriptor(\WUSTAccount.studentID)
+    ])
+    private var savedAccounts: [WUSTAccount]
+
+    private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
+    private let onAuthenticated: (WUSTLoginClient, StudentProfile, Data?) -> Void
+
+    @Binding private var widgetRoute: CampusWidgetKind?
+
+    init(widgetRoute: Binding<CampusWidgetKind?> = .constant(nil), onAuthenticated: @escaping (WUSTLoginClient, StudentProfile, Data?) -> Void) {
+        self.onAuthenticated = onAuthenticated
+        _widgetRoute = widgetRoute
+    }
+
+    enum LoginMethod: CaseIterable {
+        case studentID
+        case sms
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .studentID:
+                LocalizedStringResource("学号登录")
+            case .sms:
+                LocalizedStringResource("短信登录")
+            }
+        }
+    }
+
+    private enum LoginField: Hashable {
+        case studentID, password, phoneNumber, smsCode
+    }
+
+    // MARK: - 表单状态
+
+    @State private var loginOrder: LoginMethod = .studentID
+    @State private var studentID = ""
+    @State private var password = ""
+    @State private var showsPassword = false
+    @State private var phoneNumber = ""
+    @State private var smsCode = ""
+    @FocusState private var focusedField: LoginField?
+    @AppStorage("hasAcceptedLoginAgreements") private var hasAcceptedAgreements = false
+    @State private var agreesToPolicies = false
+    @State private var agreementPage: AgreementPage?
+    @State private var showsNetworkSettings = false
+
+    private enum AgreementPage: String, Identifiable {
+        case terms, privacy
+
+        var id: Self { self }
+    }
+
+    private var canProceedWithAgreement: Bool {
+        hasAcceptedAgreements || agreesToPolicies
+    }
+
+    // MARK: - 流程状态
+
+    @State private var showsReviewDemo = false
+    @State private var loginError: LocalizedStringKey?
+    @State private var isSigningIn = false
+    @State private var isSendingCode = false
+    @State private var remaining = 0  // 验证码剩余时间
+    @State private var smsClient: WUSTLoginClient?
+    @State private var passwordShake = 0
+    @State private var webFallbackStudentID: String?
+    @State private var webLogin: OfficialTeachingLogin?
+    @State private var isCheckingWebLogin = false
+    /// Secondary verification pending on the same client, which continues the login.
+    @State private var verification: SecondaryVerificationModel?
+    @State private var pendingProfileLogin: PendingProfileLogin?
+
+    private struct PendingProfileLogin {
+        let client: WUSTLoginClient
+        let password: String?
+        let studentID: String?
+        let allowPasswordless: Bool
+    }
+
+    private struct OfficialTeachingLogin: Identifiable {
+        let id = UUID()
+        let studentID: String
+        let webView: WKWebView
+    }
+
+    private var trimmedStudentID: String {
+        studentID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedPhoneNumber: String {
+        phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var webLoginStudentID: String? {
+        guard loginOrder == .studentID, trimmedStudentID != ReviewDemoView.username else { return nil }
+        #if os(macOS)
+        return trimmedStudentID
+        #else
+        return webFallbackStudentID == trimmedStudentID ? webFallbackStudentID : nil
+        #endif
+    }
+
+    private var canSignIn: Bool {
+        guard canProceedWithAgreement, !isSigningIn, !isSendingCode else { return false }
+        if pendingProfileLogin != nil { return true }
+
+        switch loginOrder {
+        case .studentID:
+            return !trimmedStudentID.isEmpty && !password.isEmpty
+        case .sms:
+            return !trimmedPhoneNumber.isEmpty && smsCode.count == 6 && smsClient != nil
+        }
+    }
+
+    private var canSendCode: Bool {
+        canProceedWithAgreement && pendingProfileLogin == nil && remaining == 0 && !isSendingCode && !isSigningIn
+            && !trimmedPhoneNumber.isEmpty && trimmedPhoneNumber != ReviewDemoView.username
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 24) {
+                    header
+                        .padding(.bottom, 8)
+
+                    formCard
+
+                    VStack(spacing: 14) {
+                        agreementNotice
+                        signInButton
+                        if loginOrder == .studentID, !trimmedStudentID.isEmpty,
+                           LoginBiometrics.isEnabled(for: trimmedStudentID),
+                           (try? SchoolPasskey.silentBinding(studentID: trimmedStudentID)) != nil {
+                            Button {
+                                isSigningIn = true
+                                loginError = nil
+                                focusedField = nil
+                                Task {
+                                    defer { isSigningIn = false }
+                                    await signInWithPasskey()
+                                }
+                            } label: {
+                                Image(systemName: LoginBiometrics.symbol)
+                                    .font(.system(size: 30))
+                                    .frame(minWidth: 52, minHeight: 52)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel(LoginBiometrics.title)
+                            .help(LoginBiometrics.title)
+                            .disabled(!canProceedWithAgreement || isSigningIn || isSendingCode)
+                        }
+                        if let loginError {
+                            errorBanner(loginError)
+                        }
+                        if let studentID = webLoginStudentID {
+                            Button("打开学校网页登录") {
+                                let webView = UndergraduateWebLogin.makeWebView()
+                                webView.load(URLRequest(url: UndergraduateWebLogin.entryURL))
+                                webLogin = OfficialTeachingLogin(studentID: studentID, webView: webView)
+                            }
+                            .disabled(!canProceedWithAgreement || studentID.isEmpty || isSigningIn || isSendingCode)
+                        }
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 32)
+                .frame(maxWidth: 440)
+                // 键盘弹出/收起会改变可用高度，内容需要重新居中。SwiftUI 默认把这种位移
+                // 下放给每个叶子视图各自插值（灰底、描边、输入框、按钮底色……），
+                // 动画来源不一致时就会互相错开；几何分组让整块内容作为一个整体平移
+                .geometryGroup()
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            #if !os(visionOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom) {
+                // Pinned to the bottom of the screen, outside the scrolling form.
+                Button("网络设置") { showsNetworkSettings = true }
+                    .font(.footnote)
+                    .disabled(isSigningIn || isSendingCode)
+                    .padding(.bottom, 8)
+            }
+        }
+        .background(AppPaletteBackground())
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showsReviewDemo) {
+            ReviewDemoView(widgetRoute: $widgetRoute)
+        }
+        #else
+        .sheet(isPresented: $showsReviewDemo) {
+            ReviewDemoView(widgetRoute: $widgetRoute)
+        }
+        #endif
+        .sheet(item: $webLogin) { login in
+            officialLoginSheet(login)
+        }
+        .sheet(item: $verification) { model in
+            SecondaryVerificationView(model: model)
+        }
+        .sheet(isPresented: $showsNetworkSettings) {
+            NavigationStack {
+                NetworkSettingsView {
+                    smsClient = nil
+                    smsCode = ""
+                    loginError = nil
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { showsNetworkSettings = false }
+                    }
+                }
+            }
+        }
+        .sheet(item: $agreementPage) { page in
+            NavigationStack {
+                Group {
+                    switch page {
+                    case .terms: TermsView()
+                    case .privacy: PrivacyPolicyView()
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { agreementPage = nil }
+                    }
+                }
+            }
+        }
+        .animation(.snappy, value: loginOrder)
+        .animation(.snappy, value: loginError)
+        #if !os(visionOS)
+        .sensoryFeedback(.error, trigger: loginError) { _, newValue in
+            newValue != nil
+        }
+        #endif
+        // 倒计时挂在根视图：切到学号登录、验证码输入框被移除时也不会暂停
+        .task(id: remaining > 0) {
+            while remaining > 0 {
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                    remaining -= 1
+                } catch {
+                    return
+                }
+            }
+        }
+        .onChange(of: loginOrder) { _, method in
+            pendingProfileLogin = nil
+            showsPassword = false
+            if method == .sms && phoneNumber.isEmpty {
+                phoneNumber = studentID
+            }
+        }
+        .onChange(of: studentID) { _, _ in pendingProfileLogin = nil }
+        .onChange(of: phoneNumber) { _, _ in pendingProfileLogin = nil }
+        .onAppear {
+            if studentID.isEmpty, let account = savedAccounts.first {
+                studentID = account.studentID
+            }
+        }
+    }
+
+    private var agreementNotice: some View {
+        HStack(spacing: 4) {
+            if !hasAcceptedAgreements {
+                Button {
+                    agreesToPolicies.toggle()
+                } label: {
+                    Image(systemName: agreesToPolicies ? "checkmark.circle.fill" : "circle")
+                        .font(.body)
+                        .foregroundStyle(agreesToPolicies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("同意用户服务协议及隐私政策")
+                .accessibilityValue(agreesToPolicies ? "已勾选" : "未勾选")
+                .disabled(isSigningIn || isSendingCode)
+            }
+
+            Text(hasAcceptedAgreements ? "登录即同意" : "我已阅读并同意")
+                .foregroundStyle(.secondary)
+            Button { agreementPage = .terms } label: { Text("用户服务协议").foregroundStyle(.tint).underline() }
+            Text("及").foregroundStyle(.secondary)
+            Button { agreementPage = .privacy } label: { Text("隐私政策").foregroundStyle(.tint).underline() }
+        }
+        .font(.footnote)
+        .buttonStyle(.plain)
+    }
+
+    private func officialLoginSheet(_ login: OfficialTeachingLogin) -> some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                Text("在学校页面完成登录，进入教务系统后点「验证登录」。")
+                    .font(.footnote)
+                    .padding(.horizontal)
+                OfficialTeachingWebView(webView: login.webView)
+                if let loginError {
+                    errorBanner(loginError)
+                        .padding(.horizontal)
+                }
+            }
+            .navigationTitle("学校网页登录")
+            .fiveEggsSheetTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { webLogin = nil }
+                        .disabled(isCheckingWebLogin)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("验证登录") {
+                        isCheckingWebLogin = true
+                        Task {
+                            defer { isCheckingWebLogin = false }
+                            await verifyOfficialLogin(login)
+                        }
+                    }
+                    .disabled(isCheckingWebLogin)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 640, minHeight: 480, idealHeight: 620)
+        #endif
+        .interactiveDismissDisabled(isCheckingWebLogin)
+        .onAppear { loginError = nil }
+    }
+
+    // MARK: - 页面分区
+
+    private var header: some View {
+        VStack(spacing: 18) {
+            LoginBrandMark()
+
+            VStack(spacing: 6) {
+                Text("五颗蛋")
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                Text("使用学校统一身份认证账号登录")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var formCard: some View {
+        VStack(spacing: 12) {
+            Picker(LocalizedStringResource("登录方式"), selection: $loginOrder) {
+                ForEach(LoginMethod.allCases, id: \.self) { method in
+                    Text(method.title).tag(method)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(isSigningIn)
+            .padding(.bottom, 4)
+
+            switch loginOrder {
+            case .studentID:
+                studentIDFields
+            case .sms:
+                smsFields
+            }
+        }
+        .padding(16)
+        .background(
+            Color.fiveEggsSecondarySystemGroupedBackground,
+            in: RoundedRectangle(cornerRadius: 30, style: .continuous)
+        )
+    }
+
+    @ViewBuilder
+    private var studentIDFields: some View {
+        LoginInputRow(systemImage: "person.fill", isFocused: focusedField == .studentID) {
+            TextField("学号", text: $studentID)
+                .accessibilityIdentifier("login.studentID")
+                .textContentType(.username)
+                .fiveEggsNoCapitalization()
+                .autocorrectionDisabled()
+                .submitLabel(.next)
+                .focused($focusedField, equals: .studentID)
+                .onSubmit { focusedField = .password }
+        }
+
+        LoginInputRow(systemImage: "lock.fill", isFocused: focusedField == .password) {
+            Group {
+                if showsPassword {
+                    TextField("密码", text: $password)
+                        .fiveEggsNoCapitalization()
+                        .autocorrectionDisabled()
+                } else {
+                    SecureField(LocalizedStringResource("密码"), text: $password)
+                        .accessibilityIdentifier("login.password")
+                }
+            }
+            .textContentType(.password)
+            .submitLabel(.go)
+            .focused($focusedField, equals: .password)
+            .onSubmit { signIn() }
+        } accessory: {
+            Button {
+                showsPassword.toggle()
+            } label: {
+                Image(systemName: showsPassword ? "eye" : "eye.slash")
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showsPassword ? "隐藏密码" : "显示密码")
+            .disabled(isSigningIn)
+        }
+        .keyframeAnimator(initialValue: CGFloat.zero, trigger: passwordShake) { row, offset in
+            row.offset(x: offset)
+        } keyframes: { _ in
+            LinearKeyframe(-16, duration: 0.05)
+            LinearKeyframe(16, duration: 0.08)
+            LinearKeyframe(-14, duration: 0.07)
+            LinearKeyframe(14, duration: 0.07)
+            LinearKeyframe(-11, duration: 0.07)
+            LinearKeyframe(11, duration: 0.07)
+            LinearKeyframe(-7, duration: 0.07)
+            LinearKeyframe(7, duration: 0.07)
+            LinearKeyframe(0, duration: 0.06)
+        }
+    }
+
+    @ViewBuilder
+    private var smsFields: some View {
+        LoginInputRow(
+            systemImage: phoneNumber.hasPrefix("1") ? "phone.fill" : "person.fill",
+            isFocused: focusedField == .phoneNumber
+        ) {
+            TextField("学号/手机号", text: $phoneNumber)
+                .textContentType(.telephoneNumber)
+                .fiveEggsNoCapitalization()
+                .autocorrectionDisabled()
+                .submitLabel(.next)
+                .focused($focusedField, equals: .phoneNumber)
+                .onSubmit { focusedField = .smsCode }
+        }
+
+        LoginInputRow(systemImage: "message.fill", isFocused: focusedField == .smsCode) {
+            TextField("验证码", text: smsCodeBinding)
+                #if !os(macOS)
+                .keyboardType(.numberPad)
+                #endif
+                .textContentType(.oneTimeCode)
+                .focused($focusedField, equals: .smsCode)
+        } accessory: {
+            Divider()
+                .frame(height: 24)
+            sendCodeButton
+        }
+    }
+
+    private var sendCodeButton: some View {
+        Button(action: sendSMSCode) {
+            Group {
+                if isSendingCode {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if remaining > 0 {
+                    Text("\(remaining)s")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText(countsDown: true))
+                } else {
+                    Text("获取验证码")
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minWidth: 76)
+        }
+        .disabled(!canSendCode)
+        .animation(.snappy, value: remaining)
+    }
+
+    private var signInButton: some View {
+        Button(action: signIn) {
+            HStack(spacing: 8) {
+                if isSigningIn {
+                    ProgressView()
+                        .tint(.white)
+                    Text("正在登录…")
+                } else {
+                    Text(pendingProfileLogin == nil ? "登录" : "重试读取账号")
+                }
+            }
+        }
+        .accessibilityIdentifier("login.submit")
+        .buttonStyle(LoginPrimaryButtonStyle(isLoading: isSigningIn, isActive: canSignIn))
+        .disabled(!canSignIn)
+        .animation(.snappy, value: isSigningIn)
+    }
+
+    private func errorBanner(_ message: LocalizedStringKey) -> some View {
+        Label(message, systemImage: "exclamationmark.circle.fill")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.red)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(
+                Color.red.opacity(0.1),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    private var smsCodeBinding: Binding<String> {
+        Binding(
+            get: { smsCode },
+            set: { input in
+                smsCode = String(input.filter { "0123456789".contains($0) }.prefix(6))
+            }
+        )
+    }
+}
+
+// MARK: - 登录流程
+
+private extension LoginView {
+    func signIn() {
+        guard canSignIn else { return }
+        loginError = nil
+        webFallbackStudentID = nil
+        focusedField = nil
+        showsPassword = false
+        isSigningIn = true
+        let method = loginOrder
+
+        Task {
+            defer { isSigningIn = false }
+            if let pending = pendingProfileLogin {
+                await completeLogin(using: pending.client, password: pending.password,
+                                    authenticatedStudentID: pending.studentID,
+                                    allowPasswordless: pending.allowPasswordless)
+                return
+            }
+            switch method {
+            case .studentID:
+                await signInWithStudentID()
+            case .sms:
+                await signInWithSMS()
+            }
+        }
+    }
+
+    func signInWithStudentID() async {
+        let submittedStudentID = trimmedStudentID
+        let submittedPassword = password
+        smsClient = nil
+        smsCode = ""
+
+        if submittedStudentID == ReviewDemoView.username {
+            guard submittedPassword == ReviewDemoView.password else {
+                loginError = "演示账户密码有误。"
+                return
+            }
+            password = ""
+            showsReviewDemo = true
+            return
+        }
+
+        // Created outside `do` so the same client (and its cookies) can be kept for
+        // secondary verification when the school answers `reAuthRequired`.
+        guard let client = try? makeCampusLoginClient(username: submittedStudentID) else {
+            report(WUSTLoginClientError.invalidConfiguration, operation: "学号登录", fallback: "学号登录失败，请稍后重试。")
+            return
+        }
+        do {
+            try WUSTAccount.cacheSession([], studentID: submittedStudentID, in: modelContext)
+            let loginResult = try await client.loginWithAuthServer(
+                password: submittedPassword,
+                maxSliderAttempts: 4
+            )
+            guard loginResult.isSignedIn else {
+                logger.warning("学号登录返回 loginRequired")
+                loginError = "学校认证未完成，请重新登录。"
+                return
+            }
+            await completeLogin(
+                using: client,
+                password: submittedPassword,
+                authenticatedStudentID: submittedStudentID
+            )
+        } catch AuthServerLoginError.reAuthRequired(let challenge) {
+            // Expected step: the password was accepted, the school wants a second factor.
+            presentVerification(client: client, challenge: challenge, password: submittedPassword,
+                                authenticatedStudentID: submittedStudentID)
+        } catch let error as WUSTLoginClient.OTPVerificationError {
+            // Automatic OTP failed; the challenge is still pending on this client.
+            guard let challenge = await client.pendingReAuthChallenge else {
+                report(error, operation: "安全令牌验证", fallback: "动态口令未通过，请重试或改用短信。")
+                return
+            }
+            presentVerification(client: client, challenge: challenge, password: submittedPassword,
+                                authenticatedStudentID: submittedStudentID)
+        } catch {
+            switch error {
+            case AuthServerCredentialError.invalidCredentials,
+                 AuthServerLoginError.unexpectedStatusCode(401):
+                if password == submittedPassword {
+                    password = ""
+                }
+                if !reduceMotion { passwordShake += 1 }
+                loginError = "学校拒绝了登录，请检查账号和密码后重试。"
+            default:
+                report(error, operation: "学号登录", fallback: "学号登录失败，请稍后重试。")
+            }
+            offerOfficialLogin(for: error, studentID: submittedStudentID)
+        }
+    }
+
+    private func signInWithPasskey() async {
+        let account = trimmedStudentID
+        smsClient = nil
+        smsCode = ""
+        do {
+            guard LoginBiometrics.isEnabled(for: account),
+                  let binding = try SchoolPasskey.silentBinding(studentID: account) else { return }
+            let context = LAContext()
+            defer { context.invalidate() }
+            context.localizedFallbackTitle = ""
+            var availabilityError: NSError?
+            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &availabilityError) else {
+                loginError = "设备生物识别暂不可用，请使用密码或验证码登录。"
+                return
+            }
+            guard try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                                                   localizedReason: "验证身份以登录学校账号") else { return }
+            try Task.checkCancellation()
+            let client = try makeCampusLoginClient(username: account)
+            do {
+                try await SchoolPasskey.authenticate(binding: binding, client: client, mode: .silentExperiment)
+                await completeLogin(using: client, authenticatedStudentID: account, allowPasswordless: true)
+            } catch {
+                if let challenge = await client.pendingReAuthChallenge {
+                    presentVerification(client: client, challenge: challenge, password: nil,
+                                        authenticatedStudentID: account, allowPasswordless: true)
+                } else { throw error }
+            }
+        } catch is CancellationError {
+        } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+        } catch {
+            report(error, operation: "学校通行密钥登录", fallback: "密钥登录未完成，请重试或使用密码登录。")
+        }
+    }
+
+    func signInWithSMS() async {
+        guard let client = smsClient else {
+            loginError = "请先获取短信验证码。"
+            return
+        }
+        let submittedPhoneNumber = trimmedPhoneNumber
+
+        do {
+            let result = try await client.loginWithSMSCode(smsCode)
+            guard result.isSignedIn else {
+                logger.warning("短信登录返回 loginRequired")
+                loginError = "学校短信认证未完成，请重新获取验证码。"
+                return
+            }
+            let knownStudentID = savedAccounts.first {
+                $0.studentID == submittedPhoneNumber || $0.phoneNumber == submittedPhoneNumber
+            }?.studentID
+            await completeLogin(using: client, authenticatedStudentID: knownStudentID)
+        } catch AuthServerLoginError.reAuthRequired(let challenge) {
+            presentVerification(client: client, challenge: challenge, password: nil,
+                                authenticatedStudentID: submittedPhoneNumber)
+        } catch {
+            report(error, operation: "短信登录", fallback: "短信登录失败，请稍后重试。")
+        }
+    }
+
+    func sendSMSCode() {
+        guard canSendCode else { return }
+        guard savedAccounts.contains(where: { $0.encryptedPassword != nil }) else {
+            loginOrder = .studentID
+            loginError = "请先用学号和密码登录"
+            return
+        }
+
+        let target = trimmedPhoneNumber
+        loginError = nil
+        smsClient = nil
+        smsCode = ""
+        isSendingCode = true
+
+        Task {
+            defer { isSendingCode = false }
+            do {
+                if let account = savedAccounts.first(where: { $0.studentID == target || $0.phoneNumber == target }) {
+                    try WUSTAccount.cacheSession([], studentID: account.studentID, in: modelContext)
+                }
+                let client = try makeCampusLoginClient(username: target)
+                _ = try await client.sendLoginSMSCode(to: target)
+                remaining = 120
+                smsClient = client
+                focusedField = .smsCode
+            } catch {
+                report(error, operation: "发送短信验证码", fallback: "验证码发送失败，请稍后重试。")
+            }
+        }
+    }
+
+    private func verifyOfficialLogin(_ login: OfficialTeachingLogin) async {
+        loginError = nil
+        do {
+            let client = try makeCampusLoginClient(username: login.studentID)
+            guard (try await UndergraduateWebLogin.complete(in: login.webView, using: client)).isSignedIn else {
+                loginError = "请先在学校页面完成登录。"
+                return
+            }
+            let profile: StudentProfile
+            do {
+                profile = StudentProfile(try await client.fetchStudentInfo())
+            } catch WUSTLoginClientError.teachingSessionUnavailable {
+                guard let cached = try WUSTAccount.cachedProfile(studentID: login.studentID, in: modelContext) else {
+                    pendingProfileLogin = PendingProfileLogin(client: client,
+                        password: password.isEmpty ? nil : password, studentID: login.studentID,
+                        allowPasswordless: password.isEmpty)
+                    webLogin = nil
+                    loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
+                    return
+                }
+                profile = cached
+            }
+            guard profile.studentID == login.studentID else {
+                loginError = "网页登录的账号与刚才输入的学号不一致。"
+                return
+            }
+            // 网页登录通常是账密登录被会话/网关问题挡住时的降级路径，用户此时已经输入过密码；
+            // 一并保存，后续会话过期才能用密码静默续期。macOS 允许直接打开网页登录，此时可能没有密码。
+            let avatar = try WUSTAccount.recordLogin(
+                profile: profile, password: password.isEmpty ? nil : password,
+                allowPasswordless: password.isEmpty, in: modelContext
+            )
+            webLogin = nil
+            hasAcceptedAgreements = true
+            onAuthenticated(client, profile, avatar)
+        } catch WUSTLoginClientError.notAuthenticated {
+            loginError = "请先在学校页面完成登录。"
+        } catch {
+            report(error, operation: "学校网页登录", fallback: "无法验证教务登录，请重试。")
+        }
+    }
+
+    /// Keeps the client (and its cookies) alive and shows the secondary verification sheet.
+    /// On success the original login resumes on the same client; on cancel the sheet closes.
+    /// This is never treated as a password error.
+    func presentVerification(client: WUSTLoginClient, challenge: AuthServerReAuthChallenge,
+                             password: String?, authenticatedStudentID: String, allowPasswordless: Bool = false) {
+        let model = SecondaryVerificationModel(client: client, challenge: challenge, source: .login,
+                                               account: authenticatedStudentID) {
+            // Verified. Close the sheet first so a failure while saving cannot leave a dead,
+            // finished model on screen, then finish the login on the same client.
+            verification = nil
+            guard !isSigningIn else { return }
+            isSigningIn = true
+            Task {
+                await completeLogin(using: client, password: password, authenticatedStudentID: authenticatedStudentID,
+                                    allowPasswordless: allowPasswordless)
+                isSigningIn = false
+            }
+        } onCancelled: {
+            // Always drop the sheet; the model is already terminal.
+            verification = nil
+            smsClient = nil
+            loginError = "已取消二次验证，请重新登录。"
+        }
+        loginError = nil
+        verification = model
+    }
+
+    func completeLogin(
+        using client: WUSTLoginClient,
+        password: String? = nil,
+        authenticatedStudentID: String? = nil,
+        allowPasswordless: Bool = false
+    ) async {
+        var savingAccount = false
+        do {
+            let profile: StudentProfile
+            do {
+                profile = StudentProfile(try await client.fetchStudentInfo())
+            } catch WUSTLoginClientError.teachingSessionUnavailable {
+                // Reuse only an already known account's profile; a phone number is not a
+                // verified student ID. Keep the successful login for profile-only retries.
+                guard let authenticatedStudentID,
+                      let cached = try WUSTAccount.cachedProfile(studentID: authenticatedStudentID, in: modelContext) else {
+                    pendingProfileLogin = PendingProfileLogin(client: client, password: password,
+                        studentID: authenticatedStudentID, allowPasswordless: allowPasswordless)
+                    loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
+                    return
+                }
+                profile = cached
+            } catch let error as URLError where error.code != .cancelled {
+                // 网络异常时回落到本地缓存的学生信息
+                guard !allowPasswordless, let authenticatedStudentID,
+                      let cached = try WUSTAccount.cachedProfile(studentID: authenticatedStudentID, in: modelContext) else {
+                    throw error
+                }
+                profile = cached
+            }
+
+            if allowPasswordless, profile.studentID != authenticatedStudentID {
+                throw WUSTLoginClientError.studentIDMismatch
+            }
+            savingAccount = true
+            let cachedAvatar: Data?
+            do {
+                cachedAvatar = try WUSTAccount.recordLogin(profile: profile, password: password,
+                                                         allowPasswordless: allowPasswordless, in: modelContext)
+            } catch WUSTAccount.LoginError.passwordRequired {
+                studentID = profile.studentID
+                self.password = ""
+                loginOrder = .studentID
+                loginError = "请先用学号和密码登录"
+                return
+            }
+            hasAcceptedAgreements = true
+            pendingProfileLogin = nil
+            onAuthenticated(client, profile, cachedAvatar)
+        } catch {
+            if savingAccount {
+                report(error, operation: "保存账号", fallback: "无法保存账号，请重试。")
+            } else {
+                report(error, operation: "读取学生信息", fallback: "无法读取学生信息，请重试。")
+            }
+        }
+    }
+
+    func offerOfficialLogin(for error: Error, studentID: String) {
+        switch error {
+        case AuthServerLoginError.gatewayVerificationRequired,
+             AuthServerLoginError.teachingSessionNotEstablished,
+             UndergraduateAuthServiceError.cookieMissing,
+             UndergraduateAuthServiceError.teachingCookieNotReceived,
+             UndergraduateAuthServiceError.teachingCookieScopeMismatch,
+             UndergraduateAuthServiceError.cookieCopyFailed,
+             UndergraduateAuthServiceError.cookieLostDuringValidation,
+             UndergraduateAuthServiceError.sessionRedirected,
+             UndergraduateAuthServiceError.invalidSession:
+            webFallbackStudentID = studentID
+        default:
+            break
+        }
+    }
+
+    func report(_ error: Error, operation: String, fallback: LocalizedStringKey) {
+        let errorType = String(reflecting: type(of: error))
+        let code = (error as NSError).code
+        logger.error("\(operation, privacy: .public)失败，类型 \(errorType, privacy: .public)，错误码 \(code, privacy: .public)")
+
+        switch error {
+        case AuthServerCredentialError.invalidCredentials:
+            loginError = "账号或密码错误，请检查后重试。"
+        case SliderCaptchaError.rejected:
+            loginError = "学校滑块验证失败，请重试。"
+        case AuthServerLoginError.smsCodeRejected:
+            loginError = "学校未接受验证码，请检查后重试。"
+        case AuthServerLoginError.loginNotCompleted, WUSTLoginClientError.notAuthenticated:
+            loginError = "学校认证未完成，请重新登录。"
+        case WUSTLoginClientError.verificationNotPending:
+            loginError = "请重新获取短信验证码。"
+        case let error as AuthServerLoginError:
+            loginError = error.errorDescription.map { LocalizedStringKey($0) } ?? fallback
+        case let error as UndergraduateAuthServiceError:
+            loginError = error.errorDescription.map { LocalizedStringKey($0) } ?? fallback
+        case let error as WUSTNetworkError:
+            loginError = error.errorDescription.map { LocalizedStringKey($0) } ?? fallback
+        case let networkError as URLError:
+            loginError = networkError.code == .timedOut
+                ? "连接学校服务超时，请重试。"
+                : "无法连接学校服务，请检查网络后重试。"
+        default:
+            loginError = fallback
+        }
+    }
+}
+
+// MARK: - 组件
+
+private struct OfficialTeachingWebView: FiveEggsPlatformView {
+    let webView: WKWebView
+
+    private func makePlatformView(context: Context) -> WKWebView { webView }
+
+    #if os(macOS)
+    func makeNSView(context: Context) -> WKWebView { makePlatformView(context: context) }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+    #else
+    func makeUIView(context: Context) -> WKWebView { makePlatformView(context: context) }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+    #endif
+}
+
+/// 输入行：前置图标 + 输入框 + 可选的尾部控件，聚焦时描边高亮
+private struct LoginInputRow<Field: View, Accessory: View>: View {
+    private let systemImage: String
+    private let isFocused: Bool
+    private let field: Field
+    private let accessory: Accessory
+
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 22
+
+    init(
+        systemImage: String,
+        isFocused: Bool,
+        @ViewBuilder field: () -> Field,
+        @ViewBuilder accessory: () -> Accessory
+    ) {
+        self.systemImage = systemImage
+        self.isFocused = isFocused
+        self.field = field()
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.body.weight(.medium))
+                .foregroundStyle(isFocused ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: iconWidth)
+                .contentTransition(.symbolEffect(.replace))
+                // 动画只挂在图标上，不再包住整行的位置和尺寸
+                .animation(.easeOut(duration: 0.18), value: isFocused)
+                .animation(.snappy, value: systemImage)
+                .accessibilityHidden(true)
+
+            field
+            accessory
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 56)
+        .background(
+            Color.fiveEggsTertiarySystemFill,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.tint, lineWidth: 1.5)
+                // 聚焦动画只作用于描边透明度，位置和尺寸始终跟随外层（键盘）的动画
+                .animation(.easeOut(duration: 0.18)) { content in
+                    content.opacity(isFocused ? 1 : 0)
+                }
+        }
+        // 灰底、描边、输入框锁成一个整体移动
+        .geometryGroup()
+    }
+}
+
+extension LoginInputRow where Accessory == EmptyView {
+    init(systemImage: String, isFocused: Bool, @ViewBuilder field: () -> Field) {
+        self.init(systemImage: systemImage, isFocused: isFocused, field: field, accessory: { EmptyView() })
+    }
+}
+
+/// 主按钮：常态实心，登录中换成原来的流光动画
+private struct LoginPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.appPalette) private var palette
+    let isLoading: Bool
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+        return configuration.label
+            .font(.headline)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background {
+                // 圆角直接画在底色上，不再用 clipShape 裁整个按钮：
+                // 遮罩和色块是两层，移动时各自插值就会露出一圈错位的边
+                if isLoading {
+                    LoginShimmerFill()
+                        .clipShape(shape)
+                } else {
+                    shape.fill(palette.buttonFill)
+                }
+            }
+            .opacity(isActive || isLoading ? 1 : 0.45)
+            // 按压动画只作用于缩放，不接管按钮的位移
+            .animation(.snappy(duration: 0.2)) { content in
+                content.scaleEffect(configuration.isPressed ? 0.97 : 1)
+            }
+            .geometryGroup()
+    }
+}
+
+private struct LoginShimmerFill: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appPalette) private var palette
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let elapsed = context.date.timeIntervalSinceReferenceDate
+            let phase = elapsed.truncatingRemainder(dividingBy: 1.6) / 1.6
+            let highlight = reduceMotion ? 0.5 : phase * 2 - 0.5
+
+            let fill = palette.buttonFill
+            let shadow = fill.mix(with: .black, by: 0.25, in: .device)
+            LinearGradient(
+                colors: [shadow, fill, shadow],
+                startPoint: UnitPoint(x: highlight - 0.5, y: 0.5),
+                endPoint: UnitPoint(x: highlight + 0.5, y: 0.5)
+            )
+        }
+    }
+}
+
+private struct LoginBrandMark: View {
+    var body: some View {
+        Image("AppIconDisplay")
+            .resizable()
+            .scaledToFit()
+            .frame(width: 72, height: 72)
+            .clipShape(.rect(cornerRadius: 16))
+            .accessibilityHidden(true)
+    }
+}
+
+#Preview {
+    LoginView { _, _, _ in }
+        .modelContainer(for: WUSTAccount.self, inMemory: true)
+}
+
+#Preview("深色模式") {
+    LoginView { _, _, _ in }
+        .modelContainer(for: WUSTAccount.self, inMemory: true)
+        .preferredColorScheme(.dark)
+}
+
+
+private struct ReviewDemoView: View {
+    static let username = "fiveeggs-review"
+    static let password = "FiveEggsReview2026"
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var review = ReviewDemoState()
+    @State private var showsReviewGuide = false
+    @State private var timetable = TimetableModel.demo
+    @State private var laundry = LaundrySession()
+    @State private var theme = AppTheme.system
+    @Binding var widgetRoute: CampusWidgetKind?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("演示模式").font(.headline)
+                Spacer()
+                Button("演示说明") { showsReviewGuide = true }
+                Button("退出演示") { dismiss() }
+            }
+            .padding()
+
+            #if os(macOS)
+            ReviewAppearance { NavigationStack { tabs } }
+            #else
+            ReviewAppearance { tabs }
+            #endif
+        }
+        #if os(macOS)
+        .frame(minWidth: 680, minHeight: 580)
+        #endif
+        .environment(review)
+        .defaultAppStorage(review.defaults)
+        .sheet(isPresented: $showsReviewGuide) { ReviewGuideView() }
+        .onAppear { FiveEggsRuntime.shared.beginReviewDemo(timetable: timetable) }
+        .onDisappear {
+            FiveEggsRuntime.shared.endReviewDemo()
+            review.finish()
+        }
+    }
+
+    private var tabs: some View {
+        StudentTabs(student: .demo, theme: $theme, widgetRoute: $widgetRoute, timetable: timetable, laundry: laundry,
+                    isDemo: true, onSignOut: { dismiss() })
+            .preferredColorScheme(theme.colorScheme)
+    }
+}
