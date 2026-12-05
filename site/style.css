@@ -1,0 +1,27 @@
+:root {
+    color-scheme: light dark;
+    font-family: system-ui, sans-serif;
+    line-height: 1.65;
+}
+body {
+    max-width: 52rem;
+    margin: auto;
+    padding: 0 1.25rem 3rem;
+    overflow-wrap: anywhere;
+}
+header {
+    display: flex;
+    justify-content: space-between;
+    padding: 1rem 0;
+    border-bottom: 1px solid GrayText;
+}
+a { color: LinkText; }
+h1, h2 { line-height: 1.25; }
+h2 { margin-top: 2em; }
+table { width: 100%; border-collapse: collapse; }
+th, td {
+    text-align: start;
+    vertical-align: top;
+    padding: .4rem .55rem;
+    border: 1px solid GrayText;
+}
