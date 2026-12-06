@@ -9,6 +9,13 @@ import SwiftUI
 
 // MARK: - 文档入口
 
+enum LegalDocument {
+    /// Bump when a change to the privacy policy needs fresh notice or consent. Existing users
+    /// are asked to agree again; a value that never changes would leave an old acceptance
+    /// looking valid forever.
+    static let privacyVersion = "2026-12-06"
+}
+
 /// 协议页统一从 bundle 读 Markdown / 纯文本，再用原生控件排版
 struct LegalDocumentView: View {
     let title: LocalizedStringKey

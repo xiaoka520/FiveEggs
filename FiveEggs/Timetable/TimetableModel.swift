@@ -262,11 +262,25 @@ final class TimetableModel {
 
     func choose(_ term: AcademicTerm) {
         guard selectedTerm?.id != term.id else { return }
+        // Invalidate the in-flight load for the previous term: its results must not land.
         requestID = nil
         problem = nil
+        lastFetchedTermID = nil
         chosenTermID = term.id
-        Task { await showCachedSchedule() }
+        selectionVersion = UUID()
+        let version = selectionVersion
+        Task {
+            await showCachedSchedule(expectedVersion: version)
+            // The view's `.task(id:)` may already have fired while the old load was still
+            // running; start the fetch for the newly chosen term here so it is never skipped.
+            guard selectionVersion == version else { return }
+            await load()
+        }
     }
+
+    /// Bumped on every term switch so a cached read or cloud apply that started for an
+    /// earlier selection cannot overwrite the one the user is looking at now.
+    private var selectionVersion = UUID()
 
     private func restoreCachedTerms() async {
         guard let cache,
@@ -278,10 +292,18 @@ final class TimetableModel {
         await showCachedSchedule()
     }
 
-    private func showCachedSchedule() async {
-        guard let term = selectedTerm,
-              let cached = await cache?.read(CachedSchedule.self, key: "timetable.schedule", query: term.id),
-              cached.timetable.term.id == term.id else {
+    private func showCachedSchedule(expectedVersion: UUID? = nil) async {
+        guard let term = selectedTerm else {
+            timetable = nil
+            calendar = nil
+            week = 1
+            return
+        }
+        let cached = await cache?.read(CachedSchedule.self, key: "timetable.schedule", query: term.id)
+        // The read suspended; the user may have moved to another term in the meantime.
+        guard !Task.isCancelled, expectedVersion == nil || selectionVersion == expectedVersion,
+              selectedTerm?.id == term.id else { return }
+        guard let cached, cached.timetable.term.id == term.id else {
             timetable = nil
             calendar = nil
             lastFetchedTermID = nil
@@ -300,7 +322,9 @@ final class TimetableModel {
         if refresh { retryFailedRecovery() }
 
         let id = UUID()
-        let cacheGeneration = CampusCache.generation
+        // Captured before any request. A clear during the load makes this stale and the
+        // writes below are refused inside the cache actor.
+        let cacheToken = await cache?.state()
         var didUpdateCache = false
         requestID = id
         problem = nil
@@ -319,8 +343,7 @@ final class TimetableModel {
                     guard requestID == id, !Task.isCancelled else { return }
                     termList = list
                     didFetchTerms = true
-                    if cacheGeneration == CampusCache.generation {
-                        await cache?.write(list, key: "timetable.terms", query: true)
+                    if await cache?.write(list, key: "timetable.terms", query: true, expected: cacheToken) == true {
                         didUpdateCache = true
                     }
                     if previousTerm != selectedTerm?.id || wasCurrentTerm != isCurrentTerm {
@@ -374,9 +397,8 @@ final class TimetableModel {
             calendar = updatedCalendar
             problem = refreshProblem
             lastFetchedTermID = term.id
-            if cacheGeneration == CampusCache.generation {
-                await cache?.write(CachedSchedule(timetable: result, calendar: updatedCalendar),
-                                   key: "timetable.schedule", query: term.id)
+            if await cache?.write(CachedSchedule(timetable: result, calendar: updatedCalendar),
+                                  key: "timetable.schedule", query: term.id, expected: cacheToken) == true {
                 didUpdateCache = true
             }
             let currentWeek = currentWeek(at: now)

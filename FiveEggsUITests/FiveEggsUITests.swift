@@ -74,7 +74,7 @@ final class FiveEggsUITests: XCTestCase {
         if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
         app.buttons["login.submit"].tap()
         XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["我"].tap()
+        app.buttons["我"].tap()
         app.buttons["设置"].tap()
         XCTAssertTrue(app.buttons["学校通行密钥"].waitForExistence(timeout: 5))
         app.buttons["学校通行密钥"].tap()
@@ -115,6 +115,46 @@ final class FiveEggsUITests: XCTestCase {
     private func LoginBiometricLabel(_ app: XCUIApplication) -> String {
         for title in ["使用 Face ID 登录", "使用 Touch ID 登录", "使用通行密钥登录"] where app.switches[title].exists { return title }
         return "使用 Face ID 登录"
+    }
+
+    @MainActor
+    func testCaptureAppStoreScreenshots() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        let password = app.secureTextFields["login.password"]
+        password.tap()
+        password.typeText("FiveEggsReview2026")
+        let agreement = app.buttons["同意用户服务协议及隐私政策"]
+        if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
+        app.buttons["login.submit"].tap()
+        XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["课表"].waitForExistence(timeout: 5))
+        captureStoreScreenshot(app, name: "01-课表")
+        app.buttons["工具"].tap()
+        XCTAssertTrue(app.buttons["课程成绩"].waitForExistence(timeout: 5))
+        captureStoreScreenshot(app, name: "02-校园工具")
+        app.buttons["课程成绩"].tap()
+        XCTAssertTrue(app.navigationBars["课程成绩"].waitForExistence(timeout: 5))
+        captureStoreScreenshot(app, name: "03-课程成绩")
+        app.buttons["我"].tap()
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.buttons["学校通行密钥"].waitForExistence(timeout: 5))
+        captureStoreScreenshot(app, name: "04-设置")
+    }
+
+    @MainActor
+    private func captureStoreScreenshot(_ app: XCUIApplication, name: String) {
+        Thread.sleep(forTimeInterval: 2)
+        let device = app.windows.firstMatch.frame.width > 600 ? "iPad13" : "iPhone"
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = device + "-" + name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor

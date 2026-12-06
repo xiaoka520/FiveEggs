@@ -50,7 +50,7 @@
 "今天" = "Today";
 "仍然开启" = "Enable Anyway";
 "从相册识别" = "Scan from Photos";
-"付款和启动请在胖乖生活完成" = "Pay and start the machine in Pangguai Life.";
+"请在设备服务网页完成付款和启动" = "Pay and start the machine in the device service website.";
 "使用 HDR" = "Use HDR";
 "使用学校统一身份认证账号登录" = "Sign in with your school account";
 "保存账号" = "Save Account";
@@ -175,7 +175,7 @@
 "支付宝" = "Alipay";
 "支付方式" = "Payment Method";
 "收起每周缩略图" = "Hide Week Previews";
-"改用胖乖网页登录" = "Use Pangguai Web Sign-In";
+"改用物联网设备账户网页登录" = "Use IoT Device Account Web Sign-In";
 "改看黄家湖校区" = "Show Huangjiahu Campus";
 "教务" = "Academics";
 "教务和校园服务需要学校账号" = "A school account is required for academic and campus services";
@@ -247,7 +247,7 @@
 "此设备无法实时扫码，请从相册选图或粘贴二维码。" = "Live scanning is unavailable. Choose a photo or paste a QR code.";
 "武汉科技大学校园工具" = "Campus tools for Wuhan University of Science and Technology";
 "没有符合条件的成绩" = "No Matching Grades";
-"没有识别到胖乖设备二维码，请换一张图或重扫。" = "No Pangguai machine QR code found. Try another photo or scan again.";
+"没有识别到物联网设备二维码，请换一张图或重扫。" = "No IoT device QR code found. Try another photo or scan again.";
 "没有课" = "No Classes";
 "没能获取数据" = "Could Not Load Data";
 "洗衣模式" = "Wash Cycle";
@@ -269,9 +269,9 @@
 "登录已失效" = "Session Expired";
 "登录已失效 · 显示上次课表" = "Session expired · Showing the last timetable";
 "登录方式" = "Sign-In Method";
-"登录胖乖" = "Sign In to Pangguai";
-"登录胖乖后扫描机器二维码" = "Sign in to Pangguai to scan a machine";
-"登录胖乖账号" = "Sign In to Your Pangguai Account";
+"登录物联网设备账户" = "Sign In to your IoT device account";
+"登录物联网设备账户后扫描机器二维码" = "Sign in to your IoT device account to scan a machine";
+"登录物联网设备账户" = "Sign In to Your IoT Device Account";
 "目录" = "Contents";
 "相关链接" = "Related Links";
 "相机暂不可用，请从相册选图或粘贴二维码。" = "Camera unavailable. Choose a photo or paste a QR code.";
@@ -301,12 +301,12 @@
 "考试安排" = "Exam Schedule";
 "考试安排一般在考试周前两三周发布，可以换个类别或晚些再来看" = "Exam schedules usually appear two to three weeks before exam week. Try another category or check back later.";
 "考试类别" = "Exam Category";
-"胖乖只提供空闲设备名单，这里列出的是曾经空闲过的设备。正在使用的设备空闲后会自动出现。" = "Pangguai lists available machines. This list includes machines that were available before and updates as more become free.";
-"胖乖洗衣" = "Pangguai Laundry";
-"胖乖登录已失效，请返回洗衣页重新登录。" = "Your Pangguai session expired. Return to Laundry and sign in again.";
-"胖乖登录已过期" = "Pangguai Session Expired";
-"胖乖网页登录" = "Pangguai Web Sign-In";
-"胖乖账号" = "Pangguai Account";
+"设备服务仅提供空闲设备名单，这里列出的是曾经空闲过的设备。正在使用的设备空闲后会自动出现。" = "The device service lists available machines. This list includes machines that were available before and updates as more become free.";
+"物联网设备" = "IoT Devices";
+"物联网设备账户登录已失效，请返回洗衣页重新登录。" = "Your IoT device account session expired. Return to Laundry and sign in again.";
+"物联网设备账户登录已过期" = "IoT Device Account Session Expired";
+"物联网设备账户网页登录" = "IoT Device Account Web Sign-In";
+"物联网设备账户" = "IoT Device Account";
 "获取验证码" = "Get Verification Code";
 "订单获取失败，下拉即可重试" = "Could not load orders. Pull down to retry.";
 "订单详情" = "Order Details";
@@ -338,7 +338,7 @@
 "轻点下方的空闲设备即可关注，关注的洗衣机会一直显示在这里。" = "Tap an available machine to add it to your favorites.";
 "轻点以关注或取消关注" = "Tap to add or remove from favorites";
 "轻点设备即可关注或取消关注。" = "Tap a machine to add or remove it from favorites.";
-"返回后重新登录胖乖账号。" = "Go back and sign in to Pangguai again.";
+"返回后重新登录物联网设备账户。" = "Go back and sign in to your IoT device account again.";
 "返回登录" = "Return to Sign-In";
 "还没有记录到设备" = "No Machines Recorded Yet";
 "还没有读到登录状态，请先在网页中完成登录" = "No session found. Complete sign-in on the website first.";
@@ -348,7 +348,7 @@
 "连接学校服务超时，请重试。" = "The connection to school services timed out. Try again.";
 "退出登录" = "Sign Out";
 "退出登录？" = "Sign out?";
-"退出胖乖账号" = "Sign Out of Pangguai";
+"退出物联网设备账户" = "Sign Out of your IoT device account";
 "选择学期" = "Select Term";
 "选择常用洗衣房" = "Choose a Preferred Laundry Room";
 "选择洗衣房" = "Select Laundry Room";

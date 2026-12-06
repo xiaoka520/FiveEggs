@@ -14,9 +14,9 @@ struct LibraryTool: View {
                 return try await campus?.request { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
             }, restore: { _ in
                 await campus?.cache.read(LibraryStatistics.self, key: "library.statistics", query: true)
-            }, store: { _, stats in
-                await campus?.cache.write(stats, key: "library.statistics", query: true)
-            }, refreshID: attempt) { stats in
+            }, store: { _, stats, token in
+                await campus?.cache.write(stats, key: "library.statistics", query: true, expected: token)
+            }, cacheState: { await campus?.cache.state() }, refreshID: attempt) { stats in
                 Section {
                     LibraryOverview(loanCount: stats.loanCount, expireCount: stats.expireCount, fineSum: stats.fineSum)
                 }
@@ -123,9 +123,9 @@ private struct LibraryLoanPreview: View {
                 try await campus?.request { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
             }, restore: { _ in
                 await campus?.cache.read(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
-            }, store: { _, page in
-                await campus?.cache.write(page, key: "library.loans", query: LibraryPageQuery(page: 1))
-            }) { page in
+            }, store: { _, page, token in
+                await campus?.cache.write(page, key: "library.loans", query: LibraryPageQuery(page: 1), expected: token)
+            }, cacheState: { await campus?.cache.state() }) { page in
                 let loans = page.items.enumerated()
                     .map { LibraryLoanInfo(id: $0.offset, title: $0.element.title, author: $0.element.author,
                                            location: $0.element.location, due: $0.element.dueDate.map { "\($0)" }) }

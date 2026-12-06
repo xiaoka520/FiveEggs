@@ -43,9 +43,9 @@ struct ShowerSettlementView: View {
     var body: some View {
         Section(title) {
             if loginID == nil {
-                Text("请返回胖乖页面重新登录。")
+                Text("请返回物联网设备账户页面重新登录。")
             } else if action != nil {
-                ProgressView("正在查询胖乖")
+                ProgressView("正在查询设备服务")
             } else if status == 2 || status == 3 {
                 Label("订单已付款", systemImage: "checkmark.circle")
                     .foregroundStyle(.teal)
@@ -116,7 +116,7 @@ struct ShowerSettlementView: View {
                     return
                 }
                 guard action == .pay else {
-                    message = "胖乖尚未确认付款。"
+                    message = "设备服务尚未确认付款。"
                     return
                 }
                 let payment = try await service.prepareCampusCardPayment(orderID: orderID, credential: credential)

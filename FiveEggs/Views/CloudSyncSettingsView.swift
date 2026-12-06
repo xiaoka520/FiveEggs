@@ -46,7 +46,7 @@ struct CloudSyncSettingsView: View {
                         }
                     ))
                     #if os(iOS)
-                    Toggle("胖乖账号", isOn: optionBinding(\.laundryAccount))
+                    Toggle("物联网设备账户", isOn: optionBinding(\.laundryAccount))
                     #endif
                 } header: {
                     Text("同步内容")

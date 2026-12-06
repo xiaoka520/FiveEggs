@@ -24,7 +24,7 @@ struct PasskeySettingsView: View {
                     operation = .register
                 }
                 if let label, configured {
-                    LabeledContent("学校登记名称", value: label)
+                    LabeledContent("通行密钥名称", value: label)
                         .monospaced()
                         .textSelection(.enabled)
                 }
@@ -33,7 +33,14 @@ struct PasskeySettingsView: View {
                         Label(LoginBiometrics.title, systemImage: LoginBiometrics.symbol)
                     }
                     .disabled(verifyingBiometrics)
-                    if verifyingBiometrics { ProgressView("正在验证身份…") }
+                    if verifyingBiometrics {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .accessibilityHidden(true)
+                            Text("正在验证身份…")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if review != nil {
                     NavigationLink("体验通行密钥登录") {
@@ -47,7 +54,7 @@ struct PasskeySettingsView: View {
                     }
                 }
             } footer: {
-                Text("静默登录为实验功能，是否接受由学校决定。生物识别登录默认关闭，可手动开启，开启时须完成一次本机验证。启用后，从登录页使用密钥登录时先验证身份；后台续登使用静默密钥。密钥仅由本机 App 保管，不导出或通过 iCloud 同步。已有系统验证密钥需要重新登记才能用于静默登录。")
+                Text("密钥仅由本机 App 保管，无法导出或通过 iCloud 同步。")
             }
             if review != nil {
                 Section { Text("演示操作仅改变本次演示状态，不登记或撤销学校密钥。") }

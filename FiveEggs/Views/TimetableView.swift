@@ -1,5 +1,8 @@
 import SwiftUI
 import WUSTFoundation
+#if os(iOS)
+import UIKit
+#endif
 
 struct TimetableView: View {
     let model: TimetableModel
@@ -117,6 +120,12 @@ struct TimetableView: View {
 
     private var timetablePage: some View {
         GeometryReader { viewport in
+            #if os(iOS)
+            // Wide phone layouts can reach the rounded screen corners without a top status bar.
+            let headerInset: CGFloat = viewport.size.width > viewport.size.height ? 12 : 0
+            #else
+            let headerInset: CGFloat = 0
+            #endif
             ScrollView {
                 TimelineView(.everyMinute) { context in
                     let now = model.clock(context.date)
@@ -124,6 +133,12 @@ struct TimetableView: View {
                     let today = Self.weekdayIndex(of: now)
                     #if os(macOS)
                     let textScale = 1 + min(max((viewport.size.width - 700) / 525, 0), 1) * 0.55
+                    #elseif os(iOS)
+                    // Measure the capped grid, not the full display: split windows must stay readable.
+                    let gridWidth = min(max(viewport.size.width - Self.pageMargin * 2, 0), 850)
+                    let textScale: CGFloat = UIDevice.current.userInterfaceIdiom == .pad
+                        ? 1 + min(max((gridWidth - 500) / 350, 0), 1) * 0.5
+                        : 1
                     #else
                     let textScale: CGFloat = 1
                     #endif
@@ -135,6 +150,8 @@ struct TimetableView: View {
                         minHeight: viewport.size.height - Self.topPadding - Self.bottomPadding - 1
                     ) {
                         top(currentWeek: currentWeek, today: today)
+                            .padding(.horizontal, headerInset)
+                            .padding(.top, headerInset)
 
                         content(now: now, today: currentWeek == model.week ? today : nil, textScale: textScale)
                     }

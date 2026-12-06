@@ -55,6 +55,10 @@ struct LoginView: View {
     @State private var smsCode = ""
     @FocusState private var focusedField: LoginField?
     @AppStorage("hasAcceptedLoginAgreements") private var hasAcceptedAgreements = false
+    /// The policy revision the user last agreed to. Bump `LegalDocument.privacyVersion` when a
+    /// change needs fresh notice or consent: `hasAcceptedAgreements` alone cannot tell a
+    /// first-time acceptance from one given to an older text.
+    @AppStorage("acceptedPrivacyVersion") private var acceptedPrivacyVersion = ""
     @State private var agreesToPolicies = false
     @State private var agreementPage: AgreementPage?
     @State private var showsNetworkSettings = false
@@ -65,8 +69,13 @@ struct LoginView: View {
         var id: Self { self }
     }
 
+    /// An earlier acceptance stays valid until the policy version changes.
+    private var hasAcceptedCurrentAgreements: Bool {
+        hasAcceptedAgreements && acceptedPrivacyVersion == LegalDocument.privacyVersion
+    }
+
     private var canProceedWithAgreement: Bool {
-        hasAcceptedAgreements || agreesToPolicies
+        hasAcceptedCurrentAgreements || agreesToPolicies
     }
 
     // MARK: - 流程状态
@@ -279,9 +288,14 @@ struct LoginView: View {
         }
     }
 
+    private func recordAgreementAcceptance() {
+        hasAcceptedAgreements = true
+        acceptedPrivacyVersion = LegalDocument.privacyVersion
+    }
+
     private var agreementNotice: some View {
         HStack(spacing: 4) {
-            if !hasAcceptedAgreements {
+            if !hasAcceptedCurrentAgreements {
                 Button {
                     agreesToPolicies.toggle()
                 } label: {
@@ -296,7 +310,7 @@ struct LoginView: View {
                 .disabled(isSigningIn || isSendingCode)
             }
 
-            Text(hasAcceptedAgreements ? "登录即同意" : "我已阅读并同意")
+            Text(hasAcceptedCurrentAgreements ? "登录即同意" : "我已阅读并同意")
                 .foregroundStyle(.secondary)
             Button { agreementPage = .terms } label: { Text("用户服务协议").foregroundStyle(.tint).underline() }
             Text("及").foregroundStyle(.secondary)
@@ -728,7 +742,7 @@ private extension LoginView {
                 allowPasswordless: password.isEmpty, in: modelContext
             )
             webLogin = nil
-            hasAcceptedAgreements = true
+            recordAgreementAcceptance()
             onAuthenticated(client, profile, avatar)
         } catch WUSTLoginClientError.notAuthenticated {
             loginError = "请先在学校页面完成登录。"
@@ -810,7 +824,7 @@ private extension LoginView {
                 loginError = "请先用学号和密码登录"
                 return
             }
-            hasAcceptedAgreements = true
+            recordAgreementAcceptance()
             pendingProfileLogin = nil
             onAuthenticated(client, profile, cachedAvatar)
         } catch {

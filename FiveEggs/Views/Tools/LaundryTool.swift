@@ -208,7 +208,7 @@ struct LaundryTool: View {
         .sheet(isPresented: $showsSignIn) {
             LaundrySignInSheet(session: session)
         }
-        .alert("胖乖洗衣", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+        .alert("物联网设备", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) { message = nil }
         } message: {
             Text(message ?? "")
@@ -265,9 +265,9 @@ struct LaundryTool: View {
     private var scanCaption: LocalizedStringKey {
         let canScan = session.credential != nil || previewDevice != nil
         #if os(macOS)
-        return canScan ? "导入设备二维码，查看价格与订单" : "登录胖乖后导入设备二维码"
+        return canScan ? "导入设备二维码，查看价格与订单" : "登录物联网设备账户后导入设备二维码"
         #else
-        return canScan ? "查看设备、标价与热水结算" : "登录胖乖后扫描机器二维码"
+        return canScan ? "查看设备、标价与热水结算" : "登录物联网设备账户后扫描机器二维码"
         #endif
     }
 
@@ -288,13 +288,13 @@ struct LaundryTool: View {
 
     @ViewBuilder private var accountSection: some View {
         if session.credential != nil {
-            Section("胖乖账号") {
+            Section("物联网设备账户") {
                 NavigationLink {
                     LaundryOrders(session: session)
                 } label: {
                     Label("历史订单", systemImage: "clock.arrow.circlepath")
                 }
-                Button("退出胖乖账号", role: .destructive) {
+                Button("退出物联网设备账户", role: .destructive) {
                     Task { await session.signOut() }
                 }
             }
@@ -308,7 +308,7 @@ struct LaundryTool: View {
                             .font(.title2)
                             .foregroundStyle(.tint)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("登录胖乖账号")
+                            Text("登录物联网设备账户")
                                 .foregroundStyle(.primary)
                             Text("查看正在洗的衣物、剩余时间和历史订单")
                                 .font(.caption)
@@ -338,7 +338,7 @@ private enum LaundryShopLookupError: LocalizedError {
     var errorDescription: String? { "没有找到之前选择的洗衣房，请点右上角重新选择" }
 }
 
-/// 按保存的洗衣房重新找到门店并拉取空闲设备。不需要胖乖登录。
+/// 按保存的洗衣房重新找到门店并拉取空闲设备。不需要登录物联网设备账户。
 enum LaundryIdleFetcher {
     static func load(selection saved: LaundryShopSelection) async throws -> LaundryShopInventory {
         // 门店对象只能从附近门店接口取得：用保存时的坐标和页码重新找到同一家店
@@ -889,7 +889,7 @@ struct LaundryCoordinate: Codable, Hashable {
 }
 
 extension LaundryCoordinate {
-    /// CoreLocation 给出的是 WGS-84，胖乖附近门店接口要求高德（GCJ-02）坐标
+    /// CoreLocation 给出的是 WGS-84，设备服务的附近门店接口要求高德（GCJ-02）坐标
     static func gcj02(fromWGS84 coordinate: CLLocationCoordinate2D) -> LaundryCoordinate {
         let lat = coordinate.latitude
         let lon = coordinate.longitude
@@ -1201,7 +1201,7 @@ private struct LaundryMachineGroup: Identifiable {
     let title: String
     var machines: [LaundryMachineRef]
 
-    /// 保持传入顺序分组（胖乖返回的空闲名单已按区、楼栋、机号排好）
+    /// 保持传入顺序分组（设备服务返回的空闲名单已按区、楼栋、机号排好）
     static func make(_ machines: [LaundryMachineRef]) -> [LaundryMachineGroup] {
         var groups: [LaundryMachineGroup] = []
         var indexByKey: [String: Int] = [:]
@@ -1385,14 +1385,14 @@ private struct LaundrySignInSheet: View {
                 }
 
                 Section {
-                    Button("改用胖乖网页登录") { showsWebLogin = true }
+                    Button("改用物联网设备账户网页登录") { showsWebLogin = true }
                         .disabled(busy)
                 } footer: {
                     Text("遇到人机验证时会自动打开网页登录。")
                 }
             }
             .fiveEggsListBackground()
-            .navigationTitle("登录胖乖")
+            .navigationTitle("登录物联网设备账户")
             .fiveEggsSheetTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1406,7 +1406,7 @@ private struct LaundrySignInSheet: View {
                     showsWebLogin = false
                 }
             }
-            .alert("胖乖洗衣", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            .alert("物联网设备", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好", role: .cancel) { message = nil }
             } message: {
                 Text(message ?? "")
@@ -1436,7 +1436,7 @@ private struct LaundrySignInSheet: View {
             } catch LaundryAuthError.captchaRequired {
                 showsWebLogin = true
             } catch {
-                message = "验证码发送失败，请检查手机号或改用胖乖网页登录"
+                message = "验证码发送失败，请检查手机号或改用物联网设备账户网页登录"
             }
         }
     }
@@ -1455,7 +1455,7 @@ private struct LaundrySignInSheet: View {
             } catch LaundryAuthError.captchaRequired {
                 showsWebLogin = true
             } catch {
-                message = "登录失败，请检查验证码或改用胖乖网页登录"
+                message = "登录失败，请检查验证码或改用物联网设备账户网页登录"
             }
         }
     }
@@ -1497,7 +1497,7 @@ private struct LaundryWebSignIn: View {
                     .padding()
                     .background(.bar)
                 }
-                .navigationTitle("胖乖网页登录")
+                .navigationTitle("物联网设备账户网页登录")
                 .fiveEggsSheetTitle()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -1714,7 +1714,7 @@ extension LaundrySession {
 }
 
 #if DEBUG
-#Preview("胖乖洗衣") {
+#Preview("物联网设备") {
     NavigationStack {
         LaundryTool(session: LaundrySession(), previewDevice: .example)
     }

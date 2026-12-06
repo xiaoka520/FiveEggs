@@ -26,9 +26,21 @@ actor CampusCache {
         generationBox.current
     }
 
+    /// Clears this device only. Cloud copies are untouched, so a later sync can restore the
+    /// entries; the epoch bump still invalidates every in-flight write and sync snapshot.
     func clear() async throws {
         try Task.checkCancellation()
         try storage.clear()
+        _ = Self.generationBox.advance()
+        await postWriteNotification()
+    }
+
+    /// Clears this device *and* the cloud copies of the cache. The cloud-coordinated epoch is
+    /// advanced, so a device that was offline cannot bring the deleted generation back. Custom
+    /// courses, credentials and settings are stored elsewhere and are not affected.
+    func clearAllSynced() async throws {
+        try Task.checkCancellation()
+        try storage.clear(allSynced: true)
         _ = Self.generationBox.advance()
         await postWriteNotification()
     }
@@ -72,12 +84,23 @@ actor CampusCache {
         await postWriteNotification()
     }
 
-    func write<Value: Encodable & Sendable, Query: Encodable & Sendable>(
-        _ value: Value, key: String, query: Query, modifiedAt: Date? = nil
-    ) async {
-        guard !Task.isCancelled else { return }
-        guard storage.write(value, key: key, query: query, modifiedAt: modifiedAt) else { return }
+    /// Forgets the local clear marker; the next sync downloads the cloud cache again.
+    func restoreFromCloud() async {
+        storage.restoreFromCloud()
         await postWriteNotification()
+    }
+
+    /// Writes only if the cache has not been cleared since `expected` was taken. The check and
+    /// the write both run inside this actor's isolated section, so a `clear()` can never land
+    /// between them and let a stale result back in.
+    @discardableResult
+    func write<Value: Encodable & Sendable, Query: Encodable & Sendable>(
+        _ value: Value, key: String, query: Query, modifiedAt: Date? = nil, expected: State? = nil
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        guard storage.write(value, key: key, query: query, modifiedAt: modifiedAt, expected: expected) else { return false }
+        await postWriteNotification()
+        return true
     }
 
     /// A snapshot of revision and clear epoch, captured without disk I/O.
@@ -105,8 +128,9 @@ actor CampusCache {
     /// disk or CryptoKit work on the MainActor.
 }
 
-/// Mutex protects the one legacy process-wide counter. It is not a cache lock:
-/// all account work remains serialized by the CampusCache actor.
+/// The process-wide clear epoch is a legacy counter kept for callers that do not hold a
+/// cache instance. New code captures `CampusCache.State` and passes it to
+/// `write(_:expected:)`, which is checked inside the actor.
 nonisolated final class CampusCacheGenerationBox: Sendable {
     private let value = Mutex<UInt64>(0)
 
@@ -127,9 +151,81 @@ nonisolated final class CampusCacheGenerationBox: Sendable {
 /// under SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor. The vault's CryptoKit work and
 /// directory traversal therefore stay off the UI actor.
 nonisolated struct CampusCacheStorage: Sendable {
+    /// One cached response. `modifiedAt` is the version: the newest entry wins when two
+    /// devices merge. Equal timestamps are broken by the content digest, deterministically,
+    /// so both devices keep the same bytes. The digest only settles ties; it is not an order.
     struct Export: Codable, Equatable, Sendable {
-        var entries: [String: Data]
+        struct Entry: Codable, Equatable, Sendable {
+            let data: Data
+            let modifiedAt: Date
+            let checksum: String
+
+            init(data: Data, modifiedAt: Date) {
+                self.data = data
+                self.modifiedAt = modifiedAt
+                self.checksum = CampusCacheStorage.digest(data)
+            }
+
+            static func merge(_ local: Entry, _ remote: Entry) -> Entry {
+                if local.modifiedAt != remote.modifiedAt {
+                    return local.modifiedAt > remote.modifiedAt ? local : remote
+                }
+                return local.checksum >= remote.checksum ? local : remote
+            }
+        }
+
+        var entries: [String: Entry]
         var exportedAt: Date
+        /// Bumped when the user clears *all* synced caches. Entries from a lower epoch belong to
+        /// a generation the user deleted, so they are dropped on merge instead of being restored
+        /// by a device that was offline at the time. A cloud-side counter is what makes the
+        /// deletion stick across devices whose clocks disagree.
+        var epoch: UInt64
+
+        /// Older cloud records stored a bare `[path: plaintext]` map without per-entry dates.
+        /// Those cannot be dated reliably, so they decode with a distant-past date and only ever
+        /// fill entries a device is missing; they never overwrite a dated local entry.
+        enum Legacy: Codable { case entries([String: Data]) }
+
+        init(entries: [String: Entry], exportedAt: Date, epoch: UInt64 = 0) {
+            self.entries = entries
+            self.exportedAt = exportedAt
+            self.epoch = epoch
+        }
+
+        /// Older cloud records stored `entries` as a bare `[path: plaintext]` map without
+        /// per-entry dates. Those cannot be dated reliably, so each legacy entry decodes with a
+        /// distant-past date: it only ever fills an entry a device is missing and never
+        /// overwrites a dated one.
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let exportedAt = try container.decode(Date.self, forKey: .exportedAt)
+            let epoch = try container.decodeIfPresent(UInt64.self, forKey: .epoch) ?? 0
+            if let dated = try? container.decode([String: Entry].self, forKey: .entries) {
+                self.init(entries: dated, exportedAt: exportedAt, epoch: epoch)
+                return
+            }
+            let legacy = try container.decode([String: Data].self, forKey: .entries)
+            self.init(entries: legacy.mapValues { Entry(data: $0, modifiedAt: .distantPast) },
+                      exportedAt: exportedAt, epoch: epoch)
+        }
+
+        /// Merges two exports. A higher epoch means the user cleared all synced caches after the
+        /// other side's data was written, so that older generation is discarded wholesale rather
+        /// than compared by date. Within one epoch the newest entry per path wins, so the result
+        /// is the same regardless of which device syncs first.
+        func merging(_ other: Export) -> Export {
+            let epoch = max(self.epoch, other.epoch)
+            let exportedAt = max(self.exportedAt, other.exportedAt)
+            // A generation the user deleted is not merged back in, however new its timestamps look.
+            guard epoch == other.epoch else { return Export(entries: entries, exportedAt: exportedAt, epoch: epoch) }
+            guard epoch == self.epoch else { return Export(entries: other.entries, exportedAt: exportedAt, epoch: epoch) }
+            var merged = entries
+            for (path, entry) in other.entries {
+                merged[path] = merged[path].map { Entry.merge($0, entry) } ?? entry
+            }
+            return Export(entries: merged, exportedAt: exportedAt, epoch: epoch)
+        }
     }
 
     let studentID: String
@@ -180,17 +276,62 @@ nonisolated struct CampusCacheStorage: Sendable {
         return latest
     }
 
-    mutating func clear() throws {
+    /// Removing the directory is not enough on its own: the next sync would see an empty device
+    /// and pull every cloud entry straight back. A marker file records when the user cleared the
+    /// cache, and imports refuse any entry older than that. Entries fetched afterwards are
+    /// newer and sync normally. `restoreFromCloud()` deletes the marker for an explicit restore.
+    private static let clearedMarker = ".cleared-at"
+    /// The cache generation this account is on. Persisted, because a cleared generation must
+    /// stay cleared across launches and across devices.
+    private static let epochFile = ".cache-epoch"
+
+    /// Removes this device's cache. With `allSynced`, it also advances the cloud-coordinated
+    /// epoch, so a device that was offline cannot upload the deleted generation later.
+    mutating func clear(allSynced: Bool = false) throws {
+        let clearedAt = Date.now
         do {
             try FileManager.default.removeItem(at: accountDirectory)
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
             // An account without a cache is already clear.
+        }
+        let epoch = allSynced ? storedEpoch &+ 1 : storedEpoch
+        do {
+            try FileManager.default.createDirectory(at: accountDirectory, withIntermediateDirectories: true)
+            try Data(clearedAt.timeIntervalSinceReferenceDate.description.utf8)
+                .write(to: accountDirectory.appending(path: Self.clearedMarker), options: .atomic)
+            try Data(epoch.description.utf8)
+                .write(to: accountDirectory.appending(path: Self.epochFile), options: .atomic)
+        } catch {
+            // Without the marker old entries can come back on the next sync; the user should know.
+            throw error
         }
         revision &+= 1
         clearGeneration &+= 1
         cachedExport = nil
         cachedExportRevision = nil
         queryDigests.removeAll()
+    }
+
+    /// The instant the user last cleared this device's cache, if they did.
+    private var clearedAt: Date? {
+        guard let data = try? Data(contentsOf: accountDirectory.appending(path: Self.clearedMarker)),
+              let interval = Double(String(decoding: data, as: UTF8.self)) else { return nil }
+        return Date(timeIntervalSinceReferenceDate: interval)
+    }
+
+    /// The generation of synced cache this account is on; 0 before any synced clear.
+    private var storedEpoch: UInt64 {
+        guard let data = try? Data(contentsOf: accountDirectory.appending(path: Self.epochFile)),
+              let value = UInt64(String(decoding: data, as: UTF8.self)) else { return 0 }
+        return value
+    }
+
+    /// Forgets the clear marker so the next sync downloads the cloud cache again.
+    mutating func restoreFromCloud() {
+        try? FileManager.default.removeItem(at: accountDirectory.appending(path: Self.clearedMarker))
+        revision &+= 1
+        cachedExport = nil
+        cachedExportRevision = nil
     }
 
     mutating func read<Value: Decodable & Sendable, Query: Encodable & Sendable>(
@@ -218,35 +359,63 @@ nonisolated struct CampusCacheStorage: Sendable {
     }
 
     private func makeExport() -> Export? {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey]
+        let epoch = storedEpoch
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
         guard let files = FileManager.default.enumerator(
             at: accountDirectory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
         ) else { return nil }
-        var entries: [String: Data] = [:]
+        var entries: [String: Export.Entry] = [:]
         for case let file as URL in files {
             guard !Task.isCancelled else { return nil }
-            guard (try? file.resourceValues(forKeys: keys).isRegularFile) == true, file.pathExtension == "cache",
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  file.pathExtension == "cache",
                   let ciphertext = try? Data(contentsOf: file),
                   let plaintext = try? AccountDataVault.open(ciphertext, authenticating: identity(for: file)) else { continue }
             let prefix = accountDirectory.path + "/"
             guard file.path.hasPrefix(prefix) else { continue }
-            entries[String(file.path.dropFirst(prefix.count))] = plaintext
+            let relative = String(file.path.dropFirst(prefix.count))
+            entries[relative] = Export.Entry(data: plaintext, modifiedAt: values.contentModificationDate ?? .distantPast)
         }
-        return entries.isEmpty ? nil : Export(entries: entries, exportedAt: .now)
+        // An advanced epoch must reach the cloud even with no entries left, otherwise the
+        // deletion is never recorded and an offline device can still upload its old generation.
+        if entries.isEmpty && epoch == 0 { return nil }
+        return Export(entries: entries, exportedAt: .now, epoch: epoch)
     }
 
+    /// Merges a cloud export into this device. Each path keeps whichever version is newer, so
+    /// a device with stale data is updated instead of being skipped because the file exists.
     @discardableResult
     mutating func importFromSync(_ export: Export) -> Bool {
         var imported = false
-        for (relative, plaintext) in export.entries {
+        let localEpoch = storedEpoch
+        if export.epoch > localEpoch {
+            // The user cleared all synced caches on another device. Everything here belongs to
+            // the deleted generation, so drop it rather than let it be re-uploaded later.
+            try? FileManager.default.removeItem(at: accountDirectory)
+            try? FileManager.default.createDirectory(at: accountDirectory, withIntermediateDirectories: true)
+            try? Data(export.epoch.description.utf8)
+                .write(to: accountDirectory.appending(path: Self.epochFile), options: .atomic)
+            imported = true
+        } else if export.epoch < localEpoch {
+            // This device is ahead: the cloud copy is a generation the user already deleted.
+            return false
+        }
+        let clearedAt = clearedAt
+        for (relative, incoming) in export.entries {
             guard !relative.contains(".."), !relative.hasPrefix("/") else { continue }
-            let file = accountDirectory.appending(path: relative)
-            guard !FileManager.default.fileExists(atPath: file.path) else { continue }
+            // An entry the user already cleared on this device stays cleared; only a genuinely
+            // newer fetch from another device may bring that path back.
+            if let clearedAt, incoming.modifiedAt <= clearedAt { continue }
             guard !Task.isCancelled else { break }
+            let file = accountDirectory.appending(path: relative)
+            if FileManager.default.fileExists(atPath: file.path), let local = entry(at: file),
+               Export.Entry.merge(local, incoming) == local { continue }
             do {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let ciphertext = try AccountDataVault.seal(plaintext, authenticating: identity(for: file))
+                let ciphertext = try AccountDataVault.seal(incoming.data, authenticating: identity(for: file))
                 try ciphertext.write(to: file, options: .atomic)
+                // Preserve the origin's timestamp: it is this entry's version on every device.
+                try FileManager.default.setAttributes([.modificationDate: incoming.modifiedAt], ofItemAtPath: file.path)
                 imported = true
             } catch {
                 // 迁移是尽力而为；失败的条目会由下次正常请求补上。
@@ -260,10 +429,21 @@ nonisolated struct CampusCacheStorage: Sendable {
         return imported
     }
 
+    /// The on-disk version of one entry, read without decrypting its payload.
+    private func entry(at file: URL) -> Export.Entry? {
+        guard let ciphertext = try? Data(contentsOf: file),
+              let plaintext = try? AccountDataVault.open(ciphertext, authenticating: identity(for: file)) else { return nil }
+        let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        return Export.Entry(data: plaintext, modifiedAt: date)
+    }
+
     @discardableResult
     mutating func write<Value: Encodable & Sendable, Query: Encodable & Sendable>(
-        _ value: Value, key: String, query: Query, modifiedAt: Date? = nil
+        _ value: Value, key: String, query: Query, modifiedAt: Date? = nil, expected: CampusCache.State? = nil
     ) -> Bool {
+        // Refuse a result fetched before a clear. Checked here, inside the actor's mutating
+        // section, so no clear can slip between the check and the write.
+        if let expected, expected.generation != clearGeneration { return false }
         do {
             let plaintext = try JSONEncoder().encode(value)
             guard plaintext.count <= 8 * 1024 * 1024 else { return false }

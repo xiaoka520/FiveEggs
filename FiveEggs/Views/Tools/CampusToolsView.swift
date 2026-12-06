@@ -243,7 +243,10 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
     let query: Query
     let load: (Query) async throws -> Value
     var restore: ((Query) async -> Value?)? = nil
-    var store: ((Query, Value) async -> Void)? = nil
+    /// Receives the cache state captured before the request; the write is refused if a clear
+    /// happened in between.
+    var store: ((Query, Value, CampusCache.State?) async -> Void)? = nil
+    var cacheState: (() async -> CampusCache.State?)? = nil
     var refreshID = 0
     @ViewBuilder let content: (Value) -> Content
     var versionedContent: ((Value, Int) -> Content)? = nil
@@ -297,7 +300,6 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
     private func update(isManual: Bool) async {
         guard !Task.isCancelled else { return }
         let id = UUID()
-        let cacheGeneration = CampusCache.generation
         requestID = id
         issue = nil
         if result?.0 != query {
@@ -308,6 +310,9 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
                 resultRevision += 1
             }
         }
+        // Captured before the request: a clear during the request makes the token stale and the
+        // write is refused inside the cache actor.
+        let token = await cacheState?()
         do {
             let value = try await CampusSession.$isManualRefresh.withValue(isManual) {
                 try await load(query)
@@ -315,7 +320,7 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
             guard requestID == id, !Task.isCancelled else { return }
             result = (query, value)
             resultRevision += 1
-            if cacheGeneration == CampusCache.generation { await store?(query, value) }
+            await store?(query, value, token)
         } catch {
             guard requestID == id, !Task.isCancelled else { return }
             issue = (query, error)
@@ -432,7 +437,8 @@ struct CachedToolQuery<Query: Hashable & Encodable & Sendable, Value: Codable & 
         ToolQuery(
             query: query, load: load,
             restore: { query in await cache?.read(Value.self, key: key, query: query) },
-            store: { query, value in await cache?.write(value, key: key, query: query) },
+            store: { query, value, token in await cache?.write(value, key: key, query: query, expected: token) },
+            cacheState: { await cache?.state() },
             refreshID: refreshID,
             content: content,
             versionedContent: versionedContent

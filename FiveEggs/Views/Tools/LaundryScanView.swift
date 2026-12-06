@@ -397,7 +397,7 @@ struct LaundryScanView: View {
         if device.isWaterDevice, let session {
             Section(device.isShower ? "热水设备" : "直饮水设备") {
                 if session.credential == nil {
-                    Text("请返回胖乖页面重新登录。")
+                    Text("请返回物联网设备账户页面重新登录。")
                 } else if unlockTaskID != nil {
                     ProgressView("正在确认设备解锁")
                         .frame(maxWidth: .infinity)
@@ -522,10 +522,10 @@ struct LaundryScanView: View {
                 Section {
                     if let officialDeviceURL {
                         Link(destination: officialDeviceURL) {
-                            Label("前往胖乖生活用机", systemImage: "arrow.up.right.square")
+                            Label("前往设备服务网页", systemImage: "arrow.up.right.square")
                         }
                     } else {
-                        Text("请在胖乖生活完成付款和启动。")
+                        Text("请在设备服务网页完成付款和启动。")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -603,7 +603,7 @@ struct LaundryScanView: View {
         } catch {
             guard !Task.isCancelled else { return }
             if error is LaundryAuthError, session.credential == nil {
-                unlockMessage = "胖乖登录已失效。"
+                unlockMessage = "物联网设备账户登录已失效。"
             } else if unlockReceipt != nil {
                 unlockMessage = "暂时无法查询解锁结果，可稍后再查。"
             } else {
@@ -736,9 +736,9 @@ struct LaundryScanView: View {
             guard request?.id == input.id, !Task.isCancelled, !(error is CancellationError) else { return }
             switch error {
             case LaundryAuthError.loginRequired:
-                issue = "胖乖登录已失效，请返回洗衣页重新登录。"
+                issue = "物联网设备账户登录已失效，请返回洗衣页重新登录。"
             case LaundryDeviceStartError.invalidQRCode, LaundryDeviceStartError.qrCodeNotFound:
-                issue = "没有识别到胖乖设备二维码，请换一张图或重扫。"
+                issue = "没有识别到物联网设备二维码，请换一张图或重扫。"
             case LaundryDeviceStartError.ambiguousQRCodes:
                 issue = "照片中有多个设备码，请只保留目标机器的二维码。"
             case LaundryDeviceStartError.invalidImage:
