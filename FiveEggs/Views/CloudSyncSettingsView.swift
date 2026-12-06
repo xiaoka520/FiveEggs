@@ -5,7 +5,9 @@ struct CloudSyncSettingsView: View {
     let sync: CloudSync
     var studentID: String? = nil
     @AppStorage(CloudSync.enabledKey) private var enabled = true
+    @AppStorage(CampusNetworkPreference.otpICloudSyncKey) private var otpSyncEnabled = true
     @Environment(\.scenePhase) private var scenePhase
+    @State private var otpSyncFailed = false
 
     var body: some View {
         Form {
@@ -31,32 +33,45 @@ struct CloudSyncSettingsView: View {
 
             if enabled {
                 Section {
-                    Toggle("课表", isOn: optionBinding(\.timetable))
+                    Toggle("学校课表与教学日历", isOn: optionBinding(\.timetable))
+                    Toggle("自定义课程", isOn: Binding(
+                        get: { sync.options.customCourses ?? sync.options.timetable },
+                        set: { sync.options.customCourses = $0 }
+                    ))
                     Toggle("设置", isOn: optionBinding(\.preferences))
                     Toggle("缓存内容", isOn: optionBinding(\.caches))
-                    Toggle("安全令牌（OTP）", isOn: Binding(
-                        get: { CampusNetworkPreference.otpICloudSync },
-                        set: { value in
-                            UserDefaults.standard.set(value, forKey: CampusNetworkPreference.otpICloudSyncKey)
-                            // Reading through the new setting moves the saved secret to the other
-                            // keychain item immediately, so the choice takes effect now.
-                            if let studentID {
-                                _ = try? CampusNetworkPreference.otpStore().load(account: studentID, host: WUSTLoginClient.otpHost)
-                            }
-                        }
-                    ))
                     #if os(iOS)
                     Toggle("物联网设备账户", isOn: optionBinding(\.laundryAccount))
                     #endif
                 } header: {
                     Text("同步内容")
                 } footer: {
-                    Text("课表包含教学日历和自定义课程；设置包含界面外观、主题配色、默认作息校区和实时活动开关；"
-                         + "缓存内容是成绩、学分、考试等页面最近一次拉取的结果，换设备后无需重新加载。"
-                         + "安全令牌通过 iCloud 钥匙串同步，同一 Apple 账户的设备无需重新绑定；关闭后仅保留在本机。")
+                    Text("设置包含界面外观、主题配色、默认作息校区和实时活动开关。缓存内容包含成绩、学分、考试等页面最近一次拉取的结果。")
                 }
             }
+            Section {
+                Toggle("安全令牌（OTP）", isOn: Binding(
+                    get: { otpSyncEnabled },
+                    set: { value in
+                        do {
+                            if let studentID,
+                               let secret = try CampusNetworkPreference.otpStore().load(account: studentID, host: WUSTLoginClient.otpHost) {
+                                let target = KeychainOTPSecretStore(synchronised: value)
+                                try target.save(secret, account: studentID, host: WUSTLoginClient.otpHost)
+                            }
+                            otpSyncEnabled = value
+                        } catch {
+                            otpSyncFailed = true
+                        }
+                    }
+                ))
+            } header: {
+                Text("iCloud 钥匙串")
+            } footer: {
+                Text("安全令牌通过 iCloud 钥匙串同步，由此开关单独控制。关闭安全令牌同步后，本机会改用设备钥匙串。")
+            }
         }
+        .alert("无法更改安全令牌同步", isPresented: $otpSyncFailed) {}
         .fiveEggsSettingsForm()
         .navigationTitle("iCloud 同步")
         .fiveEggsInlineTitle()
@@ -65,7 +80,12 @@ struct CloudSyncSettingsView: View {
     private func optionBinding(_ keyPath: WritableKeyPath<CloudSyncOptions, Bool>) -> Binding<Bool> {
         Binding(
             get: { sync.options[keyPath: keyPath] },
-            set: { sync.options[keyPath: keyPath] = $0 }
+            set: { value in
+                var options = sync.options
+                if keyPath == \.timetable, options.customCourses == nil { options.customCourses = options.timetable }
+                options[keyPath: keyPath] = value
+                sync.options = options
+            }
         )
     }
 

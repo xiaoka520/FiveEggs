@@ -16,7 +16,7 @@ struct ExamsTool: View {
     var body: some View {
         VStack(spacing: 0) {
             AcademicFilterBar {
-                CachedToolQuery(key: "exams.options", query: true, load: { _ in try await campus?.request { try await $0.fetchExamQueryOptions() } ?? ReviewSamples.examOptions }) { options in
+                CachedToolQuery(key: "exams.options", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() } ?? ReviewSamples.examOptions }) { options in
                     HStack(spacing: 8) {
                         AcademicFilterMenu(
                             title: "学期", allTitle: nil,
@@ -44,7 +44,7 @@ struct ExamsTool: View {
                 VStack(spacing: 0) {
                     if !term.isEmpty {
                         CachedToolQuery(key: "exams.schedule", query: ExamQuery(termID: term, categoryID: category.isEmpty ? nil : category),
-                                        load: { query in try await campus?.request { try await $0.fetchExamSchedule(query: query) } ?? ReviewSamples.exams(query) }) { schedule in
+                                        load: { query in try await campus?.request(replay: .readOnly) { try await $0.fetchExamSchedule(query: query) } ?? ReviewSamples.exams(query) }) { schedule in
                             let exams: [ExamEntry] = schedule.arrangements.map { exam in
                                 ExamEntry(
                                     course: exam.courseName,

@@ -15,7 +15,7 @@ struct TrainingPlanTool: View {
         ScrollView {
             CachedToolQuery(
                 key: "training-plan", query: true,
-                load: { _ in try await campus?.request { try await $0.fetchTrainingPlan() } ?? ReviewSamples.trainingPlan },
+                load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchTrainingPlan() } ?? ReviewSamples.trainingPlan },
                 content: { plan in
                     // 兼容尚未提供修订号的通用查询容器。
                     TrainingPlanDocumentLoader(plan: plan, scrollTarget: $scrollTarget)

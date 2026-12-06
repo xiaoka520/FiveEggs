@@ -53,6 +53,13 @@ final class WUSTAccount {
         return try AccountPasswordVault.decrypt(data, studentID: studentID)
     }
 
+    static func clearSignIn(studentID: String, in context: ModelContext) throws {
+        guard let account = try find(studentID: studentID, in: context) else { return }
+        account.encryptedPassword = nil
+        account.encryptedSession = nil
+        try save(in: context)
+    }
+
     static func cloudAccount(studentID: String, in context: ModelContext) throws -> CloudAccount? {
         guard let date = try find(studentID: studentID, in: context)?.lastLoginAt else { return nil }
         return CloudAccount(studentID: studentID, lastLoginAt: date)

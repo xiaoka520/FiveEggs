@@ -86,7 +86,7 @@ nonisolated struct CampusCacheTests {
 
         var incoming = second
         incoming.entries["other/path.cache"] = payload("remote")
-        await cache.importFromSync(incoming)
+        try await cache.importFromSync(incoming)
         #expect(await cache.read(CachePayload.self, key: "other", query: true) == nil)
         #expect(await cache.exportForSync()?.entries.count == 2)
 
@@ -109,13 +109,13 @@ nonisolated struct CampusCacheTests {
 
         // The old import skipped any path that already existed, so the stale local copy won.
         // Now the newer remote version replaces it and both devices converge on 95.
-        await cache.importFromSync(CampusCache.Export(entries: [path: payload("remote-95", modifiedAt: newer)],
+        try await cache.importFromSync(CampusCache.Export(entries: [path: payload("remote-95", modifiedAt: newer)],
                                                       exportedAt: newer))
         #expect(await cache.read(CachePayload.self, key: "grades.results", query: query) == CachePayload(value: "remote-95"))
 
         // An older remote copy must never overwrite a newer local one.
         let evenOlder = older.addingTimeInterval(-60)
-        await cache.importFromSync(CampusCache.Export(entries: [path: payload("remote-70", modifiedAt: evenOlder)],
+        try await cache.importFromSync(CampusCache.Export(entries: [path: payload("remote-70", modifiedAt: evenOlder)],
                                                       exportedAt: evenOlder))
         #expect(await cache.read(CachePayload.self, key: "grades.results", query: query) == CachePayload(value: "remote-95"))
     }
@@ -137,7 +137,7 @@ nonisolated struct CampusCacheTests {
         let decoded = try JSONDecoder().decode(CampusCache.Export.self, from: legacy)
         // Without a trustworthy date it decodes as distant-past, so it can only fill gaps.
         #expect(decoded.entries[path]?.modifiedAt == .distantPast)
-        await cache.importFromSync(decoded)
+        try await cache.importFromSync(decoded)
         #expect(await cache.read(CachePayload.self, key: "grades.results", query: query) == CachePayload(value: "fresh"))
     }
 
@@ -153,22 +153,22 @@ nonisolated struct CampusCacheTests {
 
         // An offline device still holding the pre-clear copy must not bring it back.
         let before = Date.now.addingTimeInterval(-5)
-        await cache.importFromSync(CampusCache.Export(entries: [path: payload("old", modifiedAt: before)],
+        try await cache.importFromSync(CampusCache.Export(entries: [path: payload("old", modifiedAt: before)],
                                                       exportedAt: before))
         #expect(await cache.read(CachePayload.self, key: "grades.results", query: query) == nil)
 
         // Data fetched on another device after the clear is newer and syncs normally.
         let after = Date.now.addingTimeInterval(5)
-        await cache.importFromSync(CampusCache.Export(entries: [path: payload("new", modifiedAt: after)],
+        try await cache.importFromSync(CampusCache.Export(entries: [path: payload("new", modifiedAt: after)],
                                                       exportedAt: after))
         #expect(await cache.read(CachePayload.self, key: "grades.results", query: query) == CachePayload(value: "new"))
 
         // An explicit restore lifts the marker, so a path this device is missing can be pulled
         // back from the cloud even though its data predates the clear.
-        await cache.restoreFromCloud()
+        try await cache.restoreFromCloud()
         let otherQuery = CacheQuery(termID: "2026-2027-2", page: 1)
         let otherPath = try relativePath(key: "grades.results", query: otherQuery)
-        await cache.importFromSync(CampusCache.Export(entries: [otherPath: payload("restored", modifiedAt: before)],
+        try await cache.importFromSync(CampusCache.Export(entries: [otherPath: payload("restored", modifiedAt: before)],
                                                       exportedAt: before))
         #expect(await cache.read(CachePayload.self, key: "grades.results", query: otherQuery) == CachePayload(value: "restored"))
     }
@@ -189,38 +189,66 @@ nonisolated struct CampusCacheTests {
         #expect(await cache.write(CachePayload(value: "fresh"), key: "grades.results", query: query, expected: fresh))
     }
 
-    @Test func syncedClearStopsAnOfflineDeviceFromRestoringTheDeletedGeneration() async throws {
-        let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
+    @Test func syncedClearStopsAnOfflineDeviceAndInvalidatesItsInFlightWrites() async throws {
+        let phoneRoot = try makeRoot()
+        let macRoot = try makeRoot()
+        defer {
+            try? FileManager.default.removeItem(at: phoneRoot)
+            try? FileManager.default.removeItem(at: macRoot)
+        }
         let query = CacheQuery(termID: "2026-2027-1", page: 1)
-        let path = try relativePath(key: "grades.results", query: query)
-        let phone = CampusCache(studentID: "shared-account", root: root)
-        let mac = CampusCache(studentID: "shared-account", root: root)
-
-        // Both devices hold the same generation; the Mac then goes offline with its copy.
+        let phone = CampusCache(studentID: "shared-account", root: phoneRoot)
+        let mac = CampusCache(studentID: "shared-account", root: macRoot)
         await phone.write(CachePayload(value: "shared-90"), key: "grades.results", query: query)
         let shared = try #require(await phone.exportForSync())
-        await mac.importFromSync(shared)
+        try await mac.importFromSync(shared)
+        let inFlight = await mac.state()
         #expect(await mac.read(CachePayload.self, key: "grades.results", query: query) == CachePayload(value: "shared-90"))
 
-        // The phone clears every synced copy and publishes the new epoch.
         try await phone.clearAllSynced()
-        let afterClear = try #require(await phone.exportForSync())
+        let reopened = CampusCache(studentID: "shared-account", root: phoneRoot)
+        let state = await reopened.state()
+        let pending = try #require(try await reopened.syncMetadata(expected: state).pendingClear)
+        var cloud = CloudTimetable(caches: .init(value: shared, modifiedAt: shared.exportedAt))
+        try cloud.applyCacheClear(pending, localEpoch: shared.epoch)
+        let afterClear = try #require(cloud.caches?.value)
         #expect(afterClear.epoch == shared.epoch + 1)
         #expect(afterClear.entries.isEmpty)
+        try await reopened.importFromSync(afterClear, expected: state, acknowledgedClear: pending)
+        let acknowledged = try await reopened.syncMetadata(expected: reopened.state())
+        #expect(acknowledged.pendingClear == nil)
 
-        // The Mac comes back online: its generation is stale, so the cache is dropped and its
-        // old data is never re-uploaded.
-        await mac.importFromSync(afterClear)
+        try await mac.importFromSync(afterClear, expected: inFlight)
         #expect(await mac.read(CachePayload.self, key: "grades.results", query: query) == nil)
-        #expect(await mac.exportForSync()?.entries.isEmpty != false)
+        #expect(await mac.exportForSync()?.entries.isEmpty == true)
+        #expect(await !mac.write(CachePayload(value: "stale"), key: "grades.results", query: query, expected: inFlight))
+        await #expect(throws: CancellationError.self) {
+            try await mac.importFromSync(shared, expected: inFlight)
+        }
 
-        // Data fetched after the clear syncs normally between the devices again.
         let after = Date.now.addingTimeInterval(5)
-        await phone.write(CachePayload(value: "fresh-95"), key: "grades.results", query: query, modifiedAt: after)
-        let newer = try #require(await phone.exportForSync())
-        await mac.importFromSync(newer)
+        await reopened.write(CachePayload(value: "fresh-95"), key: "grades.results", query: query, modifiedAt: after)
+        let newer = try #require(await reopened.exportForSync())
+        try await mac.importFromSync(newer)
         #expect(await mac.read(CachePayload.self, key: "grades.results", query: query) == CachePayload(value: "fresh-95"))
+    }
+
+    @Test func timetableEntriesStayOutOfGeneralCacheAndRespectLocalClear() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: "timetable-only", root: root)
+        let date = Date.now.addingTimeInterval(-120)
+        await cache.write(CachePayload(value: "term"), key: "timetable.terms", query: true, modifiedAt: date)
+        #expect(await cache.exportForSync() == nil)
+        let path = try relativePath(key: "timetable.terms", query: true)
+        let legacy = CampusCache.Export(entries: [path: payload("legacy", modifiedAt: date)], exportedAt: date)
+        try await cache.clear()
+        let token = await cache.state()
+        try await cache.importFromSync(legacy, expected: token)
+        let wrote = try await cache.writeFromSync(CachePayload(value: "term"), key: "timetable.terms", query: true,
+                                                   modifiedAt: date, expected: token)
+        #expect(!wrote)
+        #expect(await cache.read(CachePayload.self, key: "timetable.terms", query: true) == nil)
     }
 
     @Test func aDeviceAheadOfTheCloudNeverUploadsItsDeletedGeneration() async throws {
@@ -234,7 +262,7 @@ nonisolated struct CampusCacheTests {
 
         // A cloud record still on the old epoch is a deleted generation, not something to import.
         let stale = CampusCache.Export(entries: [path: payload("stale", modifiedAt: .now)], exportedAt: .now, epoch: 0)
-        await cache.importFromSync(stale)
+        try await cache.importFromSync(stale)
         #expect(await cache.read(CachePayload.self, key: "grades.results", query: query) == nil)
     }
 

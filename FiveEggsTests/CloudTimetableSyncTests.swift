@@ -58,8 +58,70 @@ struct CloudTimetableSyncTests {
         let course = CourseMeeting(name: "Custom", weekday: .monday, weeks: [1], sections: [1])
         try model.addCustomCourse(course, termID: "term")
         let snapshot = await model.cloudSnapshot()
-        #expect(snapshot.customCourses["term"]?.value == [course])
+        #expect(model.customCourseSnapshot()["term"]?.values.compactMap(\.meeting) == [course])
         #expect(snapshot.terms == nil)
+    }
+
+    @Test func twoOfflineCacheClearsAllocateDistinctEpochsAndRetryIdempotently() throws {
+        let first = UUID()
+        let second = UUID()
+        var cloud = CloudTimetable(terms: .init(value: AcademicTermList(terms: [], selectedTermID: nil), modifiedAt: .now))
+        try cloud.applyCacheClear(first, localEpoch: 0)
+        #expect(cloud.cacheEpoch == 1)
+        #expect(cloud.terms == nil)
+        cloud.terms = .init(value: AcademicTermList(terms: [], selectedTermID: nil), modifiedAt: .now)
+        try cloud.applyCacheClear(second, localEpoch: 0)
+        #expect(cloud.cacheEpoch == 2)
+        #expect(cloud.terms == nil)
+        try cloud.applyCacheClear(first, localEpoch: 0)
+        #expect(cloud.cacheEpoch == 2)
+    }
+
+    @Test func preferenceFieldsAndCourseEditsMergeIndependently() {
+        let before = Date(timeIntervalSinceReferenceDate: 100)
+        let after = before.addingTimeInterval(60)
+        var local = CloudPreferences.Fields()
+        local.values = ["theme": .init(value: "dark", modifiedAt: after), "palette": .init(value: "a", modifiedAt: before)]
+        var remote = CloudPreferences.Fields()
+        remote.values = ["theme": .init(value: "light", modifiedAt: before), "palette": .init(value: "b", modifiedAt: after)]
+        #expect(local.merging(remote).values.mapValues(\.value) == ["theme": "dark", "palette": "b"])
+        #expect(local.merging(remote) == remote.merging(local))
+
+        let course = CourseMeeting(name: "Lab", weekday: .monday, weeks: [1], sections: [1])
+        let localCourses: CloudTimetable.CustomCourses = ["term": [
+            "a": .init(meeting: nil, position: 0, modifiedAt: after),
+            "b": .init(meeting: course, position: 1, modifiedAt: before)
+        ]]
+        let remoteCourses: CloudTimetable.CustomCourses = ["term": [
+            "a": .init(meeting: course, position: 0, modifiedAt: before),
+            "c": .init(meeting: course, position: 1, modifiedAt: after)
+        ]]
+        let merged = CloudTimetable.mergeCourses(localCourses, remoteCourses)
+        #expect(merged["term"]?["a"]?.meeting == nil)
+        #expect(merged["term"]?["b"]?.meeting == course)
+        #expect(merged["term"]?["c"]?.meeting == course)
+        #expect(merged == CloudTimetable.mergeCourses(remoteCourses, localCourses))
+    }
+
+    @Test func concurrentTimetableLoadsOnlyStartOneRequest() async {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: "overlapping-loads", root: root)
+        var calls = 0
+        let model = TimetableModel(
+            fetchTerms: {
+                calls += 1
+                try await Task.sleep(for: .milliseconds(25))
+                return AcademicTermList(terms: [], selectedTermID: nil)
+            },
+            fetchTimetable: { _ in throw CancellationError() },
+            fetchCalendar: { throw CancellationError() },
+            cache: cache
+        )
+        async let first: Void = model.load(refresh: true)
+        async let second: Void = model.load(refresh: true)
+        _ = await (first, second)
+        #expect(calls == 1)
     }
 
     @Test func laundryCryptoCanSyncPreferencesWithoutACredential() async throws {
