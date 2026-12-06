@@ -239,16 +239,18 @@ extension EnvironmentValues {
     }
 }
 
-struct ToolQuery<Query: Hashable, Value, Content: View>: View {
+struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
     let query: Query
     let load: (Query) async throws -> Value
-    var restore: ((Query) -> Value?)? = nil
-    var store: ((Query, Value) -> Void)? = nil
+    var restore: ((Query) async -> Value?)? = nil
+    var store: ((Query, Value) async -> Void)? = nil
     var refreshID = 0
     @ViewBuilder let content: (Value) -> Content
+    var versionedContent: ((Value, Int) -> Content)? = nil
 
     @Environment(\.toolReauthenticate) private var reauthenticate
     @State private var result: (Query, Value)?
+    @State private var resultRevision = 0
     @State private var issue: (Query, Error)?
     @State private var requestID: UUID?
     @State private var retry = 0
@@ -256,7 +258,10 @@ struct ToolQuery<Query: Hashable, Value, Content: View>: View {
 
     var body: some View {
         Group {
-            if let result, result.0 == query { content(result.1) }
+            if let result, result.0 == query {
+                if let versionedContent { versionedContent(result.1, resultRevision) }
+                else { content(result.1) }
+            }
             if let issue, issue.0 == query {
                 if !(issue.1 is SecondaryVerificationRequired) {
                     Section {
@@ -295,8 +300,13 @@ struct ToolQuery<Query: Hashable, Value, Content: View>: View {
         let cacheGeneration = CampusCache.generation
         requestID = id
         issue = nil
-        if result?.0 != query, let cached = restore?(query) {
-            result = (query, cached)
+        if result?.0 != query {
+            let cache = await restore?(query)
+            guard requestID == id, !Task.isCancelled else { return }
+            if let cache {
+                result = (query, cache)
+                resultRevision += 1
+            }
         }
         do {
             let value = try await CampusSession.$isManualRefresh.withValue(isManual) {
@@ -304,7 +314,8 @@ struct ToolQuery<Query: Hashable, Value, Content: View>: View {
             }
             guard requestID == id, !Task.isCancelled else { return }
             result = (query, value)
-            if cacheGeneration == CampusCache.generation { store?(query, value) }
+            resultRevision += 1
+            if cacheGeneration == CampusCache.generation { await store?(query, value) }
         } catch {
             guard requestID == id, !Task.isCancelled else { return }
             issue = (query, error)
@@ -332,7 +343,7 @@ private struct ToolIssueView: View {
                 Button("重试", action: retry)
             }
         case LaundryAuthError.loginRequired:
-            issue("胖乖登录已过期", icon: "washer", detail: "返回后重新登录胖乖账号。") {
+            issue("物联网设备账户登录已过期", icon: "washer", detail: "返回后重新登录物联网设备账户。") {
                 EmptyView()
             }
         case CampusShuttleError.authenticationRequired, CampusShuttleError.unexpectedStatusCode(401):
@@ -408,21 +419,23 @@ private struct ToolIssueView: View {
     }
 }
 
-struct CachedToolQuery<Query: Hashable & Encodable, Value: Codable, Content: View>: View {
+struct CachedToolQuery<Query: Hashable & Encodable & Sendable, Value: Codable & Sendable, Content: View>: View {
     let key: String
     let query: Query
     let load: (Query) async throws -> Value
     var refreshID = 0
     @ViewBuilder let content: (Value) -> Content
+    var versionedContent: ((Value, Int) -> Content)? = nil
     @Environment(\.campusCache) private var cache
 
     var body: some View {
         ToolQuery(
             query: query, load: load,
-            restore: { cache?.read(Value.self, key: key, query: $0) },
-            store: { cache?.write($1, key: key, query: $0) },
+            restore: { query in await cache?.read(Value.self, key: key, query: query) },
+            store: { query, value in await cache?.write(value, key: key, query: query) },
             refreshID: refreshID,
-            content: content
+            content: content,
+            versionedContent: versionedContent
         )
     }
 }

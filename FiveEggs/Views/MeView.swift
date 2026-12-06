@@ -153,7 +153,7 @@ struct MeView: View {
                     if isDemo {
                         demoSettings
                     } else {
-                        SettingView(theme: $theme, cache: CampusCache(studentID: student.studentID),
+                        SettingView(theme: $theme, cache: campus?.cache ?? CampusCache(studentID: student.studentID),
                                     studentID: student.studentID)
                     }
                 } label: {

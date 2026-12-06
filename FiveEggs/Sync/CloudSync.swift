@@ -5,13 +5,13 @@ import Observation
 import OSLog
 import WUSTFoundation
 
-struct CloudAccount: Codable, Equatable {
+nonisolated struct CloudAccount: Codable, Equatable, Sendable {
     let studentID: String
     let lastLoginAt: Date
 }
 
 /// 哪些内容走 iCloud。默认全开，用户在「iCloud 同步」页按项关闭。
-struct CloudSyncOptions: Codable, Equatable {
+nonisolated struct CloudSyncOptions: Codable, Equatable, Sendable {
     var timetable = true
     var preferences = true
     var laundryAccount = true
@@ -32,7 +32,7 @@ struct CloudSyncOptions: Codable, Equatable {
 }
 
 /// 设置页里的各项配置。只放与 Apple 账户、设备无关的偏好，IPv6 这种和当前网络绑定的不进云。
-struct CloudPreferences: Codable, Equatable {
+nonisolated struct CloudPreferences: Codable, Equatable, Sendable {
     static let themeKey = "appTheme"
     var themeRawValue: String?
     var paletteRawValue: String?
@@ -76,8 +76,8 @@ struct CloudPreferences: Codable, Equatable {
     }
 }
 
-/// 胖乖账号与偏好。凭据用 CloudKit 用户记录派生的密钥加密后上云，对端拿到后再用本机密钥落盘。
-struct CloudLaundry: Codable, Equatable {
+/// 物联网设备账户与偏好。凭据用 CloudKit 用户记录派生的密钥加密后上云，对端拿到后再用本机密钥落盘。
+nonisolated struct CloudLaundry: Codable, Equatable, Sendable {
     /// AES-GCM 密文（combined），密钥由 `CloudSync.laundryKey` 派生。
     var encryptedCredential: Data?
     var credentialModifiedAt: Date = .distantPast
@@ -85,8 +85,8 @@ struct CloudLaundry: Codable, Equatable {
     var preferencesModifiedAt: Date = .distantPast
 }
 
-struct CloudTimetable: Codable, Equatable {
-    struct Version<Value: Codable & Equatable>: Codable, Equatable {
+nonisolated struct CloudTimetable: Codable, Equatable, Sendable {
+    nonisolated struct Version<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
         let value: Value
         let modifiedAt: Date
 
@@ -97,7 +97,7 @@ struct CloudTimetable: Codable, Equatable {
         }
     }
 
-    struct Schedule: Codable, Equatable {
+    nonisolated struct Schedule: Codable, Equatable, Sendable {
         let timetable: Timetable
         let calendar: TeachingCalendar?
     }
@@ -143,11 +143,89 @@ struct CloudTimetable: Codable, Equatable {
     }
 }
 
+/// Payload encoding and credential crypto run on their own executor, so JSON,
+/// file reads and AES-GCM never inherit the caller's MainActor isolation.
+actor CloudPayloadCrypto {
+    nonisolated static func recordName(studentID: String) -> String {
+        "timetable-v1-" + SHA256.hash(data: Data(studentID.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static func laundryKey(owner: String) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: Data(owner.utf8)),
+            info: Data("fiveeggs.cloud.laundry.v1".utf8),
+            outputByteCount: 32
+        )
+    }
+
+    static func decode<Value: Decodable & Sendable>(_ type: Value.Type, from url: URL) throws -> Value {
+        try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    }
+
+    static func encode<Value: Encodable & Sendable>(_ value: Value, to url: URL) throws {
+        try JSONEncoder().encode(value).write(to: url, options: .atomic)
+    }
+
+    static func localLaundry(
+        _ credential: LaundryCredential?,
+        preferences: Data?,
+        preferencesModifiedAt: Date,
+        key: SymmetricKey
+    ) -> CloudTimetable.Version<CloudLaundry>? {
+        var cloud = CloudLaundry()
+        if let credential, let plaintext = try? JSONEncoder().encode(credential),
+           let sealed = try? AES.GCM.seal(plaintext, using: key),
+           let combined = sealed.combined {
+            cloud.encryptedCredential = combined
+            cloud.credentialModifiedAt = credential.lastVerifiedAt
+        }
+        if let preferences {
+            cloud.preferences = preferences
+            cloud.preferencesModifiedAt = preferencesModifiedAt
+        }
+        return cloud.encryptedCredential == nil && cloud.preferences == nil
+            ? nil : .init(value: cloud, modifiedAt: max(cloud.credentialModifiedAt, cloud.preferencesModifiedAt))
+    }
+
+    struct OpenedLaundry: Sendable {
+        let credential: LaundryCredential?
+        let preferences: Data?
+    }
+
+    static func openLaundry(_ cloud: CloudLaundry, key: SymmetricKey) -> OpenedLaundry {
+        let credential: LaundryCredential?
+        if let encrypted = cloud.encryptedCredential,
+           let plaintext = try? AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key) {
+            credential = try? JSONDecoder().decode(LaundryCredential.self, from: plaintext)
+        } else {
+            credential = nil
+        }
+        return OpenedLaundry(credential: credential, preferences: cloud.preferences)
+    }
+}
+
+/// Small MainActor-owned memo. The heavy computations are performed by the
+/// payload actor before entering this cache.
+@MainActor
+final class CloudSyncMemo<Value: Sendable> {
+    private var entries: [String: Value] = [:]
+
+    func value(for key: String) -> Value? {
+        entries[key]
+    }
+
+    func cache(_ value: Value, for key: String) {
+        entries[key] = value
+    }
+}
+
 @Observable
 final class CloudSync {
     static let enabledKey = "cloudSyncEnabled"
     private static let ownerKey = "cloudSyncAppleAccount"
     private static let containerID = "iCloud.top.listfx.FiveEggs"
+    private static let recordNames = CloudSyncMemo<String>()
+    private static let laundryKeys = CloudSyncMemo<SymmetricKey>()
     private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "CloudSync")
 
     /// 首次启动时把开关写成打开。`@AppStorage` 与 `checkActive` 都只看 `enabledKey`，这样只有一处真相。
@@ -227,7 +305,7 @@ final class CloudSync {
             let database = container.privateCloudDatabase
 
             stage = "campus account"
-            account = try await exchange(CloudAccount.self, id: "recent-account-v1", database: database, request: request) { cloud in
+            account = try await exchange(CloudAccount.self, id: "recent-account-v1", database: database, request: request) { cloud async -> CloudAccount? in
                 guard let localAccount else { return cloud }
                 guard let cloud, cloud.lastLoginAt >= localAccount.lastLoginAt else { return localAccount }
                 return cloud
@@ -235,17 +313,23 @@ final class CloudSync {
 
             if let timetable, let localAccount {
                 stage = "timetable"
-                let digest = SHA256.hash(data: Data(localAccount.studentID.utf8))
-                let recordName = "timetable-v1-" + digest.map { String(format: "%02x", $0) }.joined()
-                // 胖乖凭据密钥由 Apple 账户记录 ID 派生，同一 Apple 账户的每台设备都能独立算出同一把。
+                let recordName = Self.recordNames.value(for: localAccount.studentID)
+                    ?? CloudPayloadCrypto.recordName(studentID: localAccount.studentID)
+                Self.recordNames.cache(recordName, for: localAccount.studentID)
+                // 物联网设备账户凭据密钥由 Apple 账户记录 ID 派生，同一 Apple 账户的每台设备都能独立算出同一把。
                 let laundryKey = Self.laundryKey(owner: owner)
                 let localPreferences = options.preferences ? Self.localPreferences() : nil
-                let merged = try await exchange(CloudTimetable.self, id: recordName, database: database, request: request) { cloud in
+                let merged = try await exchange(CloudTimetable.self, id: recordName, database: database, request: request) { cloud async throws -> CloudTimetable? in
                     guard cacheGeneration == CampusCache.generation else { throw CancellationError() }
-                    var local = options.timetable ? timetable.cloudSnapshot() : CloudTimetable()
+                    var local = CloudTimetable()
+                    if options.timetable { local = await timetable.cloudSnapshot() }
                     local.preferences = localPreferences
-                    if options.laundryAccount, let laundry { local.laundry = Self.localLaundry(laundry, key: laundryKey) }
-                    if options.caches, let cache { local.caches = Self.localCaches(cache) }
+                    if options.laundryAccount, let laundry {
+                        local.laundry = await Self.localLaundry(laundry, key: laundryKey)
+                    }
+                    if options.caches, let cache { local.caches = await Self.localCaches(cache) }
+                    try checkActive(request)
+                    guard cacheGeneration == CampusCache.generation else { throw CancellationError() }
                     var result = local.merging(cloud: cloud ?? CloudTimetable())
                     // 用户关掉的块：不参与合并，云端原样保留，本机也不应用。
                     if !options.timetable {
@@ -260,15 +344,15 @@ final class CloudSync {
                 }
                 try checkActive(request)
                 if let merged, cacheGeneration == CampusCache.generation {
-                    if options.timetable { try timetable.applyCloudSnapshot(merged) }
+                    if options.timetable { try await timetable.applyCloudSnapshot(merged) }
                     if options.preferences, let preferences = merged.preferences, preferences != localPreferences {
                         preferences.value.apply(modifiedAt: preferences.modifiedAt)
                     }
                     if options.laundryAccount, let laundry, let cloudLaundry = merged.laundry?.value {
-                        Self.applyLaundry(cloudLaundry, to: laundry, key: laundryKey)
+                        await Self.applyLaundry(cloudLaundry, to: laundry, key: laundryKey)
                     }
                     if options.caches, let cache, let caches = merged.caches {
-                        Self.applyCaches(caches.value, to: cache)
+                        await Self.applyCaches(caches.value, to: cache)
                     }
                 }
             }
@@ -296,13 +380,12 @@ final class CloudSync {
 
     // MARK: - 各块的构建与应用
 
-    /// 胖乖凭据的上云密钥：同一 Apple 账户在所有设备上算出同一把，换 Apple 账户则不同。
+    /// 物联网设备账户凭据的上云密钥：同一 Apple 账户在所有设备上算出同一把，换 Apple 账户则不同。
     private static func laundryKey(owner: String) -> SymmetricKey {
-        HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: Data(owner.utf8)),
-            info: Data("fiveeggs.cloud.laundry.v1".utf8),
-            outputByteCount: 32
-        )
+        if let cached = laundryKeys.value(for: owner) { return cached }
+        let key = CloudPayloadCrypto.laundryKey(owner: owner)
+        laundryKeys.cache(key, for: owner)
+        return key
     }
 
     private static func localPreferences() -> CloudTimetable.Version<CloudPreferences> {
@@ -310,51 +393,42 @@ final class CloudSync {
         return .init(value: CloudPreferences.current(), modifiedAt: modifiedAt)
     }
 
-    private static func localLaundry(_ laundry: LaundrySession, key: SymmetricKey) -> CloudTimetable.Version<CloudLaundry>? {
-        var cloud = CloudLaundry()
-        if let credential = laundry.credential,
-           let plaintext = try? JSONEncoder().encode(credential),
-           let sealed = try? AES.GCM.seal(plaintext, using: key),
-           let combined = sealed.combined {
-            cloud.encryptedCredential = combined
-            cloud.credentialModifiedAt = credential.lastVerifiedAt
-        }
-        if let data = UserDefaults.standard.data(forKey: "laundryPreferences.v1") {
-            cloud.preferences = data
-            cloud.preferencesModifiedAt = UserDefaults.standard.object(forKey: "laundryPreferencesModifiedAt") as? Date ?? .distantPast
-        }
-        return cloud.encryptedCredential == nil && cloud.preferences == nil
-            ? nil : .init(value: cloud, modifiedAt: max(cloud.credentialModifiedAt, cloud.preferencesModifiedAt))
+    private static func localLaundry(_ laundry: LaundrySession, key: SymmetricKey) async -> CloudTimetable.Version<CloudLaundry>? {
+        return await CloudPayloadCrypto.localLaundry(
+            laundry.credential,
+            preferences: UserDefaults.standard.data(forKey: "laundryPreferences.v1"),
+            preferencesModifiedAt: UserDefaults.standard.object(forKey: "laundryPreferencesModifiedAt") as? Date ?? .distantPast,
+            key: key
+        )
     }
 
-    private static func applyLaundry(_ cloud: CloudLaundry, to laundry: LaundrySession, key: SymmetricKey) {
-        if let encrypted = cloud.encryptedCredential,
-           let plaintext = try? AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key),
-           let credential = try? JSONDecoder().decode(LaundryCredential.self, from: plaintext),
+    private static func applyLaundry(_ cloud: CloudLaundry, to laundry: LaundrySession, key: SymmetricKey) async {
+        let result = await CloudPayloadCrypto.openLaundry(cloud, key: key)
+        if let credential = result.credential,
            laundry.credential?.userID != credential.userID || laundry.credential?.lastVerifiedAt != credential.lastVerifiedAt {
             try? laundry.signIn(credential)
         }
-        if let data = cloud.preferences {
+        if let data = result.preferences {
             UserDefaults.standard.set(data, forKey: "laundryPreferences.v1")
         }
     }
 
     /// 工具页缓存：整包按相对路径迁移，不依赖各页的具体类型；对端用本机密钥重新加密落盘。
-    private static func localCaches(_ cache: CampusCache) -> CloudTimetable.Version<CampusCache.Export>? {
-        guard let export = cache.exportForSync() else { return nil }
+    private static func localCaches(_ cache: CampusCache) async -> CloudTimetable.Version<CampusCache.Export>? {
+        guard let export = await cache.exportForSync() else { return nil }
         return .init(value: export, modifiedAt: export.exportedAt)
     }
 
-    private static func applyCaches(_ export: CampusCache.Export, to cache: CampusCache) {
-        cache.importFromSync(export)
+    private static func applyCaches(_ export: CampusCache.Export, to cache: CampusCache) async {
+        await cache.importFromSync(export)
     }
 
-    private func exchange<Value: Codable & Equatable>(
+    private func exchange<Value: Codable & Equatable & Sendable>(
         _ type: Value.Type,
         id name: String,
         database: CKDatabase,
         request: Int,
-        merge: (Value?) throws -> Value?
+        merge: (Value?) async throws -> Value?
     ) async throws -> Value? {
         let id = CKRecord.ID(recordName: name)
 
@@ -369,19 +443,24 @@ final class CloudSync {
                 throw error
             }
             try checkActive(request)
-            let cloud = try existing.map { record in
-                guard let asset = record["payload"] as? CKAsset, let url = asset.fileURL else {
+            let cloud: Value?
+            if let existing {
+                guard let asset = existing["payload"] as? CKAsset, let url = asset.fileURL else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                return try JSONDecoder().decode(type, from: Data(contentsOf: url))
+                cloud = try await CloudPayloadCrypto.decode(type, from: url)
+            } else {
+                cloud = nil
             }
-            let merged = try merge(cloud)
+            try checkActive(request)
+            let merged = try await merge(cloud)
+            try checkActive(request)
             guard let merged, merged != cloud else { return merged }
 
             // CloudKit encrypts assets in the private database.
             let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: file) }
-            try JSONEncoder().encode(merged).write(to: file, options: .atomic)
+            try await CloudPayloadCrypto.encode(merged, to: file)
             let record = existing ?? CKRecord(recordType: "FiveEggsSync", recordID: id)
             record["payload"] = CKAsset(fileURL: file)
             do {

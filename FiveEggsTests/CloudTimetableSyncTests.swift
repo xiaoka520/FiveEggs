@@ -42,4 +42,35 @@ struct CloudTimetableSyncTests {
         #expect(result.customCourses["term"]?.value == [lab, lecture])
         #expect(local.merging(cloud: result) == result)
     }
+
+    @Test func cloudSnapshotWithoutCachedTermsStillKeepsCustomCourses() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "CloudTimetableSyncTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: "custom-courses-test", root: root)
+        let model = TimetableModel(
+            fetchTerms: { AcademicTermList(terms: [], selectedTermID: nil) },
+            fetchTimetable: { _ in throw CancellationError() },
+            fetchCalendar: { throw CancellationError() },
+            cache: cache
+        )
+        let course = CourseMeeting(name: "Custom", weekday: .monday, weeks: [1], sections: [1])
+        try model.addCustomCourse(course, termID: "term")
+        let snapshot = await model.cloudSnapshot()
+        #expect(snapshot.customCourses["term"]?.value == [course])
+        #expect(snapshot.terms == nil)
+    }
+
+    @Test func laundryCryptoCanSyncPreferencesWithoutACredential() async throws {
+        let key = CloudPayloadCrypto.laundryKey(owner: "test-owner")
+        let preferences = Data(#"{"followed":["machine-1"]}"#.utf8)
+        let version = await CloudPayloadCrypto.localLaundry(
+            nil, preferences: preferences,
+            preferencesModifiedAt: Date(timeIntervalSinceReferenceDate: 5), key: key
+        )
+        #expect(version?.value.encryptedCredential == nil)
+        #expect(version?.value.preferences == preferences)
+        let opened = await CloudPayloadCrypto.openLaundry(try #require(version).value, key: key)
+        #expect(opened.credential == nil)
+        #expect(opened.preferences == preferences)
+    }
 }

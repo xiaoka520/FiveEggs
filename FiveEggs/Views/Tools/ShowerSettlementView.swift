@@ -30,7 +30,6 @@ struct ShowerSettlementView: View {
     private struct Cashier: Identifiable {
         let id = UUID()
         let payment: CampusCardPayment
-        let webView: WKWebView
     }
 
     private var status: Int? { orderStatus ?? initialStatus }
@@ -79,16 +78,7 @@ struct ShowerSettlementView: View {
         .sheet(item: $cashier, onDismiss: {
             if loginID != nil { action = .verify }
         }) { cashier in
-            NavigationStack {
-                ToolLoginBrowser(webView: cashier.webView, url: cashier.payment.cashierURL)
-                    .navigationTitle("一卡通收银台")
-                    .fiveEggsSheetTitle()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { self.cashier = nil }
-                        }
-                    }
-            }
+            CashierSheet(payment: cashier.payment) { self.cashier = nil }
         }
     }
 
@@ -131,9 +121,9 @@ struct ShowerSettlementView: View {
                 }
                 let payment = try await service.prepareCampusCardPayment(orderID: orderID, credential: credential)
                 try checkAccount(account)
-                let configuration = WKWebViewConfiguration()
-                configuration.websiteDataStore = .nonPersistent()
-                cashier = Cashier(payment: payment, webView: WKWebView(frame: .zero, configuration: configuration))
+                // Only the payment data is prepared here. The non-persistent WebKit browser
+                // belongs to CashierSheet and is not created until that sheet is displayed.
+                cashier = Cashier(payment: payment)
             }
         } catch {
             guard !Task.isCancelled, loginID == account.firstVerifiedAt else { return }
@@ -147,6 +137,33 @@ struct ShowerSettlementView: View {
         try Task.checkCancellation()
         guard loginID == account.firstVerifiedAt, session.credential?.userID == account.userID else {
             throw CancellationError()
+        }
+    }
+}
+
+private struct CashierSheet: View {
+    let payment: CampusCardPayment
+    let close: () -> Void
+
+    /// Owned only by the presented sheet. Dismissing the sheet releases this browser;
+    /// constructing the parent settlement section never creates a WKWebView.
+    @State private var browser = WebKitBrowserOwner()
+
+    var body: some View {
+        NavigationStack {
+            ToolLoginBrowser(webView: browser.webView, url: payment.cashierURL, loadState: browser.loadState)
+                .id(browser.preparation)
+                .navigationTitle("一卡通收银台")
+                .fiveEggsSheetTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭", action: close)
+                    }
+                }
+        }
+        .task(id: browser.preparation) {
+            guard browser.webView == nil else { return }
+            browser.prepare { WebKitLifecycle.makeNonPersistentWebView() }
         }
     }
 }
