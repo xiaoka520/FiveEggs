@@ -39,6 +39,7 @@ struct TwoTapConfirmationButton: View {
                     Text(armed ? confirmation : title)
                 }
             }
+            .foregroundStyle(role == .destructive ? Color.red : Color.accentColor)
             .accessibilityHint(armed ? Text("再次点击执行，五秒后自动取消") : Text("点击后需要再次确认"))
             if armed, let message {
                 Text(message).font(.footnote).foregroundStyle(.secondary)

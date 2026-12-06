@@ -14,7 +14,11 @@ enum VerificationPreference: String, CaseIterable, Identifiable {
 
 enum LoginBiometrics {
     static func isEnabled(for studentID: String) -> Bool {
+        #if os(macOS)
+        false
+        #else
         UserDefaults.standard.bool(forKey: "biometricLogin." + studentID)
+        #endif
     }
     static func setEnabled(_ enabled: Bool, for studentID: String) {
         UserDefaults.standard.set(enabled, forKey: "biometricLogin." + studentID)
