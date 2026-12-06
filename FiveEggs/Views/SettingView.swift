@@ -92,7 +92,7 @@ struct SettingView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    Picker("手动刷新登录方式", selection: $silentLogin) {
+                    Picker("静默登录", selection: $silentLogin) {
                         ForEach(CampusNetworkPreference.SilentLogin.options(hasPasskey: hasRegisteredPasskey)) { option in
                             Text(option.title).tag(option)
                         }

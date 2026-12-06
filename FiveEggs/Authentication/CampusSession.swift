@@ -9,12 +9,12 @@ import WUSTFoundation
 nonisolated enum CampusNetworkPreference {
     static let allowsIPv6Key = "campusAllowsIPv6"
 
-    /// Credential preference for manual refresh and the sign-in screen.
-    /// Background recovery uses cached sessions and a saved password with OTP.
+    /// Credential preference after cached-session recovery. Only explicitly registered
+    /// silent passkeys are eligible for background sign-in.
     enum SilentLogin: String, CaseIterable, Identifiable {
         /// Use the preferred available credential.
         case automatic
-        /// Prefer a registered passkey during a user-initiated refresh.
+        /// Prefer an explicitly registered silent passkey.
         case passkey
         /// Prefer saved password and OTP.
         case otp
@@ -489,7 +489,7 @@ final class CampusSession {
             }
         }
         try checkOpen()
-        if Self.isManualRefresh, CampusNetworkPreference.silentLogin != .otp,
+        if CampusNetworkPreference.silentLogin != .otp,
            let binding = try? SchoolPasskey.silentBinding(studentID: studentID) {
             let candidate = try makeCampusLoginClient(username: studentID)
             var passkeyAuthenticated = false

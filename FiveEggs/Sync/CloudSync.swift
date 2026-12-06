@@ -150,8 +150,35 @@ nonisolated struct CloudLaundry: Codable, Equatable, Sendable {
     /// AES-GCM 密文（combined），密钥由 `CloudSync.laundryKey` 派生。
     var encryptedCredential: Data?
     var credentialModifiedAt: Date = .distantPast
+    var signedOut: Bool?
     var preferences: Data?
     var preferencesModifiedAt: Date = .distantPast
+    static let preferencesDateKey = "laundryPreferencesModifiedAt"
+
+    private var hasCredentialState: Bool { encryptedCredential != nil || signedOut == true }
+
+    static func merge(
+        _ local: CloudTimetable.Version<Self>?, _ remote: CloudTimetable.Version<Self>?
+    ) -> CloudTimetable.Version<Self>? {
+        guard let local else { return remote }
+        guard let remote else { return local }
+        var result = remote.value
+        let lhs = local.value
+        if lhs.hasCredentialState && (
+            !result.hasCredentialState || lhs.credentialModifiedAt > result.credentialModifiedAt ||
+                (lhs.credentialModifiedAt == result.credentialModifiedAt && lhs.signedOut == true)
+        ) {
+            result.encryptedCredential = lhs.encryptedCredential
+            result.signedOut = lhs.signedOut
+            result.credentialModifiedAt = lhs.credentialModifiedAt
+        }
+        if let data = lhs.preferences,
+           result.preferences == nil || lhs.preferencesModifiedAt > result.preferencesModifiedAt {
+            result.preferences = data
+            result.preferencesModifiedAt = lhs.preferencesModifiedAt
+        }
+        return .init(value: result, modifiedAt: max(result.credentialModifiedAt, result.preferencesModifiedAt))
+    }
 }
 
 nonisolated struct CloudTimetable: Codable, Equatable, Sendable {
@@ -284,7 +311,7 @@ nonisolated struct CloudTimetable: Codable, Equatable, Sendable {
             customCourses: courses == nil ? legacy : cloud.customCourses,
             courseEntries: courses,
             preferences: Version.latest(preferences, cloud.preferences),
-            laundry: Version.latest(laundry, cloud.laundry),
+            laundry: CloudLaundry.merge(laundry, cloud.laundry),
             caches: caches.map { local in
                 var merged = local.value.merging(cloud.caches?.value ?? CampusCache.Export(entries: [:], exportedAt: .distantPast))
                 merged.exportedAt = max(local.modifiedAt, cloud.caches?.modifiedAt ?? .distantPast)
@@ -320,6 +347,7 @@ actor CloudPayloadCrypto {
 
     static func localLaundry(
         _ credential: LaundryCredential?,
+        credentialModifiedAt: Date = .distantPast,
         preferences: Data?,
         preferencesModifiedAt: Date,
         key: SymmetricKey
@@ -329,13 +357,16 @@ actor CloudPayloadCrypto {
            let sealed = try? AES.GCM.seal(plaintext, using: key),
            let combined = sealed.combined {
             cloud.encryptedCredential = combined
-            cloud.credentialModifiedAt = credential.lastVerifiedAt
+            cloud.credentialModifiedAt = max(credentialModifiedAt, credential.lastVerifiedAt)
+        } else if credential == nil, credentialModifiedAt != .distantPast {
+            cloud.signedOut = true
+            cloud.credentialModifiedAt = credentialModifiedAt
         }
         if let preferences {
             cloud.preferences = preferences
             cloud.preferencesModifiedAt = preferencesModifiedAt
         }
-        return cloud.encryptedCredential == nil && cloud.preferences == nil
+        return cloud.encryptedCredential == nil && cloud.signedOut != true && cloud.preferences == nil
             ? nil : .init(value: cloud, modifiedAt: max(cloud.credentialModifiedAt, cloud.preferencesModifiedAt))
     }
 
@@ -629,8 +660,9 @@ final class CloudSync {
     private static func localLaundry(_ laundry: LaundrySession, key: SymmetricKey) async -> CloudTimetable.Version<CloudLaundry>? {
         return await CloudPayloadCrypto.localLaundry(
             laundry.credential,
+            credentialModifiedAt: laundry.credentialModifiedAt,
             preferences: UserDefaults.standard.data(forKey: "laundryPreferences.v1"),
-            preferencesModifiedAt: UserDefaults.standard.object(forKey: "laundryPreferencesModifiedAt") as? Date ?? .distantPast,
+            preferencesModifiedAt: UserDefaults.standard.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast,
             key: key
         )
     }
@@ -640,12 +672,13 @@ final class CloudSync {
     ) async throws {
         let result = await CloudPayloadCrypto.openLaundry(cloud, key: key)
         try checkActive()
-        if let credential = result.credential,
-           laundry.credential?.userID != credential.userID || laundry.credential?.lastVerifiedAt != credential.lastVerifiedAt {
-            try? laundry.signIn(credential)
-        }
         if let data = result.preferences {
-            UserDefaults.standard.set(data, forKey: "laundryPreferences.v1")
+            LaundryPreferences.shared.applyCloud(data, modifiedAt: cloud.preferencesModifiedAt)
+        }
+        if cloud.signedOut == true {
+            try await laundry.applyCloudCredential(nil, modifiedAt: cloud.credentialModifiedAt)
+        } else if let credential = result.credential {
+            try await laundry.applyCloudCredential(credential, modifiedAt: cloud.credentialModifiedAt)
         }
     }
 
