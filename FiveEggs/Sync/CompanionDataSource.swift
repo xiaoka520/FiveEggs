@@ -9,6 +9,8 @@ final class CompanionDataSource {
     private let timetable: TimetableModel
     private let laundry: LaundrySession
     private var examSchedule: ExamSchedule?
+    private var companionSchedule: WatchSnapshot.Schedule?
+    private var cachedExams: ExamSchedule?
     private var campusStatus: WatchSnapshot.CampusStatus = .ready
     private var lastAcademicAttempt = Date.distantPast
     private var lastLaundryAttempt = Date.distantPast
@@ -19,6 +21,7 @@ final class CompanionDataSource {
         self.campus = campus
         self.timetable = timetable
         self.laundry = laundry
+        Task { await loadCompanionCache() }
     }
 
     var demoWasherEnd: Date?
@@ -37,7 +40,7 @@ final class CompanionDataSource {
         } ?? fallbackWashers
         return WatchSnapshot.Content(
             campusStatus: campusStatus,
-            schedule: timetable.companionSchedule,
+            schedule: companionSchedule,
             exams: (cachedExams ?? examSchedule)?.arrangements.map {
                 WatchSnapshot.Exam(name: $0.courseName, time: academicText($0.timeText),
                                    start: $0.timeRange?.start, end: $0.timeRange?.end,
@@ -85,16 +88,23 @@ final class CompanionDataSource {
         #endif
     }
 
+    /// Refreshes only cache-derived companion content after an account cache
+    /// write, without starting network requests on the MainActor.
+    func refreshCompanionCache() async {
+        await loadCompanionCache()
+    }
+
     func refresh(manual: Bool, includesFollowedMachines: Bool = false) async {
         guard campus != nil else { return }
         laundry.restore()
+        await loadCompanionCache()
         async let academic: Void = refreshAcademic(manual: manual)
         async let orders: Void = refreshLaundry(manual: manual)
         async let idle: Void = includesFollowedMachines ? refreshIdleMachines(manual: manual) : ()
         _ = await (academic, orders, idle)
     }
 
-    /// 只推送关注过的设备及其空闲状态；不需要胖乖登录，只需要在 iPhone 上选过洗衣房并关注过设备。
+    /// 只推送关注过的设备及其空闲状态；不需要登录物联网设备账户，只需要在 iPhone 上选过洗衣房并关注过设备。
     private func refreshIdleMachines(manual: Bool) async {
         let followed = LaundryPreferences.shared.followedMachines
         // 取消了全部关注时，手表上也不该再留着旧列表。
@@ -133,14 +143,15 @@ final class CompanionDataSource {
             try Task.checkCancellation()
             let options = try await campus.request { try await $0.fetchExamQueryOptions() }
             let cache = campus.cache
-            cache.write(options, key: "exams.options", query: true)
+            await cache.write(options, key: "exams.options", query: true)
             if let query = Self.examQuery(options) {
                 let result = try await campus.request { try await $0.fetchExamSchedule(query: query) }
-                cache.write(result, key: "exams.schedule", query: query)
+                await cache.write(result, key: "exams.schedule", query: query)
                 examSchedule = result
             } else {
                 examSchedule = ExamSchedule(query: ExamQuery(termID: ""), lists: [])
             }
+            await loadCompanionCache()
             campusStatus = timetable.problem == .signInRequired ? .signInRequired : .ready
         } catch WUSTLoginClientError.notAuthenticated {
             campusStatus = .signInRequired
@@ -160,12 +171,16 @@ final class CompanionDataSource {
         await laundry.refreshRunning()
     }
 
-    private var cachedExams: ExamSchedule? {
-        guard let campus else { return nil }
+    private func loadCompanionCache() async {
+        guard let campus else { return }
+        companionSchedule = await timetable.companionSchedule()
         let cache = campus.cache
-        guard let options = cache.read(ExamQueryOptions.self, key: "exams.options", query: true),
-              let query = Self.examQuery(options) else { return nil }
-        return cache.read(ExamSchedule.self, key: "exams.schedule", query: query)
+        guard let options = await cache.read(ExamQueryOptions.self, key: "exams.options", query: true),
+              let query = Self.examQuery(options) else {
+            cachedExams = nil
+            return
+        }
+        cachedExams = await cache.read(ExamSchedule.self, key: "exams.schedule", query: query)
     }
 
     private static func examQuery(_ options: ExamQueryOptions) -> ExamQuery? {

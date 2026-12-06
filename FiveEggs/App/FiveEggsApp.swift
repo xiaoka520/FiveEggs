@@ -6,6 +6,7 @@
 //
 
 import CloudKit
+import Combine
 import SwiftUI
 import SwiftData
 import WUSTFoundation
@@ -109,9 +110,10 @@ struct FiveEggsApp: App {
                 await accountRuntime.refreshCompanionData()
             }
             #endif
-            .onChange(of: timetableCampus) { accountRuntime.republishCompanionData() }
-            .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)) { _ in
-                accountRuntime.republishCompanionData()
+            .onChange(of: timetableCampus) { Task { await accountRuntime.republishCompanionData() } }
+            .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)
+                .receive(on: RunLoop.main)) { _ in
+                Task { await accountRuntime.republishCompanionData() }
             }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -272,8 +274,9 @@ final class FiveEggsRuntime {
         #endif
     }
 
-    func republishCompanionData() {
+    func republishCompanionData() async {
         guard didLoadAccount else { return }
+        await session?.companionData.refreshCompanionCache()
         widgets.republish()
         #if os(iOS)
         watch.republish()

@@ -13,9 +13,9 @@ struct LibraryTool: View {
                 campus?.retryFailedRecovery()
                 return try await campus?.request { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
             }, restore: { _ in
-                campus?.cache.read(LibraryStatistics.self, key: "library.statistics", query: true)
+                await campus?.cache.read(LibraryStatistics.self, key: "library.statistics", query: true)
             }, store: { _, stats in
-                campus?.cache.write(stats, key: "library.statistics", query: true)
+                await campus?.cache.write(stats, key: "library.statistics", query: true)
             }, refreshID: attempt) { stats in
                 Section {
                     LibraryOverview(loanCount: stats.loanCount, expireCount: stats.expireCount, fineSum: stats.fineSum)
@@ -122,9 +122,9 @@ private struct LibraryLoanPreview: View {
             ToolQuery(query: refresh, load: { _ in
                 try await campus?.request { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
             }, restore: { _ in
-                campus?.cache.read(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
+                await campus?.cache.read(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
             }, store: { _, page in
-                campus?.cache.write(page, key: "library.loans", query: LibraryPageQuery(page: 1))
+                await campus?.cache.write(page, key: "library.loans", query: LibraryPageQuery(page: 1))
             }) { page in
                 let loans = page.items.enumerated()
                     .map { LibraryLoanInfo(id: $0.offset, title: $0.element.title, author: $0.element.author,
@@ -271,7 +271,7 @@ private struct LibraryDueBadge: View {
 
 // MARK: - 分页列表
 
-private struct LibraryPageQuery: Hashable, Encodable {
+private nonisolated struct LibraryPageQuery: Hashable, Encodable, Sendable {
     let page: Int
     var booklistID: String? = nil
 }

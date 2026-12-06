@@ -95,7 +95,6 @@ struct LoginView: View {
     private struct OfficialTeachingLogin: Identifiable {
         let id = UUID()
         let studentID: String
-        let webView: WKWebView
     }
 
     private var trimmedStudentID: String {
@@ -172,9 +171,9 @@ struct LoginView: View {
                         }
                         if let studentID = webLoginStudentID {
                             Button("打开学校网页登录") {
-                                let webView = UndergraduateWebLogin.makeWebView()
-                                webView.load(URLRequest(url: UndergraduateWebLogin.entryURL))
-                                webLogin = OfficialTeachingLogin(studentID: studentID, webView: webView)
+                                // Preparing the sheet must remain cheap. Its browser is
+                                // created only when the sheet content is displayed.
+                                webLogin = OfficialTeachingLogin(studentID: studentID)
                             }
                             .disabled(!canProceedWithAgreement || studentID.isEmpty || isSigningIn || isSendingCode)
                         }
@@ -308,41 +307,11 @@ struct LoginView: View {
     }
 
     private func officialLoginSheet(_ login: OfficialTeachingLogin) -> some View {
-        NavigationStack {
-            VStack(spacing: 8) {
-                Text("在学校页面完成登录，进入教务系统后点「验证登录」。")
-                    .font(.footnote)
-                    .padding(.horizontal)
-                OfficialTeachingWebView(webView: login.webView)
-                if let loginError {
-                    errorBanner(loginError)
-                        .padding(.horizontal)
-                }
-            }
-            .navigationTitle("学校网页登录")
-            .fiveEggsSheetTitle()
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { webLogin = nil }
-                        .disabled(isCheckingWebLogin)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("验证登录") {
-                        isCheckingWebLogin = true
-                        Task {
-                            defer { isCheckingWebLogin = false }
-                            await verifyOfficialLogin(login)
-                        }
-                    }
-                    .disabled(isCheckingWebLogin)
-                }
-            }
+        OfficialTeachingLoginSheet(studentID: login.studentID, loginError: $loginError) {
+            webLogin = nil
+        } verify: { webView in
+            await verifyOfficialLogin(studentID: login.studentID, webView: webView)
         }
-        #if os(macOS)
-        .frame(minWidth: 520, idealWidth: 640, minHeight: 480, idealHeight: 620)
-        #endif
-        .interactiveDismissDisabled(isCheckingWebLogin)
-        .onAppear { loginError = nil }
     }
 
     // MARK: - 页面分区
@@ -726,11 +695,11 @@ private extension LoginView {
         }
     }
 
-    private func verifyOfficialLogin(_ login: OfficialTeachingLogin) async {
+    private func verifyOfficialLogin(studentID: String, webView: WKWebView) async {
         loginError = nil
         do {
-            let client = try makeCampusLoginClient(username: login.studentID)
-            guard (try await UndergraduateWebLogin.complete(in: login.webView, using: client)).isSignedIn else {
+            let client = try makeCampusLoginClient(username: studentID)
+            guard (try await UndergraduateWebLogin.complete(in: webView, using: client)).isSignedIn else {
                 loginError = "请先在学校页面完成登录。"
                 return
             }
@@ -738,9 +707,9 @@ private extension LoginView {
             do {
                 profile = StudentProfile(try await client.fetchStudentInfo())
             } catch WUSTLoginClientError.teachingSessionUnavailable {
-                guard let cached = try WUSTAccount.cachedProfile(studentID: login.studentID, in: modelContext) else {
+                guard let cached = try WUSTAccount.cachedProfile(studentID: studentID, in: modelContext) else {
                     pendingProfileLogin = PendingProfileLogin(client: client,
-                        password: password.isEmpty ? nil : password, studentID: login.studentID,
+                        password: password.isEmpty ? nil : password, studentID: studentID,
                         allowPasswordless: password.isEmpty)
                     webLogin = nil
                     loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
@@ -748,7 +717,7 @@ private extension LoginView {
                 }
                 profile = cached
             }
-            guard profile.studentID == login.studentID else {
+            guard profile.studentID == studentID else {
                 loginError = "网页登录的账号与刚才输入的学号不一致。"
                 return
             }
@@ -904,18 +873,64 @@ private extension LoginView {
 
 // MARK: - 组件
 
-private struct OfficialTeachingWebView: FiveEggsPlatformView {
-    let webView: WKWebView
+private struct OfficialTeachingLoginSheet: View {
+    let studentID: String
+    @Binding var loginError: LocalizedStringKey?
+    let close: () -> Void
+    let verify: (WKWebView) async -> Void
 
-    private func makePlatformView(context: Context) -> WKWebView { webView }
+    @State private var browser = WebKitBrowserOwner()
+    @State private var isCheckingWebLogin = false
 
-    #if os(macOS)
-    func makeNSView(context: Context) -> WKWebView { makePlatformView(context: context) }
-    func updateNSView(_ view: WKWebView, context: Context) {}
-    #else
-    func makeUIView(context: Context) -> WKWebView { makePlatformView(context: context) }
-    func updateUIView(_ view: WKWebView, context: Context) {}
-    #endif
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                Text("在学校页面完成登录，进入教务系统后点「验证登录」。")
+                    .font(.footnote)
+                    .padding(.horizontal)
+                ToolLoginBrowser(webView: browser.webView, url: UndergraduateWebLogin.entryURL, loadState: browser.loadState)
+                    .id(browser.preparation)
+                if let loginError {
+                    Label(loginError, systemImage: "exclamationmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(.horizontal)
+                }
+            }
+            .navigationTitle("学校网页登录")
+            .fiveEggsSheetTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { close() }
+                        .disabled(isCheckingWebLogin)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("验证登录") {
+                        guard let webView = browser.webView, !isCheckingWebLogin else { return }
+                        isCheckingWebLogin = true
+                        Task {
+                            defer { isCheckingWebLogin = false }
+                            await verify(webView)
+                        }
+                    }
+                    .disabled(isCheckingWebLogin || browser.webView == nil)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 640, minHeight: 480, idealHeight: 620)
+        #endif
+        .interactiveDismissDisabled(isCheckingWebLogin)
+        .onAppear { loginError = nil }
+        .task(id: browser.preparation) {
+            guard browser.webView == nil else { return }
+            browser.prepare { UndergraduateWebLogin.makeWebView() }
+        }
+    }
 }
 
 /// 输入行：前置图标 + 输入框 + 可选的尾部控件，聚焦时描边高亮

@@ -192,7 +192,7 @@ struct NoticesTool: View {
     @State private var source = NoticeSource.campus
     @State private var pageURL: URL?
 
-    private struct Query: Hashable, Encodable {
+    nonisolated private struct Query: Hashable, Encodable, Sendable {
         let source: NoticeSource
         let url: URL?
     }
@@ -225,6 +225,22 @@ struct NoticesTool: View {
     }
 }
 
+/// NoticeSummary comes from the module boundary. Encoding the wrapper instead
+/// of relying on its inferred MainActor Codable conformance keeps the generic
+/// cache API value-semantic and Sendable without unsafe annotations.
+nonisolated struct EncodableQuery<Value: Encodable & Hashable & Sendable>: Hashable, Encodable, Sendable {
+    let value: Value
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.value == rhs.value }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(value) }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+
 private struct NoticeDetailTool: View {
     let summary: NoticeSummary
 
@@ -234,7 +250,7 @@ private struct NoticeDetailTool: View {
                 Text(summary.title).font(.title3.bold())
                 Text(summary.publishedDate).foregroundStyle(.secondary)
             }
-            CachedToolQuery(key: "notices.detail", query: summary, load: { try await NoticeService().fetchDetail($0, using: .shared) }) { detail in
+            CachedToolQuery(key: "notices.detail", query: EncodableQuery(value: summary), load: { try await NoticeService().fetchDetail($0.value, using: .shared) }) { detail in
                 if detail.hasText {
                     Section { Text(detail.text).textSelection(.enabled) }
                 }

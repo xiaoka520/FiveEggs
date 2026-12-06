@@ -309,6 +309,7 @@ struct CacheSettingsView: View {
     let cache: CampusCache
     @State private var latestCacheDate: Date?
     @State private var cacheClearResult: LocalizedStringKey?
+    @State private var cacheRevision = 0
 
     var body: some View {
         Form {
@@ -323,11 +324,14 @@ struct CacheSettingsView: View {
             Section {
                 TwoTapConfirmationButton("清理缓存", confirmation: "再次点击清理缓存", systemImage: "trash", role: .destructive,
                                          message: "清除当前账号的校园数据缓存，保留登录状态和自建课程。") {
-                    do {
-                        try cache.clear()
-                        cacheClearResult = "缓存已清理"
-                    } catch { cacheClearResult = "无法清理缓存" }
-                    latestCacheDate = cache.latestWriteDate
+                    Task {
+                        do {
+                            try await cache.clear()
+                            cacheClearResult = "缓存已清理"
+                        } catch { cacheClearResult = "无法清理缓存" }
+                        latestCacheDate = await cache.latestWriteDate()
+                        cacheRevision += 1
+                    }
                 }
             }
         }
@@ -337,11 +341,11 @@ struct CacheSettingsView: View {
         )) {
             Button("好", role: .cancel) {}
         }
-        .onAppear { latestCacheDate = cache.latestWriteDate }
+        .task(id: cacheRevision) { latestCacheDate = await cache.latestWriteDate() }
         .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)
             .receive(on: RunLoop.main)) { notification in
             guard notification.object as? String == cache.studentID else { return }
-            latestCacheDate = cache.latestWriteDate
+            cacheRevision += 1
         }
         .fiveEggsSettingsForm()
         .navigationTitle("缓存设置")

@@ -644,17 +644,25 @@ final class CampusSession {
 @MainActor
 private final class CampusWebSession: NSObject, WKNavigationDelegate {
     private static let teachingURL = URL(string: "https://bkjx.wust.edu.cn/jsxsd/")!
-    private let webView = UndergraduateWebLogin.makeWebView()
-    private var navigation: CheckedContinuation<Void, Error>?
+    /// Only created after `restore` has usable cookies. Its storage lives for the duration
+    /// of the restore and is then discarded; no hidden WebView is kept by CampusSession.
+    private lazy var webView: WKWebView? = UndergraduateWebLogin.makeWebView()
+    private var navigation: CheckedContinuation<Result<Void, Error>, Error>?
     private var timeout: Task<Void, Never>?
 
     func restore(cookies: [CampusCookie], studentID: String, exchangeTicket: Bool) async throws -> WUSTLoginClient {
+        try Task.checkCancellation()
         let usable = cookies.filter { !exchangeTicket || !$0.isTeachingCookie }
             .compactMap { $0.restore(at: .now) }
         guard !usable.isEmpty else { throw WUSTLoginClientError.notAuthenticated }
 
+        // This is the first access to the lazy browser: no WebKit work occurs when
+        // CampusWebSession is constructed or when there are no usable cookies.
+        guard let webView else { throw WUSTLoginClientError.notAuthenticated }
+        defer { teardown() }
         let store = webView.configuration.websiteDataStore.httpCookieStore
         for cookie in usable { await store.setCookie(cookie) }
+        try Task.checkCancellation()
         let hasTeachingCookie = !exchangeTicket && cookies.contains {
             $0.isTeachingCookie && $0.restore(at: .now) != nil
         }
@@ -681,24 +689,43 @@ private final class CampusWebSession: NSObject, WKNavigationDelegate {
 
     private func navigate(to url: URL) async throws {
         try Task.checkCancellation()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                navigation = continuation
-                webView.navigationDelegate = self
-                timeout = Task { [weak self] in
-                    do {
-                        try await Task.sleep(for: .seconds(20))
-                        self?.finish(.failure(URLError(.timedOut)))
-                    } catch {}
+        guard let navigationWebView = webView else { throw WUSTLoginClientError.notAuthenticated }
+        let request = URLRequest(url: url)
+        let result: Result<Void, Error>
+        do {
+            result = try await withTaskCancellationHandler(
+                operation: {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Result<Void, Error>, Error>) in
+                        guard navigation == nil else {
+                            continuation.resume(throwing: WUSTLoginClientError.notAuthenticated)
+                            return
+                        }
+                        navigation = continuation
+                        navigationWebView.navigationDelegate = self
+                        timeout = Task { [weak self] in
+                            do {
+                                try await Task.sleep(for: .seconds(20))
+                                self?.finish(.failure(URLError(.timedOut)))
+                            } catch {}
+                        }
+                        navigationWebView.load(request)
+                    }
+                },
+                onCancel: {
+                    Task { @MainActor in self.finish(.failure(CancellationError())) }
                 }
-                webView.load(URLRequest(url: url))
-            }
-        } onCancel: {
-            Task { @MainActor in self.finish(.failure(CancellationError())) }
+            )
+        } catch {
+            teardown()
+            throw error
         }
+        try result.get()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        // The continuation may already have completed (timeout/cancellation/redirect).
+        // Stop any late navigation rather than allowing it to finish on an abandoned session.
+        guard navigation != nil else { return .cancel }
         guard action.targetFrame?.isMainFrame == true else { return .cancel }
         guard let url = action.request.url, url.scheme == "https",
               url.port == nil || url.port == 443,
@@ -710,6 +737,7 @@ private final class CampusWebSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
+        guard navigation != nil else { return }
         if let url = webView.url, url.host == "bkjx.wust.edu.cn",
            url.path == "/jsxsd" || url.path.hasPrefix("/jsxsd/") {
             finish(.success(()))
@@ -719,11 +747,28 @@ private final class CampusWebSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail _: WKNavigation!, withError error: Error) {
+        guard navigation != nil else { return }
         finish(.failure(error))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: Error) {
+        guard navigation != nil else { return }
         finish(.failure(error))
+    }
+
+    /// Drop the delegate and stop loading even on the success path: `complete` only needs
+    /// cookies already in the data store, and no navigation should outlive the restore.
+    private func teardown() {
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        timeout?.cancel()
+        timeout = nil
+    }
+
+    deinit {
+        // WebKit must be touched on the main actor. This object is main-actor isolated,
+        // so teardown here cannot safely access the browser after the task has resumed.
+        timeout?.cancel()
     }
 
     private func finish(_ result: Result<Void, Error>) {
@@ -731,7 +776,9 @@ private final class CampusWebSession: NSObject, WKNavigationDelegate {
         navigation = nil
         timeout?.cancel()
         timeout = nil
-        if case .failure = result { webView.stopLoading() }
-        continuation.resume(with: result)
+        // Stop/detach synchronously before resuming; the defer in `restore` also tears
+        // down on the success path, but failure/cancellation may leave this task early.
+        teardown()
+        continuation.resume(returning: result)
     }
 }

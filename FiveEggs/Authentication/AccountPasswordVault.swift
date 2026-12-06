@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-enum AccountPasswordVault {
+nonisolated enum AccountPasswordVault {
     static func encrypt(_ password: String, studentID: String) throws -> Data {
         try AccountDataVault.seal(Data(password.utf8), authenticating: Data(studentID.utf8))
     }
@@ -20,7 +20,7 @@ enum AccountPasswordVault {
     }
 }
 
-enum AccountDataVault {
+nonisolated enum AccountDataVault {
     static func seal(_ data: Data, authenticating identity: Data) throws -> Data {
         let sealed = try AES.GCM.seal(
             data,

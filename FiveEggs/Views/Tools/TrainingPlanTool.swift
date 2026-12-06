@@ -9,46 +9,40 @@ import WUSTFoundation
 
 struct TrainingPlanTool: View {
     let campus: CampusSession?
+    @State private var scrollTarget: Int?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                CachedToolQuery(key: "training-plan", query: true, load: { _ in try await campus?.request { try await $0.fetchTrainingPlan() } ?? ReviewSamples.trainingPlan }) { plan in
-                    let blocks: [PlanBlock] = plan.blocks.indices.map { index -> PlanBlock in
-                        switch plan.blocks[index] {
-                        case .paragraph(let text):
-                            return PlanBlock(paragraph: text)
-                        case .table(let table):
-                            return .table(PlanTableModel(
-                                title: academicText(table.caption) ?? "培养方案表格",
-                                rowCount: table.rowCount,
-                                columnCount: table.columnCount,
-                                cellAt: { row, column in
-                                    table.cell(atRow: row, column: column).map {
-                                        PlanCellInfo(row: $0.row, column: $0.column, span: $0.columnSpan,
-                                                     text: $0.text, isHeader: $0.isHeader)
-                                    }
-                                }
-                            ))
-                        }
-                    }
-                    PlanDocument(title: plan.title, blocks: blocks, proxy: proxy)
+        ScrollView {
+            CachedToolQuery(
+                key: "training-plan", query: true,
+                load: { _ in try await campus?.request { try await $0.fetchTrainingPlan() } ?? ReviewSamples.trainingPlan },
+                content: { plan in
+                    // 兼容尚未提供修订号的通用查询容器。
+                    TrainingPlanDocumentLoader(plan: plan, scrollTarget: $scrollTarget)
+                },
+                versionedContent: { plan, revision in
+                    // 成功结果的修订号是稳定 Int，不会因滚动导致整份 Hashable 计划被反复比较。
+                    TrainingPlanDocumentLoader(plan: plan, revision: revision, scrollTarget: $scrollTarget)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-                // 宽屏上限制行长，读起来不累
-                .frame(maxWidth: 720)
-                .frame(maxWidth: .infinity)
-            }
-            .academicPage()
+            )
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            // 宽屏上限制行长，读起来不累
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
         }
+        .scrollPosition(id: $scrollTarget)
+        .academicPage()
         .navigationTitle("培养方案")
     }
 }
 
 // MARK: - 数据
+//
+// 标题识别、目录、阅读时长和缩略图都在模型初始化时计算一次。模型是 Sendable，
+// 文档加载器会在后台任务中构建它，View 的 body 只负责展示。
 
-private enum PlanBlock {
+nonisolated enum PlanBlock: Sendable {
     case text(String)
     case heading(PlanHeading)
     case table(PlanTableModel)
@@ -64,7 +58,7 @@ private enum PlanBlock {
 }
 
 /// “一、培养目标”“（二）”“3.1 ”这类短段落视为小标题，并拆出编号与标题文字
-private struct PlanHeading {
+nonisolated struct PlanHeading: Sendable {
     let level: Int
     let marker: String
     let title: String
@@ -96,63 +90,214 @@ private struct PlanHeading {
     }
 }
 
-private struct PlanOutlineItem: Identifiable {
+nonisolated struct PlanOutlineItem: Identifiable, Sendable {
     let index: Int
     let heading: PlanHeading
     var id: Int { index }
+}
 
-    static func make(from blocks: [PlanBlock]) -> [PlanOutlineItem] {
-        blocks.indices.compactMap { index -> PlanOutlineItem? in
-            guard case .heading(let heading) = blocks[index] else { return nil }
-            return PlanOutlineItem(index: index, heading: heading)
+nonisolated enum PlanTableCellShade: Equatable, Sendable {
+    case header
+    case content
+    case empty
+
+    init(_ cell: TrainingPlanCell) {
+        if cell.isHeader {
+            self = .header
+        } else if cell.text.isEmpty {
+            self = .empty
+        } else {
+            self = .content
         }
     }
 }
 
-/// 表格单元的中立描述，屏蔽 WUSTFoundation 里具体字段是否可选的差异
-private struct PlanCellInfo {
-    let row: Int?
-    let column: Int?
-    let span: Int?
-    let text: String?
-    let isHeader: Bool?
+nonisolated struct PlanTableCellModel: Sendable, Identifiable {
+    let column: Int
+    let span: Int
+    let text: String
+    let isHeader: Bool
+    let drawsTopEdge: Bool
+    let isStriped: Bool
+    var id: Int { column }
 }
 
-private struct PlanTableModel {
+nonisolated struct PlanTableModel: Sendable {
     let title: String
     let rowCount: Int
     let columnCount: Int
-    let cellAt: (Int, Int) -> PlanCellInfo?
+    /// 缩略图最多 5 × 4；在模型初始化时查一次，避免缩略图每次 body 更新都重复查询。
+    /// 只保留三种轻量着色状态，不为缩略图保留完整文字；同一跨行单元格按起点去重。
+    let thumbnail: [[PlanTableCellShade?]]
+    private let table: TrainingPlanTable
+
+    init(table: TrainingPlanTable) {
+        self.table = table
+        self.title = {
+            if let trimmed = table.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+            return "培养方案表格"
+        }()
+        self.rowCount = max(0, table.rowCount)
+        self.columnCount = max(0, table.columnCount)
+        let thumbnailRows = min(self.rowCount, 5)
+        let thumbnailColumns = min(self.columnCount, 4)
+        var shades: [Int: [Int: PlanTableCellShade]] = [:]
+        let thumbnail: [[PlanTableCellShade?]] = (0..<thumbnailRows).map { row in
+            (0..<thumbnailColumns).map { column in
+                guard let cell = table.cell(atRow: row, column: column) else { return nil }
+                if let shade = shades[cell.row]?[cell.column] { return shade }
+                let shade = PlanTableCellShade(cell)
+                shades[cell.row, default: [:]][cell.column] = shade
+                return shade
+            }
+        }
+        self.thumbnail = thumbnail
+    }
+
+    /// Computes only one visible row. Continuations of a row-spanning cell carry no text, so
+    /// merged cells do not rebuild their full text for every covered row.
+    func row(at row: Int) -> [PlanTableCellModel] {
+        guard row >= 0, row < rowCount else { return [] }
+        var cells: [PlanTableCellModel] = []
+        cells.reserveCapacity(columnCount)
+        // 只使用 WF 原有的公开查询 API；新版索引会自动把每次查询降为 O(1)，
+        // 未升级 WF 时仍可编译，不会强制 App 依赖新增 API。
+        for column in 0..<columnCount {
+            let cell = table.cell(atRow: row, column: column)
+            if let cell, cell.column != column { continue }
+            cells.append(PlanTableCellModel(
+                column: column,
+                span: min(columnCount - column, max(1, cell?.columnSpan ?? 1)),
+                text: cell?.row == row ? (cell?.text ?? "") : "",
+                isHeader: cell?.isHeader == true,
+                drawsTopEdge: cell == nil || cell?.row == row,
+                isStriped: (cell?.row ?? row) % 2 == 1
+            ))
+        }
+        return cells
+    }
+}
+
+nonisolated struct TrainingPlanDocumentModel: Sendable {
+    let title: String
+    let blocks: [PlanBlock]
+    let outline: [PlanOutlineItem]
+    let collapsedOutline: [PlanOutlineItem]
+    let sectionCount: Int
+    let tableCount: Int
+    let readingMinutes: Int
+
+    init(plan: TrainingPlan) {
+        self.title = plan.title
+        let blocks = plan.blocks.map { block -> PlanBlock in
+            switch block {
+            case .paragraph(let text): return PlanBlock(paragraph: text)
+            case .table(let table): return .table(PlanTableModel(table: table))
+            }
+        }
+        self.blocks = blocks
+        let outline = blocks.indices.compactMap { index -> PlanOutlineItem? in
+            guard case .heading(let heading) = blocks[index] else { return nil }
+            return PlanOutlineItem(index: index, heading: heading)
+        }
+        self.outline = outline
+        let primary = outline.filter { $0.heading.level == 1 }
+        self.collapsedOutline = primary.isEmpty ? Array(outline.prefix(8)) : primary
+        self.sectionCount = outline.count
+        let tableCount = blocks.reduce(0) { total, block -> Int in
+            if case .table = block { return total + 1 }
+            return total
+        }
+        self.tableCount = tableCount
+        // 中文阅读速度按每分钟 400 字估算
+        let characters = blocks.reduce(0) { total, block -> Int in
+            switch block {
+            case .text(let text): return total + text.count
+            case .heading(let heading): return total + heading.title.count
+            case .table: return total
+            }
+        }
+        self.readingMinutes = max(1, Int((Double(characters) / 400).rounded()))
+    }
 }
 
 // MARK: - 文档
 
-private struct PlanDocument: View {
-    let title: String
-    let blocks: [PlanBlock]
-    let proxy: ScrollViewProxy
+private struct TrainingPlanDocumentLoader: View {
+    let plan: TrainingPlan
+    var revision: Int? = nil
+    @Binding var scrollTarget: Int?
+    @State private var document: TrainingPlanDocumentModel?
 
     var body: some View {
-        let outline = PlanOutlineItem.make(from: blocks)
-        VStack(alignment: .leading, spacing: 0) {
-            PlanTitlePage(title: title, blocks: blocks, sectionCount: outline.count)
-            if !outline.isEmpty {
-                PlanContentsCard(outline: outline, onJump: { index in jump(index) })
-                    .padding(.top, 20)
-                    .padding(.bottom, 8)
+        Group {
+            if let document {
+                PlanDocument(model: document, scrollTarget: $scrollTarget)
+            } else {
+                ProgressView("正在整理培养方案")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 40)
             }
-            ForEach(blocks.indices, id: \.self) { index in
-                PlanBlockView(block: blocks[index])
+        }
+        .task(id: LoadKey(plan: plan, revision: revision)) {
+            let plan = plan
+            // 保持旧文档直到新文档在后台准备好；新文档在 actor 上整体替换，
+            // 不把正在阅读的页面闪回 loading。
+            let model = await Task.detached(priority: .userInitiated) {
+                TrainingPlanDocumentModel(plan: plan)
+            }.value
+            guard !Task.isCancelled else { return }
+            document = model
+        }
+    }
+
+    private struct LoadKey: Equatable {
+        let plan: TrainingPlan
+        let revision: Int?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            // 有修订号时只比较 O(1) 的 Int；只有旧调用路径才需要比较整份计划。
+            if let left = lhs.revision, let right = rhs.revision { return left == right }
+            return lhs.plan == rhs.plan
+        }
+    }
+}
+
+private struct PlanDocument: View {
+    let model: TrainingPlanDocumentModel
+    @Binding var scrollTarget: Int?
+
+    var body: some View {
+        // 只构建当前可见的文档块；目录跳转由 scrollPosition 定位，目标进入视口时再实例化。
+        LazyVStack(alignment: .leading, spacing: 0) {
+            PlanTitlePage(
+                title: model.title,
+                sectionCount: model.sectionCount,
+                tableCount: model.tableCount,
+                readingMinutes: model.readingMinutes
+            )
+            if !model.outline.isEmpty {
+                PlanContentsCard(outline: model.outline, collapsed: model.collapsedOutline) { index in
+                    withAnimation(.easeInOut(duration: 0.35)) { scrollTarget = index }
+                }
+                .padding(.top, 20)
+                .padding(.bottom, 8)
+            }
+            ForEach(model.blocks.indices, id: \.self) { index in
+                PlanBlockView(block: model.blocks[index])
                     .id(index)
             }
         }
+        .scrollTargetLayout()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                if !outline.isEmpty {
+                if !model.outline.isEmpty {
                     Menu {
-                        ForEach(outline) { item in
+                        ForEach(model.outline) { item in
                             Button {
-                                jump(item.index)
+                                withAnimation(.easeInOut(duration: 0.35)) { scrollTarget = item.index }
                             } label: {
                                 Text(String(repeating: "　", count: item.heading.level - 1) + item.heading.fullText)
                             }
@@ -164,18 +309,13 @@ private struct PlanDocument: View {
             }
         }
     }
-
-    private func jump(_ index: Int) {
-        withAnimation(.easeInOut(duration: 0.35)) {
-            proxy.scrollTo(index, anchor: .top)
-        }
-    }
 }
 
 private struct PlanTitlePage: View {
     let title: String
-    let blocks: [PlanBlock]
     let sectionCount: Int
+    let tableCount: Int
+    let readingMinutes: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -194,25 +334,6 @@ private struct PlanTitlePage: View {
         }
         .padding(.top, 8)
         .padding(.horizontal, 4)
-    }
-
-    private var tableCount: Int {
-        blocks.filter { block in
-            if case .table = block { return true }
-            return false
-        }.count
-    }
-
-    /// 中文阅读速度按每分钟 400 字估算
-    private var readingMinutes: Int {
-        let characters = blocks.reduce(0) { total, block in
-            switch block {
-            case .text(let text): return total + text.count
-            case .heading(let heading): return total + heading.title.count
-            case .table: return total
-            }
-        }
-        return max(1, Int((Double(characters) / 400).rounded()))
     }
 }
 
@@ -240,12 +361,11 @@ private struct PlanTitleFact: View {
 /// 页内目录：默认只列一级标题，可展开看全部
 private struct PlanContentsCard: View {
     let outline: [PlanOutlineItem]
+    let collapsed: [PlanOutlineItem]
     let onJump: (Int) -> Void
     @State private var expanded = false
 
     var body: some View {
-        let primary = outline.filter { $0.heading.level == 1 }
-        let collapsed = primary.isEmpty ? Array(outline.prefix(8)) : primary
         let visible = expanded ? outline : collapsed
         let toggleTitle: String = expanded ? "收起" : "展开全部 \(outline.count) 项"
         VStack(alignment: .leading, spacing: 0) {
@@ -425,14 +545,12 @@ private struct PlanTableThumbnail: View {
     let model: PlanTableModel
 
     var body: some View {
-        let rows = min(model.rowCount, 5)
-        let columns = min(model.columnCount, 4)
         VStack(spacing: 3) {
-            ForEach(0..<rows, id: \.self) { row in
+            ForEach(model.thumbnail.indices, id: \.self) { row in
                 HStack(spacing: 3) {
-                    ForEach(0..<columns, id: \.self) { column in
+                    ForEach(model.thumbnail[row].indices, id: \.self) { column in
                         RoundedRectangle(cornerRadius: 1.5)
-                            .fill(shade(for: model.cellAt(row, column)))
+                            .fill(shade(for: model.thumbnail[row][column]))
                     }
                 }
             }
@@ -443,10 +561,12 @@ private struct PlanTableThumbnail: View {
         .accessibilityHidden(true)
     }
 
-    private func shade(for cell: PlanCellInfo?) -> Color {
-        if cell?.isHeader == true { return Color.accentColor.opacity(0.7) }
-        if let text = cell?.text, !text.isEmpty { return Color.secondary.opacity(0.35) }
-        return Color.secondary.opacity(0.12)
+    private func shade(for cell: PlanTableCellShade?) -> Color {
+        switch cell {
+        case .header: return Color.accentColor.opacity(0.7)
+        case .content: return Color.secondary.opacity(0.35)
+        case .empty, nil: return Color.secondary.opacity(0.12)
+        }
     }
 }
 
@@ -476,27 +596,14 @@ private struct PlanTableView: View {
 
     var body: some View {
         ScrollView([.horizontal, .vertical]) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            // 外层按行懒加载；只有可见行会创建单元格视图。每行内部按列构建，
+            // 跨列单元格占住整段宽度，跨行续行只画背景和边框，保持原来的合并视觉。
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(0..<model.rowCount, id: \.self) { row in
-                    GridRow {
-                        ForEach(0..<model.columnCount, id: \.self) { column in
-                            let cell = model.cellAt(row, column)
-                            if cell == nil || cell?.column == column {
-                                let span = min(model.columnCount - column, max(1, cell?.span ?? 1))
-                                PlanTableCell(
-                                    text: cell?.row == row ? (cell?.text ?? "") : "",
-                                    isHeader: cell?.isHeader == true,
-                                    drawsTopEdge: cell == nil || cell?.row == row,
-                                    isStriped: (cell?.row ?? row) % 2 == 1,
-                                    span: span,
-                                    columnWidth: density.columnWidth
-                                )
-                                .gridCellColumns(span)
-                            }
-                        }
-                    }
+                    PlanTableRow(model: model, row: row, columnWidth: density.columnWidth)
                 }
             }
+            .frame(width: CGFloat(model.columnCount) * density.columnWidth, alignment: .leading)
             .background(Color.fiveEggsSecondarySystemGroupedBackground)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay {
@@ -505,6 +612,8 @@ private struct PlanTableView: View {
             }
             .padding()
             .animation(.easeInOut(duration: 0.25), value: density)
+            // 整表启用一次即可，避免每个单元格都安装一套文本选择修饰符。
+            .textSelection(.enabled)
         }
         .academicPage()
         .navigationTitle(model.title)
@@ -525,6 +634,28 @@ private struct PlanTableView: View {
     }
 }
 
+private struct PlanTableRow: View {
+    let model: PlanTableModel
+    let row: Int
+    let columnWidth: CGFloat
+
+    var body: some View {
+        let cells = model.row(at: row)
+        HStack(spacing: 0) {
+            ForEach(cells) { cell in
+                // 以单元格起始列作为稳定身份，切换列宽不会错误复用其他位置的视图。
+                PlanTableCell(
+                    text: cell.text,
+                    isHeader: cell.isHeader,
+                    drawsTopEdge: cell.drawsTopEdge,
+                    isStriped: cell.isStriped
+                )
+                .frame(width: CGFloat(cell.span) * columnWidth)
+            }
+        }
+    }
+}
+
 private struct PlanTableCell: View {
     let text: String
     let isHeader: Bool
@@ -532,8 +663,6 @@ private struct PlanTableCell: View {
     let drawsTopEdge: Bool
     /// 斑马纹按单元格所在的起始行算，跨行单元格整块同色
     let isStriped: Bool
-    let span: Int
-    let columnWidth: CGFloat
 
     var body: some View {
         Text(text)
@@ -541,21 +670,34 @@ private struct PlanTableCell: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
-            .frame(width: CGFloat(span) * columnWidth)
             .background(cellFill)
-            .overlay(alignment: .leading) {
-                Rectangle().fill(Color.fiveEggsSeparator).frame(width: 0.5)
+            .overlay {
+                // 一条 Path 同时画左边框和上边线，替代原来的两个 Rectangle 覆盖层。
+                PlanTableCellBorders(drawsTopEdge: drawsTopEdge)
             }
-            .overlay(alignment: .top) {
-                if drawsTopEdge {
-                    Rectangle().fill(Color.fiveEggsSeparator).frame(height: 0.5)
-                }
-            }
-            .textSelection(.enabled)
     }
 
     private var cellFill: Color {
         if isHeader { return Color.accentColor.opacity(0.12) }
         return isStriped ? Color.secondary.opacity(0.05) : Color.clear
+    }
+}
+
+private struct PlanTableCellBorders: View {
+    let drawsTopEdge: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            path.move(to: CGPoint(x: 0, y: 0))
+            path.addLine(to: CGPoint(x: 0, y: size.height))
+            if drawsTopEdge {
+                path.move(to: CGPoint(x: 0, y: 0))
+                path.addLine(to: CGPoint(x: size.width, y: 0))
+            }
+            context.stroke(path, with: .color(Color.fiveEggsSeparator), lineWidth: 0.5)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

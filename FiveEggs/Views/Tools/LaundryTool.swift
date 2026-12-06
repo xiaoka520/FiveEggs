@@ -1464,17 +1464,16 @@ private struct LaundrySignInSheet: View {
 private struct LaundryWebSignIn: View {
     let onSignIn: (LaundryCredential) throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var webView = WKWebView(frame: .zero, configuration: {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        return configuration
-    }())
+    /// The sheet is the owner: creating its browser is deferred until the sheet actually
+    /// appears. Constructing this View (for example during a transition) creates no WebKit objects.
+    @State private var browser = WebKitBrowserOwner()
     @State private var busy = false
     @State private var error = false
 
     var body: some View {
         NavigationStack {
-            ToolLoginBrowser(webView: webView, url: LaundryWebLogin.url)
+            ToolLoginBrowser(webView: browser.webView, url: LaundryWebLogin.url, loadState: browser.loadState)
+                .id(browser.preparation)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 8) {
                         if error {
@@ -1509,9 +1508,21 @@ private struct LaundryWebSignIn: View {
         #if os(macOS)
         .frame(minWidth: 530, idealWidth: 640, minHeight: 440, idealHeight: 620)
         #endif
+        .task(id: browser.preparation) {
+            guard browser.webView == nil else { return }
+            // `onAppear` is not used: SwiftUI may run it during sheet presentation before
+            // the representable is mounted. This main-actor task materialises the browser once.
+            browser.prepare { WebKitLifecycle.makeNonPersistentWebView() }
+        }
     }
 
     private func confirm() {
+        guard !busy else { return }
+        guard let webView = browser.webView else {
+            // The browser has not appeared yet (or the sheet is already tearing down).
+            error = true
+            return
+        }
         busy = true
         Task {
             defer { busy = false }
@@ -1521,21 +1532,41 @@ private struct LaundryWebSignIn: View {
     }
 }
 
-struct ToolLoginBrowser: FiveEggsPlatformView {
-    let webView: WKWebView
+/// A caller-owned WKWebView. A nil owner renders a plain platform placeholder and performs
+/// no WebKit work; `make` loads the supplied URL only once per owner/load-state pair.
+struct ToolLoginBrowser: FiveEggsPlatformBrowser {
+    let webView: WKWebView?
     let url: URL
+    let loadState: WebKitLoadState
 
-    private func makePlatformView(context: Context) -> WKWebView {
-        webView.load(URLRequest(url: url))
-        return webView
+    init(webView: WKWebView?, url: URL, loadState: WebKitLoadState? = nil) {
+        self.webView = webView
+        self.url = url
+        self.loadState = loadState ?? MainActor.assumeIsolated { WebKitLoadState() }
     }
 
     #if os(macOS)
-    func makeNSView(context: Context) -> WKWebView { makePlatformView(context: context) }
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    func makeNSView(context: Context) -> NSView {
+        if let webView {
+            // The owner creates this view once. A remount reuses the owner's load state
+            // instead of restarting an in-flight login.
+            WebKitLifecycle.load(url, in: webView, state: loadState)
+            return webView
+        }
+        return WebKitLifecycle.makePlaceholderView()
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
     #else
-    func makeUIView(context: Context) -> WKWebView { makePlatformView(context: context) }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func makeUIView(context: Context) -> UIView {
+        if let webView {
+            WebKitLifecycle.load(url, in: webView, state: loadState)
+            return webView
+        }
+        return WebKitLifecycle.makePlaceholderView()
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
     #endif
 }
 
