@@ -12,7 +12,7 @@ struct CreditsTool: View {
 
     var body: some View {
         ScrollView {
-            CachedToolQuery(key: "credits", query: true, load: { _ in try await campus?.request { try await $0.fetchCreditProgress() } ?? ReviewSamples.credits() }) { progress in
+            CachedToolQuery(key: "credits", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchCreditProgress() } ?? ReviewSamples.credits() }) { progress in
                 let stats: CreditStats? = progress.pastSemesterStatistics.map { stats in
                     CreditStats(
                         completedCredits: credit(stats.completedCredits),

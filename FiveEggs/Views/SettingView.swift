@@ -57,14 +57,14 @@ struct SettingView: View {
         if !hasRegisteredPasskey, silentLogin == .passkey { silentLogin = .automatic }
     }
 
-    private func syncedPreference<Value: Equatable>(_ binding: Binding<Value>) -> Binding<Value> {
+    private func syncedPreference<Value: Equatable>(_ binding: Binding<Value>, field: CloudPreferences.Field) -> Binding<Value> {
         Binding {
             binding.wrappedValue
         } set: { value in
             guard binding.wrappedValue != value else { return }
             binding.wrappedValue = value
             if review == nil {
-                CloudPreferences.touch()
+                CloudPreferences.touch(field)
                 cloudSync?.requestSync()
             }
         }
@@ -92,7 +92,7 @@ struct SettingView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    Picker("静默登录", selection: $silentLogin) {
+                    Picker("手动刷新登录方式", selection: $silentLogin) {
                         ForEach(CampusNetworkPreference.SilentLogin.options(hasPasskey: hasRegisteredPasskey)) { option in
                             Text(option.title).tag(option)
                         }
@@ -108,7 +108,7 @@ struct SettingView: View {
             }
 
             Section("外观") {
-                Picker("界面外观", selection: syncedPreference($theme)) {
+                Picker("界面外观", selection: syncedPreference($theme, field: .theme)) {
                     ForEach(AppTheme.allCases, id: \.self) { option in
                         Text(option.title).tag(option)
                     }
@@ -118,7 +118,7 @@ struct SettingView: View {
 
             Section("主题配色") {
                 Button {
-                    syncedPreference($palette).wrappedValue = .single
+                    syncedPreference($palette, field: .palette).wrappedValue = .single
                 } label: {
                     HStack {
                         PaletteSwatch(palette: .single)
@@ -136,7 +136,7 @@ struct SettingView: View {
                 .accessibilityAddTraits(palette == .single ? .isSelected : [])
 
                 NavigationLink {
-                    PalettePresetList(selection: syncedPreference($palette))
+                    PalettePresetList(selection: syncedPreference($palette, field: .palette))
                 } label: {
                     HStack {
                         if palette != .single {
@@ -160,7 +160,7 @@ struct SettingView: View {
             }
 
             Section {
-                Picker("默认作息校区", selection: syncedPreference($campus)) {
+                Picker("默认作息校区", selection: syncedPreference($campus, field: .campus)) {
                     ForEach(TimetableCampus.allCases) { campus in
                         Text("\(campus.title)校区").tag(campus)
                     }
@@ -168,7 +168,7 @@ struct SettingView: View {
                 .pickerStyle(.menu)
 
                 if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *) {
-                    Toggle("\"上课中\"使用 HDR", isOn: syncedPreference($currentCourseHDR))
+                    Toggle("\"上课中\"使用 HDR", isOn: syncedPreference($currentCourseHDR, field: .currentCourseHDR))
                 }
             } header: {
                 Text("课表")
@@ -178,7 +178,7 @@ struct SettingView: View {
 
             #if os(iOS)
             Section {
-                Toggle("自动启动实时活动", isOn: syncedPreference($autoStartLiveActivity))
+                Toggle("自动启动实时活动", isOn: syncedPreference($autoStartLiveActivity, field: .autoStartLiveActivity))
                     .onChange(of: autoStartLiveActivity) { _, enabled in
                         guard !enabled else { return }
                         if review != nil { Task { await LaundryLiveActivities.stopReviewDemo() } }
@@ -311,6 +311,7 @@ struct CacheSettingsView: View {
     @State private var latestCacheDate: Date?
     @State private var cacheClearResult: LocalizedStringKey?
     @State private var cacheRevision = 0
+    @State private var pendingCloudClear = false
 
     var body: some View {
         Form {
@@ -323,6 +324,10 @@ struct CacheSettingsView: View {
             }
 
             Section {
+                if pendingCloudClear {
+                    Label("本机已清理，等待同步", systemImage: "icloud.and.arrow.up")
+                        .foregroundStyle(.secondary)
+                }
                 TwoTapConfirmationButton("清理缓存", confirmation: "再次点击清理缓存", systemImage: "trash", role: .destructive,
                                          message: "清除当前账号的校园数据缓存，保留登录状态和自建课程。") {
                     Task {
@@ -334,13 +339,18 @@ struct CacheSettingsView: View {
                         cacheRevision += 1
                     }
                 }
-                if UserDefaults.standard.bool(forKey: CloudSync.enabledKey), sync.options.caches {
-                    Button("从 iCloud 恢复缓存", systemImage: "icloud.and.arrow.down") {
-                        Task {
-                            await cache.restoreFromCloud()
-                            sync.requestSync()
-                            cacheClearResult = "将在下次同步时恢复"
+                if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
+                    if sync.options.caches || sync.options.timetable {
+                        Button("从 iCloud 恢复缓存", systemImage: "icloud.and.arrow.down") {
+                            Task {
+                                do {
+                                    try await cache.restoreFromCloud()
+                                    sync.requestSync()
+                                    cacheClearResult = "将在下次同步时恢复"
+                                } catch { cacheClearResult = "无法恢复缓存" }
+                            }
                         }
+                        .disabled(pendingCloudClear)
                     }
                     TwoTapConfirmationButton("清理所有同步缓存", confirmation: "再次点击清理所有同步缓存", systemImage: "trash.slash", role: .destructive,
                                              message: "删除本机及 iCloud 上的缓存，其他设备上已同步的缓存也会失效。自建课程、登录状态和设置不受影响。") {
@@ -348,7 +358,7 @@ struct CacheSettingsView: View {
                             do {
                                 try await cache.clearAllSynced()
                                 sync.requestSync()
-                                cacheClearResult = "缓存已清理"
+                                cacheClearResult = "本机已清理，等待同步"
                             } catch { cacheClearResult = "无法清理缓存" }
                             latestCacheDate = await cache.latestWriteDate()
                             cacheRevision += 1
@@ -357,7 +367,7 @@ struct CacheSettingsView: View {
                 }
             } footer: {
                 Text("清理缓存只删除本机缓存，已同步到 iCloud 的内容仍然保留；之后不会自动下载回来，需要时可以手动恢复。"
-                     + "清理所有同步缓存会同时删除 iCloud 上的缓存，其他设备（含此前离线的设备）不会再把它同步回来。")
+                     + "清理所有同步缓存会提交删除请求。iCloud 确认后，其他设备会在下次同步时清除旧缓存。")
             }
         }
         .alert(cacheClearResult ?? "", isPresented: Binding(
@@ -366,7 +376,13 @@ struct CacheSettingsView: View {
         )) {
             Button("好", role: .cancel) {}
         }
-        .task(id: cacheRevision) { latestCacheDate = await cache.latestWriteDate() }
+        .task(id: cacheRevision) {
+            latestCacheDate = await cache.latestWriteDate()
+            let state = await cache.state()
+            if let metadata = try? await cache.syncMetadata(expected: state) {
+                pendingCloudClear = metadata.pendingClear != nil
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)
             .receive(on: RunLoop.main)) { notification in
             guard notification.object as? String == cache.studentID else { return }

@@ -9,7 +9,7 @@ struct ShuttleTool: View {
     var body: some View {
         ScrollView {
             CachedToolQuery(key: "shuttle", query: true, load: { _ in
-                try await campus?.request { try await $0.fetchCampusShuttleSchedule() } ?? ReviewSamples.shuttle()
+                try await campus?.request(replay: .readOnly) { try await $0.fetchCampusShuttleSchedule() } ?? ReviewSamples.shuttle()
             }, refreshID: refreshID) { schedule in
                 ShuttleBoard(schedule: schedule)
             }

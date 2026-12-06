@@ -25,7 +25,7 @@ struct FiveEggsTests {
     @Test func teachingSessionRejectionRequiresSignInWhenNoCredentialsCanBeRenewed() async throws {
         let (campus, _) = try makeCampusSession()
         await #expect(throws: WUSTLoginClientError.notAuthenticated) {
-            try await campus.request { _ in throw TimetableError.unexpectedStatusCode(401) }
+            try await campus.request(replay: .readOnly) { _ in throw TimetableError.unexpectedStatusCode(401) }
         }
     }
 
@@ -41,10 +41,31 @@ struct FiveEggsTests {
     @Test func libraryRejectionDoesNotDiscardTheTeachingSession() async throws {
         let (campus, client) = try makeCampusSession()
         await #expect(throws: WUSTLoginClientError.notAuthenticated) {
-            try await campus.request { _ in throw LibraryError.authenticationRequired }
+            try await campus.request(replay: .readOnly) { _ in throw LibraryError.authenticationRequired }
         }
         let retained = try await campus.request { $0 }
         #expect(retained === client)
+    }
+
+    @Test func requestsWithSideEffectsReturnTheRejectionWithoutReplaying() async throws {
+        let (campus, _) = try makeCampusSession()
+        var attempts = 0
+        await #expect(throws: LibraryError.authenticationRequired) {
+            try await campus.request { _ in
+                attempts += 1
+                throw LibraryError.authenticationRequired
+            }
+        }
+        #expect(attempts == 1)
+    }
+
+    @Test func explicitSignOutClearsTheSavedPassword() throws {
+        let student = StudentProfile(studentID: UUID().uuidString)
+        let context = container.mainContext
+        _ = try WUSTAccount.recordLogin(profile: student, password: "test-password", in: context)
+        #expect(try WUSTAccount.savedPassword(studentID: student.studentID, in: context) == "test-password")
+        try WUSTAccount.clearSignIn(studentID: student.studentID, in: context)
+        #expect(try WUSTAccount.savedPassword(studentID: student.studentID, in: context) == nil)
     }
 
     private func makeCampusSession() throws -> (CampusSession, WUSTLoginClient) {

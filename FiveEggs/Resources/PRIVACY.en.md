@@ -32,7 +32,7 @@ The App relies primarily on client-side processing. When you use campus services
 
 The Developer does not use servers under their control to receive or centrally store your campus account details, password, or academic information.
 
-To keep you signed in, provide offline access, and save settings, the App may retain necessary login credentials, student information, cached academic information, and user-created content on your device. This data is encrypted on the device with a device-bound key and excluded from device backups. Verification codes are used only for the corresponding authentication request and are not retained as long-term App data. If you choose to save your password, it is kept protected by the system keychain for automatic renewal; you can clear it at any time by signing out in Settings.
+To keep you signed in, provide offline access, and save settings, the App may retain necessary login credentials, student information, cached academic information, and user-created content on your device. The campus password, session credentials, student profile, and academic caches are encrypted with a key protected by the device keychain. The App marks its academic cache directory for exclusion from device backups. Custom courses and some settings are saved in app preferences and follow your system backup settings. Verification codes are used only for the corresponding authentication request and are not retained as long-term App data. Your saved campus password supports automatic sign-in. When you explicitly sign out of your campus account, the App clears your saved password and session credentials on that device.
 
 The App does not use this information for commercial advertising, user profiling, or cross-app tracking.
 
@@ -44,15 +44,16 @@ iCloud sync is turned on by default at first launch. When enabled, it syncs the 
 
 | Synced content | Scope |
 | --- | --- |
-| Timetable | University timetable, academic calendar, and custom courses |
+| University timetable and academic calendar | University timetable and academic calendar |
+| Custom courses | Courses you add or edit |
 | Settings | Appearance, theme palette, default class-schedule campus, and Live Activity switch |
 | Cached content | The most recent results of grades, exams, credits, training plans, library pages, and similar |
 | IoT device account | Sign-in credentials and preferences for the device service (drinking water, laundry, showers) |
 | Security token (OTP) | The OTP secret, synced through iCloud Keychain |
 
-Before upload, IoT device account credentials are encrypted with a key derived from your Apple Account identifier; another device must be signed in to the same Apple Account to decrypt them. You can turn sync off entirely on the sign-in screen or in "iCloud Sync" in App settings, or turn items off individually. Turning off sync does not delete data already synced to the cloud.
+Before upload, IoT device account credentials are encrypted with a key derived from your Apple Account identifier; another device must be signed in to the same Apple Account to decrypt them. You can turn sync off entirely on the sign-in screen or in "iCloud Sync" in App settings, or turn items off individually. Turning off sync does not delete data already synced to the cloud. The separate iCloud Keychain control manages OTP sync independently of the CloudKit switch.
 
-The App uses a private CloudKit database to sync this personal data and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. Campus passwords and SMS verification codes are never uploaded to iCloud.
+The App uses a private CloudKit database to sync the data described above except the OTP secret and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. Campus passwords and SMS verification codes are never uploaded to iCloud.
 
 You can manage the App’s iCloud access in the applicable device settings. Turning off sync may affect your experience across devices. Local features that do not require iCloud remain available.
 
@@ -86,7 +87,7 @@ Local authentication credentials are generally retained only until the session e
 
 Synced iCloud data may remain in your private cloud storage until you delete it through the applicable data management features. Turning off sync, signing out of your campus account, or uninstalling the App may leave previously synced cloud data in place. These actions do not delete information independently stored by university systems.
 
-Clearing the cache in "Cache Settings" removes only this device's cache and keeps cloud data. Data another device fetches afterwards still syncs here, but the cleared older cache is not downloaded back to this device automatically.
+Clearing the cache in "Cache Settings" removes only this device's cache and keeps cloud data. Data another device fetches afterwards still syncs here, but the cleared older cache is not downloaded back to this device automatically. Clear All Synced Caches clears the local cache first and queues deletion of cloud caches and cached university schedules. After iCloud confirms the request, other devices clear the corresponding old caches when they sync.
 
 You can use the applicable App or operating system features to clear local data or manage iCloud data. If you cannot do so yourself, use the contact details in this Policy to submit a request. Deleting cloud data may affect other devices. Please confirm before proceeding.
 

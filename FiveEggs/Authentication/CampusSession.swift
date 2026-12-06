@@ -9,15 +9,14 @@ import WUSTFoundation
 nonisolated enum CampusNetworkPreference {
     static let allowsIPv6Key = "campusAllowsIPv6"
 
-    /// Which credential an *automatic* (background) renewal may use, in order of preference.
-    /// Cached cookies always come first; manual refreshes may still show verification.
+    /// Credential preference for manual refresh and the sign-in screen.
+    /// Background recovery uses cached sessions and a saved password with OTP.
     enum SilentLogin: String, CaseIterable, Identifiable {
-        /// Cached cookies → silent passkey (if registered) → saved password + OTP.
+        /// Use the preferred available credential.
         case automatic
-        /// Cached cookies → silent passkey only when registered; otherwise password + OTP.
-        /// Prefer the passkey even when a saved password exists.
+        /// Prefer a registered passkey during a user-initiated refresh.
         case passkey
-        /// Cached cookies → saved password with the stored OTP; never the passkey.
+        /// Prefer saved password and OTP.
         case otp
         var id: String { rawValue }
         /// Choices shown in Settings; the passkey entry only exists once a key is registered.
@@ -47,11 +46,27 @@ nonisolated enum CampusNetworkPreference {
     }
 }
 
+/// Resolve the setting at the time of access so an existing login client cannot
+/// move an OTP secret back to the previous keychain scope after a settings change.
+nonisolated private struct CampusOTPSecretStore: OTPSecretStore {
+    func load(account: String, host: String) throws -> OTPSecret? {
+        try CampusNetworkPreference.otpStore().load(account: account, host: host)
+    }
+
+    func save(_ secret: OTPSecret, account: String, host: String) throws {
+        try CampusNetworkPreference.otpStore().save(secret, account: account, host: host)
+    }
+
+    func delete(account: String, host: String) throws {
+        try CampusNetworkPreference.otpStore().delete(account: account, host: host)
+    }
+}
+
 nonisolated func makeCampusLoginClient(username: String) throws -> WUSTLoginClient {
     let allowsIPv6 = UserDefaults.standard.bool(forKey: CampusNetworkPreference.allowsIPv6Key)
     #if DEBUG
     let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
-    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusNetworkPreference.otpStore(), sessionDiagnostics: { event in
+    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusOTPSecretStore(), sessionDiagnostics: { event in
         func scopes(_ entries: [LoginSessionDiagnostic.CookieScope]) -> String {
             entries.map { scope in
                 "\(scope.domain)\(scope.path) (secure=\(scope.secure), expired=\(scope.expired), permitted=\(scope.domainPermittedForStudentInfo), applies=\(scope.appliesToStudentInfo))"
@@ -81,7 +96,7 @@ nonisolated func makeCampusLoginClient(username: String) throws -> WUSTLoginClie
         logger.debug("[WUSTSession] \(fields.joined(separator: " "), privacy: .public)")
     })
     #else
-    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusNetworkPreference.otpStore())
+    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusOTPSecretStore())
     #endif
 }
 
@@ -218,7 +233,14 @@ final class CampusSession {
         return try await task.value
     }
 
-    func request<Value>(_ operation: (WUSTLoginClient) async throws -> Value) async throws -> Value {
+    enum ReplayPolicy {
+        case never
+        case readOnly
+    }
+
+    func request<Value>(
+        replay: ReplayPolicy = .never, _ operation: (WUSTLoginClient) async throws -> Value
+    ) async throws -> Value {
         var current = try await readySession()
         var renewals = 0
         while true {
@@ -235,7 +257,7 @@ final class CampusSession {
             } catch where Self.isAuthenticationRejection(error) {
                 try checkOpen()
                 let teachingRejected = Self.isTeachingSessionRejection(error)
-                if renewals == 2 || (renewals > 0 && current.renewedWithCredential) {
+                if replay == .never || renewals == 2 || (renewals > 0 && current.renewedWithCredential) {
                     if teachingRejected {
                         if session?.client === current.client {
                             session = nil
@@ -374,7 +396,7 @@ final class CampusSession {
                 // A network failure is transient: do not pin it as the reason the session is
                 // unavailable, or one dropped connection would block renewal for the whole
                 // refresh interval. The next request simply tries again.
-                if !(error is CancellationError), !(error is SecondaryVerificationRequired),
+                if !Self.isCancellation(error), !(error is SecondaryVerificationRequired),
                    !Self.isNetworkFailure(error) {
                     lastRecoveryError = error
                 }
@@ -399,6 +421,10 @@ final class CampusSession {
         guard Self.isManualRefresh else { throw SecondaryVerificationRequired(isAutomaticOTPFailure: false) }
         requestedVerificationID = model.id
         return try await waitForVerification(model)
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
     /// True for failures that say nothing about whether the credentials are still valid: no
@@ -438,7 +464,7 @@ final class CampusSession {
             do {
                 let restored = try await CampusWebSession().restore(cookies: cookies, studentID: studentID, exchangeTicket: false)
                 return AuthenticatedSession(client: restored, renewedWithCredential: false)
-            } catch is CancellationError {
+            } catch where Self.isCancellation(error) {
                 throw CancellationError()
             } catch {
                 // The restore could not even reach the school: keep the session and report the
@@ -454,7 +480,7 @@ final class CampusSession {
             do {
                 let exchanged = try await CampusWebSession().restore(cookies: cookies, studentID: studentID, exchangeTicket: true)
                 return AuthenticatedSession(client: exchanged, renewedWithCredential: false)
-            } catch is CancellationError {
+            } catch where Self.isCancellation(error) {
                 throw CancellationError()
             } catch {
                 if Self.isNetworkFailure(error) { throw error }
@@ -463,10 +489,7 @@ final class CampusSession {
             }
         }
         try checkOpen()
-        // Only an explicitly registered silent key may be used by automatic recovery.
-        // Existing system-verification keys never cause a background authentication prompt.
-        // The user's "静默登录" preference decides whether the key is tried before the password.
-        if CampusNetworkPreference.silentLogin != .otp,
+        if Self.isManualRefresh, CampusNetworkPreference.silentLogin != .otp,
            let binding = try? SchoolPasskey.silentBinding(studentID: studentID) {
             let candidate = try makeCampusLoginClient(username: studentID)
             var passkeyAuthenticated = false
@@ -480,16 +503,16 @@ final class CampusSession {
                 } onCancel: {
                     Task { try? await candidate.logout() }
                 }
-            } catch is CancellationError {
+            } catch where Self.isCancellation(error) {
                 throw CancellationError()
             } catch {
+                if Self.isNetworkFailure(error) || Self.isSecurityFailure(error) { throw error }
                 // The key was accepted: a later teaching check failing does not make the
                 // sign-in incomplete, so no second factor is added on top of a valid passkey.
                 if !passkeyAuthenticated, let challenge = await candidate.pendingReAuthChallenge {
                     throw try await hold(candidate, challenge: challenge,
                                          isAutomaticOTPFailure: error is WUSTLoginClient.OTPVerificationError)
                 }
-                if Self.isNetworkFailure(error) || Self.isSecurityFailure(error) { throw error }
                 try? await candidate.logout()
                 cookieFailure = error
             }
@@ -504,10 +527,8 @@ final class CampusSession {
     }
 
     private func loginWithSavedPassword(_ password: String) async throws -> WUSTLoginClient {
-        var failure: Error = WUSTLoginClientError.notAuthenticated
         for attempt in 1...Self.maximumRenewalAttempts {
             try checkOpen()
-            // Declared outside the `do` so a pending secondary verification can keep it.
             let candidate = try makeCampusLoginClient(username: studentID)
             do {
                 return try await withTaskCancellationHandler {
@@ -519,35 +540,33 @@ final class CampusSession {
                 } onCancel: {
                     Task { try? await candidate.logout() }
                 }
-            } catch AuthServerLoginError.gatewayVerificationRequired,
-                    AuthServerLoginError.loginNotCompleted,
-                    AuthServerCredentialError.invalidCredentials,
-                    WUSTLoginClientError.studentIDMismatch {
+            } catch AuthServerCredentialError.invalidCredentials, WUSTLoginClientError.studentIDMismatch {
                 throw WUSTLoginClientError.notAuthenticated
-            } catch is CancellationError {
+            } catch where Self.isCancellation(error) {
                 throw CancellationError()
             } catch {
-                // Password accepted; the school wants a second factor. `loginWithAuthServer`
-                // already tried a confirmed local token silently; an `OTPVerificationError`
-                // means that failed and the challenge is still pending on this client.
+                if Self.isNetworkFailure(error) || Self.isSecurityFailure(error) { throw error }
                 if let challenge = await candidate.pendingReAuthChallenge {
                     throw try await hold(
                         candidate, challenge: challenge,
                         isAutomaticOTPFailure: error is WUSTLoginClient.OTPVerificationError
                     )
                 }
-                failure = error
-            }
-            if attempt < Self.maximumRenewalAttempts {
-                try await Task.sleep(for: .seconds(attempt))
+                switch error as? SliderCaptchaError {
+                case .noReliableMatch, .rejected, .challengeRefreshLimitExceeded:
+                    guard attempt < Self.maximumRenewalAttempts else { throw error }
+                    try await Task.sleep(for: .seconds(attempt))
+                default:
+                    if error as? AuthServerLoginError == .loginNotCompleted ||
+                        error as? AuthServerLoginError == .teachingSessionNotEstablished ||
+                        Self.isTeachingSessionRejection(error) {
+                        throw WUSTLoginClientError.notAuthenticated
+                    }
+                    throw error
+                }
             }
         }
-        if Self.isTeachingSessionRejection(failure) ||
-            failure is SliderCaptchaError ||
-            (failure as? AuthServerLoginError) == .teachingSessionNotEstablished {
-            throw WUSTLoginClientError.notAuthenticated
-        }
-        throw failure
+        throw WUSTLoginClientError.notAuthenticated
     }
 
     // MARK: - Secondary verification (human step during background recovery)

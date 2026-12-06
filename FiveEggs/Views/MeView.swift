@@ -79,7 +79,7 @@ struct MeView: View {
                 .task {
                     guard let campus else { return }
                     do {
-                        let name = try await campus.request { try await $0.fetchStudentNickname() }
+                        let name = try await campus.request(replay: .readOnly) { try await $0.fetchStudentNickname() }
                         try Task.checkCancellation()
                         nickname = name
                     } catch {

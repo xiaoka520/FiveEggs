@@ -141,12 +141,13 @@ final class CompanionDataSource {
         }
         do {
             try Task.checkCancellation()
-            let options = try await campus.request { try await $0.fetchExamQueryOptions() }
             let cache = campus.cache
-            await cache.write(options, key: "exams.options", query: true)
+            let token = await cache.state()
+            let options = try await campus.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() }
+            await cache.write(options, key: "exams.options", query: true, expected: token)
             if let query = Self.examQuery(options) {
-                let result = try await campus.request { try await $0.fetchExamSchedule(query: query) }
-                await cache.write(result, key: "exams.schedule", query: query)
+                let result = try await campus.request(replay: .readOnly) { try await $0.fetchExamSchedule(query: query) }
+                guard await cache.write(result, key: "exams.schedule", query: query, expected: token) else { return }
                 examSchedule = result
             } else {
                 examSchedule = ExamSchedule(query: ExamQuery(termID: ""), lists: [])

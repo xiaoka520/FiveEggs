@@ -18,7 +18,7 @@ struct GradesTool: View {
     var body: some View {
         VStack(spacing: 0) {
             AcademicFilterBar {
-                CachedToolQuery(key: "grades.options", query: true, load: { _ in try await campus?.request { try await $0.fetchGradeQueryOptions() } ?? ReviewSamples.gradeOptions }) { options in
+                CachedToolQuery(key: "grades.options", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchGradeQueryOptions() } ?? ReviewSamples.gradeOptions }) { options in
                     HStack(spacing: 8) {
                         AcademicFilterMenu(
                             title: "学期", allTitle: "全部学期",
@@ -39,7 +39,7 @@ struct GradesTool: View {
                 CachedToolQuery(key: "grades.results", query: GradeQuery(
                     termID: term.isEmpty ? nil : term, courseNatureID: nature.isEmpty ? nil : nature,
                     courseName: submittedName, displayMode: bestOnly ? .best : .all, includesRetakes: includesRetakes
-                ), load: { query in try await campus?.request { try await $0.fetchGrades(query: query) } ?? ReviewSamples.grades(query) }) { report in
+                ), load: { query in try await campus?.request(replay: .readOnly) { try await $0.fetchGrades(query: query) } ?? ReviewSamples.grades(query) }) { report in
                     let entries: [GradeEntry] = report.records.map { record in
                         GradeEntry(
                             course: record.courseName,

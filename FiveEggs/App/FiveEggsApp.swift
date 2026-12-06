@@ -70,10 +70,10 @@ struct FiveEggsApp: App {
                         campus: session.campus,
                         laundry: session.laundry,
                         cachedAvatar: session.avatar,
-                        loadAvatar: { try await session.campus.request { try await $0.fetchStudentAvatar() } },
+                        loadAvatar: { try await session.campus.request(replay: .readOnly) { try await $0.fetchStudentAvatar() } },
                         onReauthenticate: accountRuntime.returnToLogin
                     ) {
-                        accountRuntime.returnToLogin()
+                        accountRuntime.signOut()
                     }
                     .task(id: scenePhase) {
                         if scenePhase == .active { await session.campus.maintainWhileActive() }
@@ -110,7 +110,21 @@ struct FiveEggsApp: App {
                 await accountRuntime.refreshCompanionData()
             }
             #endif
+            .alert("无法退出校园账号", isPresented: Binding(
+                get: { accountRuntime.signOutFailed },
+                set: { accountRuntime.signOutFailed = $0 }
+            )) {}
             .onChange(of: timetableCampus) { Task { await accountRuntime.republishCompanionData() } }
+            .onReceive(NotificationCenter.default.publisher(for: CampusCache.didClear)
+                .receive(on: RunLoop.main)) { notification in
+                guard let session = accountRuntime.session,
+                      notification.object as? String == session.student.studentID,
+                      let state = notification.userInfo?["state"] as? CampusCache.State else { return }
+                Task {
+                    await session.timetable.reloadClearedCache(expected: state)
+                    await accountRuntime.republishCompanionData()
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)
                 .receive(on: RunLoop.main)) { _ in
                 Task { await accountRuntime.republishCompanionData() }
@@ -282,6 +296,18 @@ final class FiveEggsRuntime {
         #if os(iOS)
         watch.republish()
         #endif
+    }
+
+    var signOutFailed = false
+
+    func signOut() {
+        guard let session else { return }
+        do {
+            try WUSTAccount.clearSignIn(studentID: session.student.studentID, in: accountContainer.mainContext)
+            returnToLogin()
+        } catch {
+            signOutFailed = true
+        }
     }
 
     func returnToLogin() {

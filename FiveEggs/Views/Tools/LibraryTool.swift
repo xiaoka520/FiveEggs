@@ -11,7 +11,7 @@ struct LibraryTool: View {
         List {
             ToolQuery(query: true, load: { _ in
                 campus?.retryFailedRecovery()
-                return try await campus?.request { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
+                return try await campus?.request(replay: .readOnly) { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
             }, restore: { _ in
                 await campus?.cache.read(LibraryStatistics.self, key: "library.statistics", query: true)
             }, store: { _, stats, token in
@@ -53,14 +53,14 @@ struct LibraryTool: View {
             }
             NavigationLink {
                 LibraryPages(title: "预约与请求", emptyTitle: "没有预约或请求", emptySymbol: "bookmark", cacheKey: "library.requests", load: { page in
-                    try await campus?.request { try await $0.fetchLibraryRequests(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("计算机网络")]])
+                    try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryRequests(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("计算机网络")]])
                 }) { LibraryRecordRow(record: $0, fallbackTitle: "预约记录") }
             } label: {
                 LibraryServiceRow(title: "预约与请求", systemImage: "bookmark", value: libraryCount(stats.requestCount))
             }
             NavigationLink {
                 LibraryPages(title: "欠费与违章", emptyTitle: "没有欠费或违章记录", emptySymbol: "checkmark.seal", cacheKey: "library.fines", load: { page in
-                    try await campus?.request { try await $0.fetchLibraryFines(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [])
+                    try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryFines(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [])
                 }) { LibraryRecordRow(record: $0, fallbackTitle: "欠费记录") }
             } label: {
                 LibraryServiceRow(title: "欠费与违章", systemImage: "yensign", value: libraryMoney(stats.fineSum),
@@ -120,7 +120,7 @@ private struct LibraryLoanPreview: View {
     var body: some View {
         Section {
             ToolQuery(query: refresh, load: { _ in
-                try await campus?.request { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
+                try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
             }, restore: { _ in
                 await campus?.cache.read(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
             }, store: { _, page, token in
@@ -193,7 +193,7 @@ private struct LibraryLoansPage: View {
             emptySymbol: kind == .current ? "books.vertical" : "checkmark.circle",
             cacheKey: kind == .current ? "library.loans" : "library.due-soon",
             load: { page in
-                try await campus?.request { client in
+                try await campus?.request(replay: .readOnly) { client in
                     if kind == .dueSoon { return try await client.fetchLibraryOverdueSoon(page: page, pageSize: 20) }
                     return try await client.fetchLibraryCurrentLoans(page: page, pageSize: 20)
                 } ?? ReviewSamples.loans(page)
@@ -332,7 +332,7 @@ private struct LibraryBooklists: View {
 
     var body: some View {
         List {
-            CachedToolQuery(key: "library.booklists", query: true, load: { _ in try await campus?.request { try await $0.fetchLibraryBooklists() } ?? [ReviewSamples.booklist()] }) { lists in
+            CachedToolQuery(key: "library.booklists", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryBooklists() } ?? [ReviewSamples.booklist()] }) { lists in
                 if lists.isEmpty {
                     ContentUnavailableView("还没有书单", systemImage: "list.bullet.rectangle")
                         .listRowBackground(Color.clear)
@@ -342,11 +342,11 @@ private struct LibraryBooklists: View {
                             if let id = list.id {
                                 NavigationLink {
                                     LibraryPages(title: libraryText(list.name) ?? "书单", emptyTitle: "书单里还没有书", emptySymbol: "book.closed", cacheKey: "library.booklist-books", booklistID: id, load: { page in
-                                        try await campus?.request { try await $0.fetchLibraryBooklistBooks(id: id, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("算法导论")]])
+                                        try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryBooklistBooks(id: id, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("算法导论")]])
                                     }, row: { LibraryRecordRow(record: $0, fallbackTitle: "图书") }) {
                                         Section {
                                             CachedToolQuery(key: "library.booklist-info", query: id, load: { id in
-                                                try await campus?.request { try await $0.fetchLibraryBooklistInfo(id: id) } ?? ReviewSamples.booklist()
+                                                try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryBooklistInfo(id: id) } ?? ReviewSamples.booklist()
                                             }) { info in
                                                 LibraryBooklistHeader(name: libraryText(info.name) ?? "书单", description: libraryText(info.description))
                                             }
