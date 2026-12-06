@@ -46,7 +46,9 @@ struct CloudTimetableSyncTests {
     @Test func cloudSnapshotWithoutCachedTermsStillKeepsCustomCourses() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "CloudTimetableSyncTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
-        let cache = CampusCache(studentID: "custom-courses-test", root: root)
+        // A fresh ID per run: custom courses persist in UserDefaults, so a fixed ID would make
+        // the second run append to the first run's course instead of starting empty.
+        let cache = CampusCache(studentID: "custom-courses-\(UUID().uuidString)", root: root)
         let model = TimetableModel(
             fetchTerms: { AcademicTermList(terms: [], selectedTermID: nil) },
             fetchTimetable: { _ in throw CancellationError() },

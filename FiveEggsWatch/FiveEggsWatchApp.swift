@@ -195,7 +195,7 @@ private struct WatchLaundry: View {
                     }
                 } else {
                     Section {
-                        Text("登录胖乖后可查看正在洗的洗衣机").font(.footnote).foregroundStyle(.secondary)
+                        Text("登录物联网设备账户后可查看正在洗的洗衣机").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 idleSection(content.idleMachines)

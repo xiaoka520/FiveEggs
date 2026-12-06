@@ -33,7 +33,7 @@ struct ReviewCloudSettingsView: View {
                     Toggle("缓存内容", isOn: $review.cloudCaches)
                     Toggle("安全令牌（OTP）", isOn: $review.cloudOTP)
                     #if os(iOS)
-                    Toggle("胖乖账号", isOn: $review.cloudLaundry)
+                    Toggle("物联网设备账户", isOn: $review.cloudLaundry)
                     #endif
                 }
             }

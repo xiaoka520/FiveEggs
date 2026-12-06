@@ -263,7 +263,8 @@ final class FiveEggsRuntime {
         watch.setSource(companionData)
         if client != nil { watch.refreshWhenActive() }
         #endif
-        cloudSync.requestSync()
+        // Any pass still running for the previous session must stop before it applies or uploads.
+        cloudSync.sessionChanged()
     }
 
     func refreshCompanionData() async {
@@ -291,7 +292,9 @@ final class FiveEggsRuntime {
         #if os(iOS)
         watch.setSource(nil)
         #endif
-        cloudSync.requestSync()
+        // A pass in flight still holds the old session's models; invalidate it so it cannot
+        // write into the signed-out account's cloud record or re-apply data here.
+        cloudSync.sessionChanged()
     }
 }
 

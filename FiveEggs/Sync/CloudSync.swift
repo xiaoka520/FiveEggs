@@ -132,10 +132,7 @@ nonisolated struct CloudTimetable: Codable, Equatable, Sendable {
             preferences: Version.latest(preferences, cloud.preferences),
             laundry: Version.latest(laundry, cloud.laundry),
             caches: caches.map { local in
-                var merged = local.value
-                for (path, cloudPlaintext) in cloud.caches?.value.entries ?? [:] where merged.entries[path] == nil {
-                    merged.entries[path] = cloudPlaintext
-                }
+                var merged = local.value.merging(cloud.caches?.value ?? CampusCache.Export(entries: [:], exportedAt: .distantPast))
                 merged.exportedAt = max(local.modifiedAt, cloud.caches?.modifiedAt ?? .distantPast)
                 return Version(value: merged, modifiedAt: merged.exportedAt)
             } ?? cloud.caches
@@ -241,6 +238,12 @@ final class CloudSync {
     private(set) var status: Status = .waiting
     private(set) var account: CloudAccount?
     private(set) var requestID = 0
+    /// Identifies the campus session a pass belongs to. Opening or closing a session replaces
+    /// it, so a pass that started under the previous session cannot apply anything to the new one.
+    private var sessionToken = UUID()
+    /// Guards against two passes overlapping on the same record when a task restart races a
+    /// cancellation that has not been observed yet.
+    private var isSynchronizing = false
     var options = CloudSyncOptions.load() {
         didSet { options.save(); requestID += 1 }
     }
@@ -249,10 +252,19 @@ final class CloudSync {
         requestID += 1
     }
 
+    /// Call when the campus session is replaced or closed. Any pass still running for the
+    /// previous session stops before its next check and before it uploads or applies anything.
+    func sessionChanged() {
+        sessionToken = UUID()
+        requestID += 1
+    }
+
     func reset() {
         account = nil
         status = .waiting
         UserDefaults.standard.removeObject(forKey: Self.ownerKey)
+        // Turning sync off must stop a pass that is still running, not just bump its request.
+        sessionToken = UUID()
         requestSync()
     }
 
@@ -279,13 +291,20 @@ final class CloudSync {
     private func synchronize(
         localAccount: CloudAccount?, timetable: TimetableModel?, laundry: LaundrySession?, cache: CampusCache?, request: Int
     ) async {
-        let cacheGeneration = CampusCache.generation
+        // Everything a pass may read is captured once here. Reading `options` or the account
+        // mid-pass would mix a snapshot from before a change with one from after it.
+        let context = SyncContext(requestID: request, sessionToken: sessionToken,
+                                  studentID: localAccount?.studentID,
+                                  options: options, cacheState: await cache?.state())
+        guard !isSynchronizing else { return }
+        isSynchronizing = true
+        defer { isSynchronizing = false }
         status = .syncing
         var stage = "account status"
         do {
             let container = CKContainer(identifier: Self.containerID)
             let availability = try await container.accountStatus()
-            try checkActive(request)
+            try checkActive(context)
             guard availability == .available else {
                 account = nil
                 status = .unavailable
@@ -294,7 +313,7 @@ final class CloudSync {
 
             stage = "Apple account"
             let owner = try await container.userRecordID().recordName
-            try checkActive(request)
+            try checkActive(context)
             let defaults = UserDefaults.standard
             if let previousOwner = defaults.string(forKey: Self.ownerKey), previousOwner != owner {
                 account = nil
@@ -305,7 +324,7 @@ final class CloudSync {
             let database = container.privateCloudDatabase
 
             stage = "campus account"
-            account = try await exchange(CloudAccount.self, id: "recent-account-v1", database: database, request: request) { cloud async -> CloudAccount? in
+            account = try await exchange(CloudAccount.self, id: "recent-account-v1", database: database, context: context) { cloud async -> CloudAccount? in
                 guard let localAccount else { return cloud }
                 guard let cloud, cloud.lastLoginAt >= localAccount.lastLoginAt else { return localAccount }
                 return cloud
@@ -318,40 +337,49 @@ final class CloudSync {
                 Self.recordNames.cache(recordName, for: localAccount.studentID)
                 // 物联网设备账户凭据密钥由 Apple 账户记录 ID 派生，同一 Apple 账户的每台设备都能独立算出同一把。
                 let laundryKey = Self.laundryKey(owner: owner)
-                let localPreferences = options.preferences ? Self.localPreferences() : nil
-                let merged = try await exchange(CloudTimetable.self, id: recordName, database: database, request: request) { cloud async throws -> CloudTimetable? in
-                    guard cacheGeneration == CampusCache.generation else { throw CancellationError() }
+                let localPreferences = context.options.preferences ? Self.localPreferences() : nil
+                let merged = try await exchange(CloudTimetable.self, id: recordName, database: database, context: context) { cloud async throws -> CloudTimetable? in
+                    try checkActive(context)
+                    // A clear since the pass began invalidates the whole snapshot: taking it
+                    // now would publish data this device no longer has.
+                    guard await Self.isCacheCurrent(cache, token: context.cacheState) else { throw CancellationError() }
                     var local = CloudTimetable()
-                    if options.timetable { local = await timetable.cloudSnapshot() }
+                    if context.options.timetable { local = await timetable.cloudSnapshot() }
                     local.preferences = localPreferences
-                    if options.laundryAccount, let laundry {
+                    if context.options.laundryAccount, let laundry {
                         local.laundry = await Self.localLaundry(laundry, key: laundryKey)
                     }
-                    if options.caches, let cache { local.caches = await Self.localCaches(cache) }
-                    try checkActive(request)
-                    guard cacheGeneration == CampusCache.generation else { throw CancellationError() }
+                    if context.options.caches, let cache { local.caches = await Self.localCaches(cache) }
+                    try checkActive(context)
+                    // The snapshot took time to build; if the cache changed under it, this pass
+                    // must abort rather than upload a half-old result.
+                    guard await Self.isCacheCurrent(cache, token: context.cacheState) else { throw CancellationError() }
                     var result = local.merging(cloud: cloud ?? CloudTimetable())
                     // 用户关掉的块：不参与合并，云端原样保留，本机也不应用。
-                    if !options.timetable {
+                    if !context.options.timetable {
                         result.terms = cloud?.terms
                         result.schedules = cloud?.schedules ?? [:]
                         result.customCourses = cloud?.customCourses ?? [:]
                     }
-                    if !options.preferences { result.preferences = cloud?.preferences }
-                    if !options.laundryAccount { result.laundry = cloud?.laundry }
-                    if !options.caches { result.caches = cloud?.caches }
+                    if !context.options.preferences { result.preferences = cloud?.preferences }
+                    if !context.options.laundryAccount { result.laundry = cloud?.laundry }
+                    if !context.options.caches { result.caches = cloud?.caches }
                     return result.isEmpty ? nil : result
                 }
-                try checkActive(request)
-                if let merged, cacheGeneration == CampusCache.generation {
-                    if options.timetable { try await timetable.applyCloudSnapshot(merged) }
-                    if options.preferences, let preferences = merged.preferences, preferences != localPreferences {
+                try checkActive(context)
+                // Nothing downloaded in this pass may be applied to a cache the user has since
+                // cleared, or to a session that no longer exists.
+                guard await Self.isCacheCurrent(cache, token: context.cacheState) else { return }
+                if let merged {
+                    if context.options.timetable { try await timetable.applyCloudSnapshot(merged) }
+                    try checkActive(context)
+                    if context.options.preferences, let preferences = merged.preferences, preferences != localPreferences {
                         preferences.value.apply(modifiedAt: preferences.modifiedAt)
                     }
-                    if options.laundryAccount, let laundry, let cloudLaundry = merged.laundry?.value {
+                    if context.options.laundryAccount, let laundry, let cloudLaundry = merged.laundry?.value {
                         await Self.applyLaundry(cloudLaundry, to: laundry, key: laundryKey)
                     }
-                    if options.caches, let cache, let caches = merged.caches {
+                    if context.options.caches, let cache, let caches = merged.caches {
                         await Self.applyCaches(caches.value, to: cache)
                     }
                 }
@@ -359,9 +387,9 @@ final class CloudSync {
             status = .current
             logger.notice("iCloud sync completed")
         } catch is CancellationError {
-            if !Task.isCancelled, request == requestID { status = .waiting }
+            if !Task.isCancelled, context.requestID == requestID { status = .waiting }
         } catch {
-            guard !Task.isCancelled, request == requestID else { return }
+            guard !Task.isCancelled, context.requestID == requestID else { return }
             if (error as? CKError)?.code == .notAuthenticated {
                 account = nil
                 status = .unavailable
@@ -373,9 +401,31 @@ final class CloudSync {
         }
     }
 
-    private func checkActive(_ request: Int) throws {
+    /// Everything one synchronization pass is allowed to act on, fixed before any await. A pass
+    /// that outlives its session, its options or its cache epoch stops instead of applying a
+    /// mixture of old and new state.
+    struct SyncContext: Sendable {
+        let requestID: Int
+        let sessionToken: UUID
+        let studentID: String?
+        let options: CloudSyncOptions
+        let cacheState: CampusCache.State?
+    }
+
+    /// Throws when this pass may no longer continue: cancelled, sync switched off, superseded by
+    /// a newer request, or the campus session changed underneath it.
+    private func checkActive(_ context: SyncContext) throws {
         try Task.checkCancellation()
-        guard request == requestID, UserDefaults.standard.bool(forKey: Self.enabledKey) else { throw CancellationError() }
+        guard context.requestID == requestID, context.sessionToken == sessionToken,
+              UserDefaults.standard.bool(forKey: Self.enabledKey) else { throw CancellationError() }
+    }
+
+    /// True while the cache has not been cleared since the pass started. Read on the cache
+    /// actor so the answer is consistent with what a subsequent write or import will see.
+    private static func isCacheCurrent(_ cache: CampusCache?, token: CampusCache.State?) async -> Bool {
+        guard let cache else { return true }
+        guard let token else { return false }
+        return await cache.state().generation == token.generation
     }
 
     // MARK: - 各块的构建与应用
@@ -427,7 +477,7 @@ final class CloudSync {
         _ type: Value.Type,
         id name: String,
         database: CKDatabase,
-        request: Int,
+        context: SyncContext,
         merge: (Value?) async throws -> Value?
     ) async throws -> Value? {
         let id = CKRecord.ID(recordName: name)
@@ -442,7 +492,7 @@ final class CloudSync {
                 logger.error("CloudKit record fetch failed")
                 throw error
             }
-            try checkActive(request)
+            try checkActive(context)
             let cloud: Value?
             if let existing {
                 guard let asset = existing["payload"] as? CKAsset, let url = asset.fileURL else {
@@ -452,20 +502,23 @@ final class CloudSync {
             } else {
                 cloud = nil
             }
-            try checkActive(request)
+            try checkActive(context)
             let merged = try await merge(cloud)
-            try checkActive(request)
+            try checkActive(context)
             guard let merged, merged != cloud else { return merged }
 
             // CloudKit encrypts assets in the private database.
             let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: file) }
             try await CloudPayloadCrypto.encode(merged, to: file)
+            // Sync may have been switched off, the session replaced, or the request superseded
+            // while the file was written. An upload already committed cannot be undone.
+            try checkActive(context)
             let record = existing ?? CKRecord(recordType: "FiveEggsSync", recordID: id)
             record["payload"] = CKAsset(fileURL: file)
             do {
                 _ = try await database.save(record)
-                try checkActive(request)
+                try checkActive(context)
                 return merged
             } catch let error as CKError where error.code == .serverRecordChanged && attempt < 2 {
                 continue

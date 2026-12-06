@@ -371,7 +371,11 @@ final class CampusSession {
                 return renewed
             } catch {
                 try checkOpen()
-                if !(error is CancellationError), !(error is SecondaryVerificationRequired) {
+                // A network failure is transient: do not pin it as the reason the session is
+                // unavailable, or one dropped connection would block renewal for the whole
+                // refresh interval. The next request simply tries again.
+                if !(error is CancellationError), !(error is SecondaryVerificationRequired),
+                   !Self.isNetworkFailure(error) {
                     lastRecoveryError = error
                 }
                 throw error
@@ -397,6 +401,37 @@ final class CampusSession {
         return try await waitForVerification(model)
     }
 
+    /// True for failures that say nothing about whether the credentials are still valid: no
+    /// route, a timeout, a broken connection. Falling through to a password or passkey login
+    /// would burn a second-factor challenge on a problem the network caused, and could even
+    /// register the account as signed out. The caller keeps its session and retries later.
+    private static func isNetworkFailure(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
+             .cannotConnectToHost, .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// A refused or invalid certificate means the connection cannot be trusted. Unlike a network
+    /// outage this must not be retried or worked around: no fallback to another credential, no
+    /// relaxed TLS policy, and the reason is remembered so the failure does not repeat silently.
+    private static func isSecurityFailure(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+             .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func recover(tryCachedTeachingSession: Bool, forceCredential: Bool) async throws -> AuthenticatedSession {
         var cookieFailure: Error = WUSTLoginClientError.notAuthenticated
         if tryCachedTeachingSession, cookies.contains(where: { $0.isTeachingCookie && $0.restore(at: .now) != nil }) {
@@ -406,6 +441,11 @@ final class CampusSession {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                // The restore could not even reach the school: keep the session and report the
+                // network problem instead of treating it as expired credentials.
+                if Self.isNetworkFailure(error) { throw error }
+                // A certificate problem must end here; another credential would fail the same way.
+                if Self.isSecurityFailure(error) { throw error }
                 cookieFailure = error
             }
         }
@@ -417,6 +457,8 @@ final class CampusSession {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                if Self.isNetworkFailure(error) { throw error }
+                if Self.isSecurityFailure(error) { throw error }
                 cookieFailure = error
             }
         }
@@ -427,9 +469,11 @@ final class CampusSession {
         if CampusNetworkPreference.silentLogin != .otp,
            let binding = try? SchoolPasskey.silentBinding(studentID: studentID) {
             let candidate = try makeCampusLoginClient(username: studentID)
+            var passkeyAuthenticated = false
             do {
                 return try await withTaskCancellationHandler {
                     try await SchoolPasskey.authenticate(binding: binding, client: candidate, mode: .silentExperiment)
+                    passkeyAuthenticated = true
                     try await CampusAuthentication.checkTeachingAccountIfAvailable(using: candidate, studentID: studentID)
                     try checkOpen()
                     return AuthenticatedSession(client: candidate, renewedWithCredential: true)
@@ -439,10 +483,13 @@ final class CampusSession {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if let challenge = await candidate.pendingReAuthChallenge {
+                // The key was accepted: a later teaching check failing does not make the
+                // sign-in incomplete, so no second factor is added on top of a valid passkey.
+                if !passkeyAuthenticated, let challenge = await candidate.pendingReAuthChallenge {
                     throw try await hold(candidate, challenge: challenge,
                                          isAutomaticOTPFailure: error is WUSTLoginClient.OTPVerificationError)
                 }
+                if Self.isNetworkFailure(error) || Self.isSecurityFailure(error) { throw error }
                 try? await candidate.logout()
                 cookieFailure = error
             }

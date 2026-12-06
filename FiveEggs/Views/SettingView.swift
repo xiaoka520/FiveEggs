@@ -240,7 +240,7 @@ struct SettingView: View {
             if let cache {
                 Section {
                     NavigationLink("缓存设置") {
-                        CacheSettingsView(cache: cache)
+                        CacheSettingsView(cache: cache, sync: cloudSync ?? CloudSync())
                     }
                 }
             }
@@ -307,6 +307,7 @@ private struct PaletteCheckmark: View {
 
 struct CacheSettingsView: View {
     let cache: CampusCache
+    let sync: CloudSync
     @State private var latestCacheDate: Date?
     @State private var cacheClearResult: LocalizedStringKey?
     @State private var cacheRevision = 0
@@ -333,6 +334,30 @@ struct CacheSettingsView: View {
                         cacheRevision += 1
                     }
                 }
+                if UserDefaults.standard.bool(forKey: CloudSync.enabledKey), sync.options.caches {
+                    Button("从 iCloud 恢复缓存", systemImage: "icloud.and.arrow.down") {
+                        Task {
+                            await cache.restoreFromCloud()
+                            sync.requestSync()
+                            cacheClearResult = "将在下次同步时恢复"
+                        }
+                    }
+                    TwoTapConfirmationButton("清理所有同步缓存", confirmation: "再次点击清理所有同步缓存", systemImage: "trash.slash", role: .destructive,
+                                             message: "删除本机及 iCloud 上的缓存，其他设备上已同步的缓存也会失效。自建课程、登录状态和设置不受影响。") {
+                        Task {
+                            do {
+                                try await cache.clearAllSynced()
+                                sync.requestSync()
+                                cacheClearResult = "缓存已清理"
+                            } catch { cacheClearResult = "无法清理缓存" }
+                            latestCacheDate = await cache.latestWriteDate()
+                            cacheRevision += 1
+                        }
+                    }
+                }
+            } footer: {
+                Text("清理缓存只删除本机缓存，已同步到 iCloud 的内容仍然保留；之后不会自动下载回来，需要时可以手动恢复。"
+                     + "清理所有同步缓存会同时删除 iCloud 上的缓存，其他设备（含此前离线的设备）不会再把它同步回来。")
             }
         }
         .alert(cacheClearResult ?? "", isPresented: Binding(

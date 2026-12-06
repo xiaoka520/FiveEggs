@@ -1,7 +1,7 @@
 # FiveEggs Privacy Policy
 
-**Last updated:** November 29, 2026  
-**Effective date:** November 29, 2026
+**Last updated:** December 6, 2026  
+**Effective date:** December 6, 2026
 
 FiveEggs (the “App”) is independently developed and maintained by Enming Cao (the “Developer”) to help Wuhan University of Science and Technology students access and manage campus information.
 
@@ -15,8 +15,11 @@ When you choose to use a feature, the App may process the information below. The
 | --- | --- | --- |
 | Authentication | Student ID number, campus account, password, mobile phone number, verification codes, cookies, and session credentials | Authenticate your campus account and keep you signed in |
 | Student profile | Name, student ID number, school or college, major, class group, and profile photo | Display your student profile |
-| Academic information | Course timetables, exam schedules, and grades | Access campus information, manage schedules, and view data offline |
-| User-created data | Custom courses, calendar events, App preferences, and settings | Personalize features and sync across devices |
+| Academic information | Course timetables, academic calendar, exam schedules, grades, credit progress, training plans, library loans, and campus shuttle queries | Access campus information, manage schedules, and view data offline |
+| Campus service account | Sign-in credentials, orders, and followed devices for the IoT device service (drinking water, laundry, showers) | Check device status, orders, and settlements |
+| Security token | One-time password (OTP) secret | Generate verification codes at sign-in |
+| User-created data | Custom courses, App preferences, and settings | Personalize features and sync across devices |
+| Device permissions | Camera (scan device QR codes), location (recommend nearby laundry rooms), biometrics (Face ID / Touch ID, on-device verification only) | Each is used only when you choose the feature |
 | Network communications | IP address and necessary network requests and protocol data | Establish connections and complete service requests |
 
 The App processes information only as necessary to provide the relevant features. Optional features are available at your discretion. If you do not provide required authentication information, the corresponding campus services may be unavailable. Features that do not require that information remain available.
@@ -29,7 +32,7 @@ The App relies primarily on client-side processing. When you use campus services
 
 The Developer does not use servers under their control to receive or centrally store your campus account details, password, or academic information.
 
-To keep you signed in, provide offline access, and save settings, the App may retain necessary login credentials, student information, cached academic information, and user-created content on your device. Verification codes are used only for the corresponding authentication request and are not retained as long-term App data.
+To keep you signed in, provide offline access, and save settings, the App may retain necessary login credentials, student information, cached academic information, and user-created content on your device. This data is encrypted on the device with a device-bound key and excluded from device backups. Verification codes are used only for the corresponding authentication request and are not retained as long-term App data. If you choose to save your password, it is kept protected by the system keychain for automatic renewal; you can clear it at any time by signing out in Settings.
 
 The App does not use this information for commercial advertising, user profiling, or cross-app tracking.
 
@@ -37,9 +40,19 @@ The App does not use this information for commercial advertising, user profiling
 
 If you enable sync and your device allows iCloud access, some features may use Apple iCloud services, including CloudKit, to sync necessary App data to private cloud storage associated with your personal Apple Account. This keeps data consistent across devices.
 
-iCloud sync is off by default. When enabled, it syncs the most recently used student ID number and sign-in time, as well as your university timetable, academic calendar, and custom courses. You can turn off sync on the sign-in screen or in App settings.
+iCloud sync is turned on by default at first launch. When enabled, it syncs the most recently used student ID number and sign-in time, plus the content you select (each item can be turned off separately):
 
-The App uses a private CloudKit database to sync this personal data and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. Campus passwords, SMS verification codes, and session credentials are not uploaded as ordinary CloudKit sync data.
+| Synced content | Scope |
+| --- | --- |
+| Timetable | University timetable, academic calendar, and custom courses |
+| Settings | Appearance, theme palette, default class-schedule campus, and Live Activity switch |
+| Cached content | The most recent results of grades, exams, credits, training plans, library pages, and similar |
+| IoT device account | Sign-in credentials and preferences for the device service (drinking water, laundry, showers) |
+| Security token (OTP) | The OTP secret, synced through iCloud Keychain |
+
+Before upload, IoT device account credentials are encrypted with a key derived from your Apple Account identifier; another device must be signed in to the same Apple Account to decrypt them. You can turn sync off entirely on the sign-in screen or in "iCloud Sync" in App settings, or turn items off individually. Turning off sync does not delete data already synced to the cloud.
+
+The App uses a private CloudKit database to sync this personal data and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. Campus passwords and SMS verification codes are never uploaded to iCloud.
 
 You can manage the App’s iCloud access in the applicable device settings. Turning off sync may affect your experience across devices. Local features that do not require iCloud remain available.
 
@@ -59,10 +72,11 @@ When you choose to use a feature, your device may send relevant information to t
 
 | Service provider | Information | Purpose |
 | --- | --- | --- |
-| Relevant Wuhan University of Science and Technology systems | Campus authentication information, query parameters, and network and session information | Authenticate your account and retrieve student and academic information |
+| Relevant Wuhan University of Science and Technology systems | Campus authentication information, query parameters, and network and session information | Authenticate your account; retrieve student and academic data, library and shuttle information |
+| IoT device service operator | Mobile phone number, verification codes, sign-in credentials, order and device information | Query, start, and settle drinking water, laundry, and shower devices |
 | Apple or the applicable regional iCloud service operator | App data enabled for sync and technical information necessary to provide the service | Cloud storage and cross-device sync |
 
-University services handle information under their own rules and applicable law. You can find contact information for the relevant departments on the [Wuhan University of Science and Technology website](https://www.wust.edu.cn/). Apple’s contact information is listed in Section 3.
+University services and the IoT device service handle information under their own rules and applicable law. You can find contact information for the relevant departments on the [Wuhan University of Science and Technology website](https://www.wust.edu.cn/). Apple’s contact information is listed in Section 3.
 
 Where the law requires notice and consent before providing information to another personal information processor, the App will fulfill those obligations, except where disclosure is required by law.
 
@@ -71,6 +85,8 @@ Where the law requires notice and consent before providing information to anothe
 Local authentication credentials are generally retained only until the session ends, the credentials expire, or you clear them. Any valid credentials retained to keep you signed in are kept only while the corresponding sign-in state is maintained. Cached academic information, personal settings, and user-created data are retained for as long as necessary to provide the relevant features. You may request deletion as permitted by law.
 
 Synced iCloud data may remain in your private cloud storage until you delete it through the applicable data management features. Turning off sync, signing out of your campus account, or uninstalling the App may leave previously synced cloud data in place. These actions do not delete information independently stored by university systems.
+
+Clearing the cache in "Cache Settings" removes only this device's cache and keeps cloud data. Data another device fetches afterwards still syncs here, but the cleared older cache is not downloaded back to this device automatically.
 
 You can use the applicable App or operating system features to clear local data or manage iCloud data. If you cannot do so yourself, use the contact details in this Policy to submit a request. Deleting cloud data may affect other devices. Please confirm before proceeding.
 

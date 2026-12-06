@@ -48,19 +48,27 @@ struct TimetableWeekGrid: View {
         String(localized: "周日"),
     ]
 
+    @ScaledMetric(relativeTo: .caption2) private var scaledSmallText: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption) private var scaledCourseText: CGFloat = 12
+    @ScaledMetric(relativeTo: .subheadline) private var scaledDateText: CGFloat = 17
+
     private var timeColumnWidth: CGFloat {
         #if os(macOS)
         36 * textScale
         #else
-        32
+        32 * textScale
         #endif
     }
 
     private func gridFont(_ font: Font, size: CGFloat, weight: Font.Weight = .regular) -> Font {
         #if os(macOS)
-        .system(size: size * textScale, weight: weight)
+        return .system(size: size * textScale, weight: weight)
         #else
-        font.weight(weight)
+        if textScale > 1 {
+            let scaledSize = size == 11 ? scaledSmallText : (size == 12 ? scaledCourseText : scaledDateText)
+            return .system(size: scaledSize * textScale, weight: weight)
+        }
+        return font.weight(weight)
         #endif
     }
     private static let columnSpacing: CGFloat = 3
@@ -89,12 +97,14 @@ struct TimetableWeekGrid: View {
 
             GeometryReader { proxy in
                 let metrics = Metrics(height: proxy.size.height, gaps: gaps)
+                let cardWidth = (proxy.size.width - timeColumnWidth - Self.columnSpacing * CGFloat(days.count)) / CGFloat(max(days.count, 1))
+                let compactCards = cardWidth < 72
 
                 HStack(alignment: .top, spacing: Self.columnSpacing) {
                     timeColumn(labels, metrics: metrics)
 
                     ForEach(days.indices, id: \.self) { index in
-                        dayColumn(index, slots: slots, blocks: columns[index], metrics: metrics)
+                        dayColumn(index, slots: slots, blocks: columns[index], metrics: metrics, compact: compactCards)
                     }
                 }
             }
@@ -179,7 +189,7 @@ struct TimetableWeekGrid: View {
 
     // MARK: - 每天一列
 
-    private func dayColumn(_ index: Int, slots: [ClosedRange<Int>], blocks: [Block], metrics: Metrics) -> some View {
+    private func dayColumn(_ index: Int, slots: [ClosedRange<Int>], blocks: [Block], metrics: Metrics, compact: Bool) -> some View {
         let day = days[index]
 
         // 用对齐参考线定位而不用 padding：每一块的布局范围就是卡片本身，
@@ -212,7 +222,7 @@ struct TimetableWeekGrid: View {
             ForEach(blocks) { block in
                 VStack(spacing: 2) {
                     ForEach(block.items.indices, id: \.self) { item in
-                        card(block.items[item], day: day)
+                        card(block.items[item], day: day, compact: compact)
                     }
                 }
                 .frame(height: metrics.height(of: block.rows))
@@ -223,7 +233,7 @@ struct TimetableWeekGrid: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func card(_ item: Placement, day: Day) -> some View {
+    private func card(_ item: Placement, day: Day, compact: Bool) -> some View {
         let meeting = item.meeting
         let tint = CourseTint(name: meeting.name, order: courseOrder)
         let location = Self.compactLocation(meeting.location)
@@ -233,22 +243,23 @@ struct TimetableWeekGrid: View {
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Text(meeting.name)
-                    .font(gridFont(.caption, size: 12, weight: .semibold))
-                    .lineLimit(4)
-                    .layoutPriority(1)
+                    .font(compact ? .system(size: scaledCourseText * 0.9, weight: .semibold)
+                                 : gridFont(.caption, size: 12, weight: .semibold))
+                    .lineLimit(compact ? 6 : 4)
+                    .layoutPriority(compact ? 0 : 1)
 
-                Spacer(minLength: 3)
+                Spacer(minLength: 0)
 
                 if let location {
                     Text(verbatim: location)
-                        .font(gridFont(.caption2, size: 11))
-                        .lineLimit(3)
+                        .font(compact ? .system(size: scaledSmallText * 0.9) : gridFont(.caption2, size: 11))
+                        .lineLimit(compact ? 4 : 3)
                         .opacity(0.8)
                 }
             }
-            .minimumScaleFactor(0.85)
+            .minimumScaleFactor(compact ? 0.75 : 0.85)
             .foregroundStyle(tint.text(colorScheme))
-            .padding(.horizontal, 4 + 8 * (textScale - 1))
+            .padding(.horizontal, compact ? 3 : 4 + 8 * (textScale - 1))
             .padding(.vertical, 5 + 6 * (textScale - 1))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background { cardBackground(tint, item: item, day: day) }

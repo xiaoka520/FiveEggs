@@ -59,7 +59,7 @@ enum LaundryLiveActivities {
             _ = try LaundryActivity.request(
                 attributes: LaundryActivityAttributes(orderID: snapshot.order.id,
                                                        washer: snapshot.order.machineName ?? "洗衣机",
-                                                       shop: snapshot.order.shopName ?? "胖乖洗衣"),
+                                                       shop: snapshot.order.shopName ?? "物联网设备"),
                 content: content, pushType: nil
             )
         }
