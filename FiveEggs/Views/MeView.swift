@@ -29,6 +29,36 @@ struct MeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var nickname: String?
     @State private var showsStudentInfo = false
+    @State private var needsPasskeySetup = false
+    @State private var showsPasskeySettings = false
+
+    private func refreshPasskeySetup() {
+        guard campus != nil, !isDemo else {
+            needsPasskeySetup = false
+            return
+        }
+        do {
+            guard try SchoolPasskey.binding(studentID: student.studentID) == nil else {
+                needsPasskeySetup = false
+                return
+            }
+            needsPasskeySetup = try CampusNetworkPreference.otpStore()
+                .load(account: student.studentID, host: WUSTLoginClient.otpHost) == nil
+        } catch {
+            // An inaccessible keychain doesn't tell us that setup is missing.
+            needsPasskeySetup = false
+        }
+    }
+
+    private var passkeySetupLink: some View {
+        Button {
+            showsPasskeySettings = true
+        } label: {
+            PasskeySetupBanner()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("profile.passkeySetup")
+    }
 
     private var displayName: String {
         if let name = nickname?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
@@ -61,6 +91,15 @@ struct MeView: View {
         NavigationStack {
             profileContent
                 .navigationTitle("我")
+                .onAppear(perform: refreshPasskeySetup)
+                .onChange(of: student.studentID) { _, _ in refreshPasskeySetup() }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { refreshPasskeySetup() }
+                }
+                .navigationDestination(isPresented: $showsPasskeySettings) {
+                    PasskeySettingsView(studentID: student.studentID)
+                        .onDisappear(perform: refreshPasskeySetup)
+                }
                 .navigationDestination(isPresented: $showsStudentInfo) {
                     StudentInfoView(student: student, avatar: $avatar)
                 }
@@ -148,6 +187,14 @@ struct MeView: View {
                 .padding(.vertical, 12)
             }
 
+            if needsPasskeySetup {
+                Section {
+                    passkeySetupLink
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            }
+
             Section {
                 NavigationLink {
                     if isDemo {
@@ -155,6 +202,7 @@ struct MeView: View {
                     } else {
                         SettingView(theme: $theme, cache: campus?.cache ?? CampusCache(studentID: student.studentID),
                                     studentID: student.studentID)
+                            .onDisappear(perform: refreshPasskeySetup)
                     }
                 } label: {
                     Label("设置", systemImage: "gearshape")
@@ -234,6 +282,8 @@ struct MeView: View {
                         .allowsHitTesting(false)
                 }
 
+                if needsPasskeySetup { passkeySetupLink }
+
                 VStack(spacing: 0) {
                     if isDemo {
                         NavigationLink {
@@ -311,6 +361,60 @@ struct MeView: View {
     }
     #endif
 
+}
+
+private struct PasskeySetupBanner: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "person.badge.key.fill")
+                .font(.title3)
+                .foregroundStyle(.red)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("请配置学校通行密钥")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("配置后可在校园会话过期时自动续登")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.red)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.red.opacity(0.13), in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16).strokeBorder(.red.opacity(0.25))
+                .allowsHitTesting(false)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct IdentityCountdownOutline: Shape {
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let radius = min(cornerRadius, rect.width / 2, rect.height / 2)
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
+                    tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
+                    tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+                    tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+                    tangent2End: CGPoint(x: rect.midX, y: rect.minY), radius: radius)
+        path.closeSubpath()
+        return path
+    }
 }
 
 private enum IdentityCodeFailure {
@@ -395,6 +499,7 @@ private struct CampusIdentityCodeView: View {
         failure = nil
         do {
             var current = try await CampusSession.$isManualRefresh.withValue(isManual) {
+                if !isManual, let code, code.expiresAt > .now { return code }
                 do {
                     return try await campus.loadIdentityCode(refreshing: isManual ? code : nil)
                 } catch is SecondaryVerificationRequired where isManual {
@@ -406,15 +511,26 @@ private struct CampusIdentityCodeView: View {
                 try Task.checkCancellation()
                 code = current
                 let lifetime = current.expiresAt.timeIntervalSince(current.fetchedAt)
-                let lead = min(5, lifetime / 4)
+                let lead = min(2, lifetime / 4)
                 try await Task.sleep(for: .seconds(max(0, current.expiresAt.timeIntervalSinceNow - lead)))
+                try Task.checkCancellation()
+
+                let next: CampusIdentityCode?
                 do {
-                    current = try await campus.loadIdentityCode(refreshing: current)
+                    next = try await campus.loadIdentityCode(refreshing: current)
                 } catch {
                     try Task.checkCancellation()
                     guard current.expiresAt > .now else { throw error }
-                    try await Task.sleep(for: .seconds(max(0, current.expiresAt.timeIntervalSinceNow)))
-                    current = try await campus.loadIdentityCode(refreshing: current)
+                    next = nil
+                }
+
+                // Fetch slightly early, but keep the displayed code until its countdown ends.
+                try await Task.sleep(for: .seconds(max(0, current.expiresAt.timeIntervalSinceNow)))
+                try Task.checkCancellation()
+                if let next, next.expiresAt > .now {
+                    current = next
+                } else {
+                    current = try await campus.loadIdentityCode(refreshing: next ?? current)
                 }
             }
         } catch is SecondaryVerificationRequired {
@@ -636,7 +752,7 @@ private struct IdentityPassCard: View {
     }
 
     private func countdownBorder(for code: CampusIdentityCode) -> some View {
-        let outline = RoundedRectangle(cornerRadius: 21)
+        let outline = IdentityCountdownOutline(cornerRadius: 21)
         let lifetime = code.expiresAt.timeIntervalSince(code.fetchedAt)
 
         return outline.stroke(.white.opacity(0.25), lineWidth: 3)
@@ -702,7 +818,7 @@ private struct CampusIdentityCodePreview: View {
         let scaled = filter.outputImage!.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
         let image = CIContext().createCGImage(scaled, from: scaled.extent)!
         return CampusIdentityCode(image: image, sceneName: "图书馆门禁",
-                                  fetchedAt: .now.addingTimeInterval(-18), expiresAt: .now.addingTimeInterval(42))
+                                  fetchedAt: .now, expiresAt: .now.addingTimeInterval(15))
     }
 }
 
