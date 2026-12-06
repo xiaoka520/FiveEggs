@@ -124,6 +124,40 @@ struct CloudTimetableSyncTests {
         #expect(calls == 1)
     }
 
+    @Test func laundryMergesCredentialAndPreferencesSeparately() throws {
+        let old = Date(timeIntervalSinceReferenceDate: 100)
+        let middle = old.addingTimeInterval(10)
+        let newer = old.addingTimeInterval(20)
+        let local = CloudLaundry(encryptedCredential: Data([1]), credentialModifiedAt: middle,
+                                 preferences: Data([2]), preferencesModifiedAt: old)
+        let remote = CloudLaundry(encryptedCredential: Data([3]), credentialModifiedAt: old,
+                                  preferences: Data([4]), preferencesModifiedAt: newer)
+        let merged = try #require(CloudLaundry.merge(.init(value: local, modifiedAt: middle),
+                                                     .init(value: remote, modifiedAt: newer)))
+        #expect(merged.value.encryptedCredential == local.encryptedCredential)
+        #expect(merged.value.preferences == remote.preferences)
+        #expect(merged.value.credentialModifiedAt == middle)
+        #expect(merged.value.preferencesModifiedAt == newer)
+    }
+
+    @Test func laundrySignOutSurvivesSyncWithOldCredentialsAndAllowsNewSignIn() async throws {
+        let key = CloudPayloadCrypto.laundryKey(owner: "test-owner")
+        let old = Date(timeIntervalSinceReferenceDate: 100)
+        let signedOutAt = old.addingTimeInterval(10)
+        let newSignIn = signedOutAt.addingTimeInterval(10)
+        let oldCredential = CloudLaundry(encryptedCredential: Data([1]), credentialModifiedAt: old)
+        let signOut = try #require(await CloudPayloadCrypto.localLaundry(
+            nil, credentialModifiedAt: signedOutAt, preferences: nil, preferencesModifiedAt: .distantPast, key: key
+        ))
+        let merged = try #require(CloudLaundry.merge(signOut, .init(value: oldCredential, modifiedAt: old)))
+        #expect(merged.value.signedOut == true)
+        #expect(merged.value.encryptedCredential == nil)
+        #expect(CloudLaundry.merge(.init(value: oldCredential, modifiedAt: old), merged) == merged)
+        let newCredential = CloudLaundry(encryptedCredential: Data([2]), credentialModifiedAt: newSignIn)
+        let resumed = CloudLaundry.merge(merged, .init(value: newCredential, modifiedAt: newSignIn))
+        #expect(resumed?.value == newCredential)
+    }
+
     @Test func laundryCryptoCanSyncPreferencesWithoutACredential() async throws {
         let key = CloudPayloadCrypto.laundryKey(owner: "test-owner")
         let preferences = Data(#"{"followed":["machine-1"]}"#.utf8)

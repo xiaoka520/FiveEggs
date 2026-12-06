@@ -259,7 +259,9 @@ final class FiveEggsRuntime {
         let timetable = TimetableModel(session: campus) { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
         }
-        let laundry = LaundrySession()
+        let laundry = LaundrySession { [cloudSync] in
+            if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
+        }
         laundry.restore()
         let companionData = CompanionDataSource(campus: campus, timetable: timetable, laundry: laundry)
         session = Session(

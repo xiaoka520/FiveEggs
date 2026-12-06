@@ -24,34 +24,85 @@ final class LaundrySession {
     private var washerCheckouts: [String: [String: WasherCheckout]] = [:]
     private var checkingOrders = false
     private var monitors: [String: LaundryOrderMonitor] = [:]
-    private let cacheKey = "encryptedLaundryCredential"
+    private let legacyCacheKey = "encryptedLaundryCredential"
+    private let stateKey = "laundryCredentialState.v1"
     private let accountBinding = Data("fiveeggs.laundry.credential".utf8)
+    private let onCredentialChange: () -> Void
+    private(set) var credentialModifiedAt = Date.distantPast
+
+    private struct StoredCredential: Codable {
+        let ciphertext: Data?
+        let modifiedAt: Date
+    }
+
+    init(onCredentialChange: @escaping () -> Void = {}) {
+        self.onCredentialChange = onCredentialChange
+    }
 
     func restore() {
-        guard credential == nil, let encrypted = UserDefaults.standard.data(forKey: cacheKey),
-              let bytes = try? AccountDataVault.open(encrypted, authenticating: accountBinding),
-              let account = try? JSONDecoder().decode(LaundryCredential.self, from: bytes) else { return }
-        credential = account
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: stateKey) {
+            guard let stored = try? JSONDecoder().decode(StoredCredential.self, from: data) else { return }
+            if let ciphertext = stored.ciphertext {
+                guard let account = openCredential(ciphertext) else { return }
+                credential = account
+            } else {
+                credential = nil
+            }
+            credentialModifiedAt = stored.modifiedAt
+        } else if let encrypted = defaults.data(forKey: legacyCacheKey), let account = openCredential(encrypted) {
+            credential = account
+            credentialModifiedAt = account.lastVerifiedAt
+        }
         #if os(iOS)
-        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+        if credential != nil { trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs }
         #endif
     }
 
-    func signIn(_ credential: LaundryCredential) throws {
-        let bytes = try JSONEncoder().encode(credential)
-        let encrypted = try AccountDataVault.seal(bytes, authenticating: accountBinding)
-        UserDefaults.standard.set(encrypted, forKey: cacheKey)
+    private func openCredential(_ data: Data) -> LaundryCredential? {
+        guard let bytes = try? AccountDataVault.open(data, authenticating: accountBinding) else { return nil }
+        return try? JSONDecoder().decode(LaundryCredential.self, from: bytes)
+    }
+
+    private func storeCredential(_ credential: LaundryCredential?, modifiedAt: Date) throws {
+        let ciphertext = try credential.map {
+            try AccountDataVault.seal(JSONEncoder().encode($0), authenticating: accountBinding)
+        }
+        let stored = StoredCredential(ciphertext: ciphertext, modifiedAt: modifiedAt)
+        let defaults = UserDefaults.standard
+        defaults.set(try JSONEncoder().encode(stored), forKey: stateKey)
+        defaults.removeObject(forKey: legacyCacheKey)
+        monitors.removeAll()
         running = nil
         orderError = false
         self.credential = credential
+        credentialModifiedAt = modifiedAt
     }
 
-    func signOut() async {
-        monitors.removeAll()
-        UserDefaults.standard.removeObject(forKey: cacheKey)
-        credential = nil
-        running = nil
-        orderError = false
+    func signIn(_ credential: LaundryCredential) throws {
+        let date = max(.now, credential.lastVerifiedAt, credentialModifiedAt.addingTimeInterval(0.001))
+        try storeCredential(credential, modifiedAt: date)
+        onCredentialChange()
+    }
+
+    func signOut(expired: Bool = false) async {
+        let date = expired ? credentialModifiedAt : max(.now, credentialModifiedAt.addingTimeInterval(0.001))
+        do { try storeCredential(nil, modifiedAt: date) }
+        catch { return }
+        onCredentialChange()
+        await stopCredentialActivities()
+    }
+
+    func applyCloudCredential(_ incoming: LaundryCredential?, modifiedAt: Date) async throws {
+        guard modifiedAt > credentialModifiedAt ||
+            (modifiedAt == credentialModifiedAt && credential != nil &&
+                (incoming == nil || incoming?.userID != credential?.userID ||
+                    incoming?.lastVerifiedAt != credential?.lastVerifiedAt)) else { return }
+        try storeCredential(incoming, modifiedAt: modifiedAt)
+        if incoming == nil { await stopCredentialActivities() }
+    }
+
+    private func stopCredentialActivities() async {
         #if os(iOS)
         await LaundryLiveActivities.stop()
         trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
@@ -60,11 +111,12 @@ final class LaundrySession {
 
     func refreshRunning() async {
         guard let credential, !checkingOrders else { return }
+        let credentialVersion = credentialModifiedAt
         checkingOrders = true
         defer { checkingOrders = false }
         do {
             let snapshots = try await LaundryOrderService().fetchRunningWashers(credential: credential)
-            guard !Task.isCancelled, self.credential?.firstVerifiedAt == credential.firstVerifiedAt,
+            guard !Task.isCancelled, credentialModifiedAt == credentialVersion,
                   self.credential?.userID == credential.userID else { return }
             running = snapshots
             orderError = false
@@ -79,11 +131,11 @@ final class LaundrySession {
             trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
             #endif
         } catch LaundryAuthError.loginRequired {
-            guard !Task.isCancelled, self.credential?.firstVerifiedAt == credential.firstVerifiedAt,
+            guard !Task.isCancelled, credentialModifiedAt == credentialVersion,
                   self.credential?.userID == credential.userID else { return }
-            await signOut()
+            await signOut(expired: true)
         } catch {
-            if !Task.isCancelled, self.credential?.firstVerifiedAt == credential.firstVerifiedAt {
+            if !Task.isCancelled, credentialModifiedAt == credentialVersion {
                 orderError = true
             }
         }
@@ -1140,11 +1192,25 @@ final class LaundryPreferences {
         return true
     }
 
+    func applyCloud(_ data: Data, modifiedAt: Date) {
+        let current = defaults.data(forKey: Self.storageKey)
+        let currentDate = defaults.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast
+        guard current == nil || modifiedAt > currentDate || (modifiedAt == currentDate && data != current),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return }
+        defaults.set(data, forKey: Self.storageKey)
+        defaults.set(modifiedAt, forKey: CloudLaundry.preferencesDateKey)
+        shop = stored.shop
+        hasPromptedForShop = stored.hasPromptedForShop
+        followedIDs = stored.followedIDs
+        catalogs = stored.catalogs
+    }
+
     private func save() {
         let stored = Stored(shop: shop, hasPromptedForShop: hasPromptedForShop, followedIDs: followedIDs, catalogs: catalogs)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: Self.storageKey)
-            defaults.set(Date.now, forKey: "laundryPreferencesModifiedAt")
+            let previous = defaults.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast
+            defaults.set(max(.now, previous.addingTimeInterval(0.001)), forKey: CloudLaundry.preferencesDateKey)
         }
     }
 }
@@ -1662,9 +1728,13 @@ private struct LaundryMetaRow: View {
 extension LaundrySession {
     func authorized<T>(_ operation: (LaundryCredential) async throws -> T) async throws -> T {
         guard let credential else { throw LaundryAuthError.loginRequired }
+        let credentialVersion = credentialModifiedAt
         do { return try await operation(credential) }
         catch LaundryAuthError.loginRequired {
-            if !Task.isCancelled, self.credential?.firstVerifiedAt == credential.firstVerifiedAt { await signOut() }
+            if !Task.isCancelled, credentialModifiedAt == credentialVersion,
+               self.credential?.userID == credential.userID {
+                await signOut(expired: true)
+            }
             throw LaundryAuthError.loginRequired
         }
     }

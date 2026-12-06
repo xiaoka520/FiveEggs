@@ -85,7 +85,15 @@ struct LoginView: View {
     @State private var isSigningIn = false
     @State private var isSendingCode = false
     @State private var remaining = 0  // 验证码剩余时间
-    @State private var smsClient: WUSTLoginClient?
+    private struct SMSLogin {
+        let id: UUID
+        let target: String
+        let verifiedStudentID: String?
+        let client: WUSTLoginClient
+    }
+
+    @State private var smsLogin: SMSLogin?
+    @State private var smsSendID: UUID?
     @State private var passwordShake = 0
     @State private var webFallbackStudentID: String?
     @State private var webLogin: OfficialTeachingLogin?
@@ -131,7 +139,7 @@ struct LoginView: View {
         case .studentID:
             return !trimmedStudentID.isEmpty && !password.isEmpty
         case .sms:
-            return !trimmedPhoneNumber.isEmpty && smsCode.count == 6 && smsClient != nil
+            return smsCode.count == 6 && smsLogin?.target == trimmedPhoneNumber
         }
     }
 
@@ -228,8 +236,7 @@ struct LoginView: View {
         .sheet(isPresented: $showsNetworkSettings) {
             NavigationStack {
                 NetworkSettingsView {
-                    smsClient = nil
-                    smsCode = ""
+                    resetSMSLogin()
                     loginError = nil
                 }
                 .toolbar {
@@ -274,13 +281,17 @@ struct LoginView: View {
         }
         .onChange(of: loginOrder) { _, method in
             pendingProfileLogin = nil
+            resetSMSLogin()
             showsPassword = false
             if method == .sms && phoneNumber.isEmpty {
                 phoneNumber = studentID
             }
         }
         .onChange(of: studentID) { _, _ in pendingProfileLogin = nil }
-        .onChange(of: phoneNumber) { _, _ in pendingProfileLogin = nil }
+        .onChange(of: trimmedPhoneNumber) { _, _ in
+            pendingProfileLogin = nil
+            resetSMSLogin()
+        }
         .onAppear {
             if studentID.isEmpty, let account = savedAccounts.first {
                 studentID = account.studentID
@@ -440,6 +451,7 @@ struct LoginView: View {
                 .autocorrectionDisabled()
                 .submitLabel(.next)
                 .focused($focusedField, equals: .phoneNumber)
+                .disabled(isSigningIn)
                 .onSubmit { focusedField = .smsCode }
         }
 
@@ -554,8 +566,7 @@ private extension LoginView {
     func signInWithStudentID() async {
         let submittedStudentID = trimmedStudentID
         let submittedPassword = password
-        smsClient = nil
-        smsCode = ""
+        resetSMSLogin()
 
         if submittedStudentID == ReviewDemoView.username {
             guard submittedPassword == ReviewDemoView.password else {
@@ -619,8 +630,7 @@ private extension LoginView {
 
     private func signInWithPasskey() async {
         let account = trimmedStudentID
-        smsClient = nil
-        smsCode = ""
+        resetSMSLogin()
         do {
             guard LoginBiometrics.isEnabled(for: account),
                   let binding = try SchoolPasskey.silentBinding(studentID: account) else { return }
@@ -652,28 +662,34 @@ private extension LoginView {
         }
     }
 
+    func resetSMSLogin() {
+        smsLogin = nil
+        smsSendID = nil
+        smsCode = ""
+    }
+
     func signInWithSMS() async {
-        guard let client = smsClient else {
-            loginError = "请先获取短信验证码。"
+        guard let login = smsLogin, login.target == trimmedPhoneNumber else {
+            loginError = "请先为当前账号获取短信验证码。"
             return
         }
-        let submittedPhoneNumber = trimmedPhoneNumber
+        let code = smsCode
 
         do {
-            let result = try await client.loginWithSMSCode(smsCode)
+            let result = try await login.client.loginWithSMSCode(code)
+            guard smsLogin?.id == login.id, login.target == trimmedPhoneNumber, loginOrder == .sms else { return }
             guard result.isSignedIn else {
                 logger.warning("短信登录返回 loginRequired")
                 loginError = "学校短信认证未完成，请重新获取验证码。"
                 return
             }
-            let knownStudentID = savedAccounts.first {
-                $0.studentID == submittedPhoneNumber || $0.phoneNumber == submittedPhoneNumber
-            }?.studentID
-            await completeLogin(using: client, authenticatedStudentID: knownStudentID)
+            await completeLogin(using: login.client, authenticatedStudentID: login.verifiedStudentID)
         } catch AuthServerLoginError.reAuthRequired(let challenge) {
-            presentVerification(client: client, challenge: challenge, password: nil,
-                                authenticatedStudentID: submittedPhoneNumber)
+            guard smsLogin?.id == login.id, login.target == trimmedPhoneNumber, loginOrder == .sms else { return }
+            presentVerification(client: login.client, challenge: challenge, password: nil,
+                                authenticatedStudentID: login.verifiedStudentID, accountLabel: login.target)
         } catch {
+            guard smsLogin?.id == login.id, login.target == trimmedPhoneNumber, loginOrder == .sms else { return }
             report(error, operation: "短信登录", fallback: "短信登录失败，请稍后重试。")
         }
     }
@@ -687,23 +703,28 @@ private extension LoginView {
         }
 
         let target = trimmedPhoneNumber
+        // A locally saved phone alias does not establish the authenticated student ID.
+        let verifiedStudentID = savedAccounts.first { $0.studentID == target }?.studentID
+        let id = UUID()
         loginError = nil
-        smsClient = nil
-        smsCode = ""
+        resetSMSLogin()
+        smsSendID = id
         isSendingCode = true
 
         Task {
             defer { isSendingCode = false }
             do {
-                if let account = savedAccounts.first(where: { $0.studentID == target || $0.phoneNumber == target }) {
-                    try WUSTAccount.cacheSession([], studentID: account.studentID, in: modelContext)
+                if let verifiedStudentID {
+                    try WUSTAccount.cacheSession([], studentID: verifiedStudentID, in: modelContext)
                 }
                 let client = try makeCampusLoginClient(username: target)
                 _ = try await client.sendLoginSMSCode(to: target)
                 remaining = 120
-                smsClient = client
+                guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }
+                smsLogin = SMSLogin(id: id, target: target, verifiedStudentID: verifiedStudentID, client: client)
                 focusedField = .smsCode
             } catch {
+                guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }
                 report(error, operation: "发送短信验证码", fallback: "验证码发送失败，请稍后重试。")
             }
         }
@@ -755,9 +776,10 @@ private extension LoginView {
     /// On success the original login resumes on the same client; on cancel the sheet closes.
     /// This is never treated as a password error.
     func presentVerification(client: WUSTLoginClient, challenge: AuthServerReAuthChallenge,
-                             password: String?, authenticatedStudentID: String, allowPasswordless: Bool = false) {
+                             password: String?, authenticatedStudentID: String?, allowPasswordless: Bool = false,
+                             accountLabel: String? = nil) {
         let model = SecondaryVerificationModel(client: client, challenge: challenge, source: .login,
-                                               account: authenticatedStudentID) {
+                                               account: accountLabel ?? authenticatedStudentID) {
             // Verified. Close the sheet first so a failure while saving cannot leave a dead,
             // finished model on screen, then finish the login on the same client.
             verification = nil
@@ -771,7 +793,7 @@ private extension LoginView {
         } onCancelled: {
             // Always drop the sheet; the model is already terminal.
             verification = nil
-            smsClient = nil
+            resetSMSLogin()
             loginError = "已取消二次验证，请重新登录。"
         }
         loginError = nil
@@ -809,7 +831,7 @@ private extension LoginView {
                 profile = cached
             }
 
-            if allowPasswordless, profile.studentID != authenticatedStudentID {
+            if let authenticatedStudentID, profile.studentID != authenticatedStudentID {
                 throw WUSTLoginClientError.studentIDMismatch
             }
             savingAccount = true
