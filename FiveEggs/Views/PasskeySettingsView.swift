@@ -18,9 +18,9 @@ struct PasskeySettingsView: View {
     var body: some View {
         Form {
             Section {
-                Label(configured ? (mode == .silentExperiment ? "已启用本机静默登录" : "已保存需要系统验证的密钥") : "本机尚未登记学校密钥",
+                Label(configured ? (mode?.isSilent == true ? "已启用静默登录" : "已保存需要系统验证的密钥") : "本机尚未登记学校密钥",
                       systemImage: configured ? "checkmark.shield" : "key")
-                Button(mode == .silentExperiment ? "重新登记静默密钥" : "登记静默登录密钥") {
+                Button(mode?.isSilent == true ? "重新登记静默密钥" : "登记静默登录密钥") {
                     operation = .register
                 }
                 if let label, configured {
@@ -28,7 +28,8 @@ struct PasskeySettingsView: View {
                         .monospaced()
                         .textSelection(.enabled)
                 }
-                if configured, mode == .silentExperiment {
+                #if !os(macOS)
+                if configured, mode?.isSilent == true {
                     Toggle(isOn: Binding(get: { biometricEnabled }, set: setBiometricLogin)) {
                         Label(LoginBiometrics.title, systemImage: LoginBiometrics.symbol)
                     }
@@ -42,6 +43,7 @@ struct PasskeySettingsView: View {
                         }
                     }
                 }
+                #endif
                 if review != nil {
                     NavigationLink("体验通行密钥登录") {
                         if let review { ReviewPasskeyLoginView(review: review) }
@@ -54,7 +56,7 @@ struct PasskeySettingsView: View {
                     }
                 }
             } footer: {
-                Text("密钥仅由本机 App 保管，无法导出或通过 iCloud 同步。")
+                Text("新登记的静默密钥通过 iCloud 钥匙串同步。同一 Apple 账户的设备同步完成后可自动续登，每次设备重启后需先解锁一次。已有本机密钥需重新登记才能同步。")
             }
             if review != nil {
                 Section { Text("演示操作仅改变本次演示状态，不登记或撤销学校密钥。") }
@@ -75,7 +77,7 @@ struct PasskeySettingsView: View {
                     else { review.passkeyConfigured = true }
                 }
             } else {
-                PasskeyRegistrationView(studentID: studentID, mode: .silentExperiment, operation: operation)
+                PasskeyRegistrationView(studentID: studentID, mode: .synchronizedSilent, operation: operation)
             }
         }
 
@@ -132,7 +134,7 @@ struct PasskeySettingsView: View {
             configured = try SchoolPasskey.binding(studentID: studentID) != nil
             mode = try SchoolPasskey.mode(studentID: studentID)
             label = try SchoolPasskey.label(studentID: studentID)
-            biometricEnabled = configured && mode == .silentExperiment && LoginBiometrics.isEnabled(for: studentID)
+            biometricEnabled = configured && mode?.isSilent == true && LoginBiometrics.isEnabled(for: studentID)
             issue = nil
         } catch { issue = "无法读取本机密钥关联，请重试。" }
     }
