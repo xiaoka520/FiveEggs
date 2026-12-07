@@ -27,7 +27,6 @@ struct MeView: View {
     @Environment(\.colorScheme) private var colorScheme
     #endif
     @Environment(\.scenePhase) private var scenePhase
-    @State private var nickname: String?
     @State private var showsStudentInfo = false
     @State private var needsPasskeySetup = false
     @State private var showsPasskeySettings = false
@@ -61,7 +60,7 @@ struct MeView: View {
     }
 
     private var displayName: String {
-        if let name = nickname?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+        if let name = campus?.nickname?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             return name
         }
         let name = student.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -115,12 +114,10 @@ struct MeView: View {
                     guard scenePhase == .active else { return }
                     _ = try? await campus?.loadIdentityCode()
                 }
-                .task {
-                    guard let campus else { return }
+                .task(id: scenePhase) {
+                    guard scenePhase == .active, let campus else { return }
                     do {
-                        let name = try await campus.request(replay: .readOnly) { try await $0.fetchStudentNickname() }
-                        try Task.checkCancellation()
-                        nickname = name
+                        try await campus.refreshNickname()
                     } catch {
                         // Keep the last available display name when a refresh fails.
                     }

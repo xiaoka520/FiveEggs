@@ -35,16 +35,22 @@ enum SchoolPasskey {
         return AuthServerPasskeyBinding(userID: record.userID, deviceID: record.deviceID)
     }
 
-    private static func synchronizedQuery(_ studentID: String) -> [String: Any] {
+    private static func syncKey(_ studentID: String) -> String { "school-passkey-icloud.v1.\(studentID)" }
+
+    static func synchronizationEnabled(studentID: String) -> Bool {
+        UserDefaults.standard.object(forKey: syncKey(studentID)) as? Bool ?? true
+    }
+
+    private static func synchronizedQuery(_ studentID: String, synchronizing: Bool? = nil) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "top.listfx.FiveEggs.school-binding.synchronized.v1",
          kSecAttrAccount as String: studentID,
-         kSecAttrSynchronizable as String: true,
+         kSecAttrSynchronizable as String: synchronizing ?? synchronizationEnabled(studentID: studentID),
          kSecUseDataProtectionKeychain as String: true]
     }
 
-    private static func synchronizedRecord(studentID: String) throws -> Record? {
-        var query = synchronizedQuery(studentID)
+    private static func synchronizedRecord(studentID: String, synchronizing: Bool? = nil) throws -> Record? {
+        var query = synchronizedQuery(studentID, synchronizing: synchronizing)
         query[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -80,15 +86,7 @@ enum SchoolPasskey {
     static func save(_ binding: AuthServerPasskeyBinding, studentID: String, mode: Mode = .system, credentialID: Data? = nil, label: String? = nil) throws {
         let data = try JSONEncoder().encode(Record(userID: binding.userID, deviceID: binding.deviceID, mode: mode, credentialID: credentialID, label: label))
         if mode == .synchronizedSilent {
-            var item = synchronizedQuery(studentID)
-            item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            var status = SecItemAdd(item as CFDictionary, nil)
-            if status == errSecDuplicateItem {
-                status = SecItemUpdate(synchronizedQuery(studentID) as CFDictionary,
-                                       [kSecValueData as String: data] as CFDictionary)
-            }
-            guard status == errSecSuccess else { throw LocalPasskeyAuthenticator.Failure.storage(status) }
+            try saveSynchronizedRecord(data, studentID: studentID, synchronizing: synchronizationEnabled(studentID: studentID))
             UserDefaults.standard.removeObject(forKey: key(studentID))
             return
         }
@@ -96,12 +94,57 @@ enum SchoolPasskey {
                                   forKey: key(studentID))
     }
 
+    private static func saveSynchronizedRecord(_ data: Data, studentID: String, synchronizing: Bool) throws {
+        let query = synchronizedQuery(studentID, synchronizing: synchronizing)
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = synchronizing
+            ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        var status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        guard status == errSecSuccess else { throw LocalPasskeyAuthenticator.Failure.storage(status) }
+    }
+
+    @MainActor
+    static func setSynchronization(_ enabled: Bool, studentID: String) throws {
+        let previous = synchronizationEnabled(studentID: studentID)
+        guard previous != enabled else { return }
+        if let record = try record(studentID: studentID), record.mode == .synchronizedSilent {
+            guard let id = record.credentialID else { throw LocalPasskeyAuthenticator.Failure.keyUnavailable }
+            let source = LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent, synchronizesCredentials: previous)
+            let target = LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent, synchronizesCredentials: enabled)
+            let data = try JSONEncoder().encode(record)
+            let oldTarget = try synchronizedRecord(studentID: studentID, synchronizing: enabled)
+            try source.moveCredential(id: id, toSynchronized: enabled)
+            do {
+                try saveSynchronizedRecord(data, studentID: studentID, synchronizing: enabled)
+                let status = SecItemDelete(synchronizedQuery(studentID, synchronizing: previous) as CFDictionary)
+                guard status == errSecSuccess || status == errSecItemNotFound else {
+                    throw LocalPasskeyAuthenticator.Failure.storage(status)
+                }
+            } catch {
+                // Restore the original key scope before leaving the preference unchanged.
+                try target.moveCredential(id: id, toSynchronized: previous)
+                if let oldTarget {
+                    try saveSynchronizedRecord(JSONEncoder().encode(oldTarget), studentID: studentID, synchronizing: enabled)
+                } else {
+                    SecItemDelete(synchronizedQuery(studentID, synchronizing: enabled) as CFDictionary)
+                }
+                throw error
+            }
+        }
+        UserDefaults.standard.set(enabled, forKey: syncKey(studentID))
+    }
+
     @MainActor
     static func removeLocalCredential(studentID: String) throws {
         LoginBiometrics.setEnabled(false, for: studentID)
         if let record = try record(studentID: studentID) {
             if let id = record.credentialID {
-                try LocalPasskeyAuthenticator(verificationMode: (record.mode ?? .system).verificationMode).removeCredential(id: id)
+                try LocalPasskeyAuthenticator(verificationMode: (record.mode ?? .system).verificationMode,
+                    synchronizesCredentials: synchronizationEnabled(studentID: studentID)).removeCredential(id: id)
             }
             if record.mode == .synchronizedSilent {
                 let status = SecItemDelete(synchronizedQuery(studentID) as CFDictionary)
@@ -118,24 +161,30 @@ enum SchoolPasskey {
     @MainActor
     static func authenticate(binding: AuthServerPasskeyBinding, client: WUSTLoginClient, mode: Mode = .system) async throws {
         var actualMode = mode
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "top.listfx.FiveEggs.school-binding.synchronized.v1",
-            kSecAttrSynchronizable as String: true, kSecUseDataProtectionKeychain as String: true,
-            kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitAll
-        ]
-        var items: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &items)
-        if status == errSecSuccess, let records = items as? [Data],
-           records.contains(where: {
-               guard let record = try? JSONDecoder().decode(Record.self, from: $0) else { return false }
-               return record.deviceID == binding.deviceID && record.userID == binding.userID
-           }) {
-            actualMode = .synchronizedSilent
-        } else if status != errSecSuccess && status != errSecItemNotFound {
-            throw LocalPasskeyAuthenticator.Failure.storage(status)
+        var synchronizing = true
+        for scope in [false, true] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "top.listfx.FiveEggs.school-binding.synchronized.v1",
+                kSecAttrSynchronizable as String: scope, kSecUseDataProtectionKeychain as String: true,
+                kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitAll
+            ]
+            var items: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &items)
+            if status == errSecSuccess, let records = items as? [Data],
+               records.contains(where: {
+                   guard let record = try? JSONDecoder().decode(Record.self, from: $0) else { return false }
+                   return record.deviceID == binding.deviceID && record.userID == binding.userID
+               }) {
+                actualMode = .synchronizedSilent
+                synchronizing = scope
+                break
+            } else if status != errSecSuccess && status != errSecItemNotFound {
+                throw LocalPasskeyAuthenticator.Failure.storage(status)
+            }
         }
-        let authenticator = LocalPasskeyAuthenticator(verificationMode: actualMode.verificationMode)
+        let authenticator = LocalPasskeyAuthenticator(verificationMode: actualMode.verificationMode,
+                                                      synchronizesCredentials: synchronizing)
         let result = try await client.loginWithPasskey(binding: binding, applicationName: "FiveEggs", authenticate: { request in
             try await authenticator.assert(request)
         })

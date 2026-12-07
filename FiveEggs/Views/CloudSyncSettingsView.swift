@@ -8,6 +8,8 @@ struct CloudSyncSettingsView: View {
     @AppStorage(CampusNetworkPreference.otpICloudSyncKey) private var otpSyncEnabled = true
     @Environment(\.scenePhase) private var scenePhase
     @State private var otpSyncFailed = false
+    @State private var passkeySyncEnabled = true
+    @State private var passkeySyncFailed = false
 
     var body: some View {
         Form {
@@ -50,6 +52,19 @@ struct CloudSyncSettingsView: View {
                 }
             }
             Section {
+                Toggle("学校通行密钥", isOn: Binding(
+                    get: { passkeySyncEnabled },
+                    set: { value in
+                        guard let studentID else { return }
+                        do {
+                            try SchoolPasskey.setSynchronization(value, studentID: studentID)
+                            passkeySyncEnabled = value
+                        } catch {
+                            passkeySyncFailed = true
+                        }
+                    }
+                ))
+                .disabled(studentID == nil)
                 Toggle("安全令牌（OTP）", isOn: Binding(
                     get: { otpSyncEnabled },
                     set: { value in
@@ -68,10 +83,17 @@ struct CloudSyncSettingsView: View {
             } header: {
                 Text("iCloud 钥匙串")
             } footer: {
-                Text("安全令牌通过 iCloud 钥匙串同步，由此开关单独控制。关闭安全令牌同步后，本机会改用设备钥匙串。")
+                Text("通行密钥和安全令牌由各自开关单独控制，不受上方同步开关影响。关闭通行密钥同步后，当前账号的密钥仅在本机保存，仍可静默登录；同步记录会被移除，其他设备可能需要重新登记。旧版本登记的本机密钥需重新登记后才能同步。")
             }
         }
         .alert("无法更改安全令牌同步", isPresented: $otpSyncFailed) {}
+        .alert("无法更改通行密钥同步", isPresented: $passkeySyncFailed) {
+        } message: {
+            Text("尚未更改同步设置，请稍后重试。")
+        }
+        .task(id: studentID) {
+            if let studentID { passkeySyncEnabled = SchoolPasskey.synchronizationEnabled(studentID: studentID) }
+        }
         .fiveEggsSettingsForm()
         .navigationTitle("iCloud 同步")
         .fiveEggsInlineTitle()

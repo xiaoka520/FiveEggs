@@ -190,6 +190,7 @@ final class CampusSession {
     @ObservationIgnored private var verificationWaiters: [VerificationWaiter] = []
     @ObservationIgnored private var identityCodeRequest: Task<CampusIdentityCode, Error>?
     private var identityCode: CampusIdentityCode?
+    private(set) var nickname: String?
     @ObservationIgnored private var nextRefreshAt = Date.now.addingTimeInterval(refreshInterval)
     @ObservationIgnored private var lastRecoveryError: Error?
     @ObservationIgnored private var closed = false
@@ -198,8 +199,17 @@ final class CampusSession {
         self.studentID = studentID
         cache = CampusCache(studentID: studentID)
         self.context = context
+        nickname = try? WUSTAccount.cachedNickname(studentID: studentID, in: context)
         session = client.map { AuthenticatedSession(client: $0, renewedWithCredential: false) }
         cookies = client == nil ? (try? WUSTAccount.cachedSession(studentID: studentID, in: context)) ?? [] : []
+    }
+
+    func refreshNickname() async throws {
+        let name = try await request(replay: .readOnly) { try await $0.fetchStudentNickname() }
+        try Task.checkCancellation()
+        try checkOpen()
+        nickname = name
+        try WUSTAccount.cacheNickname(name, studentID: studentID, in: context)
     }
 
     var cachedIdentityCode: CampusIdentityCode? {

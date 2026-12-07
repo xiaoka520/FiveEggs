@@ -37,7 +37,8 @@ struct PasskeyRegistrationView: View {
         self.studentID = studentID
         self.mode = mode
         self.operationKind = operation
-        _authenticator = State(initialValue: LocalPasskeyAuthenticator(verificationMode: mode.verificationMode))
+        _authenticator = State(initialValue: LocalPasskeyAuthenticator(verificationMode: mode.verificationMode,
+            synchronizesCredentials: SchoolPasskey.synchronizationEnabled(studentID: studentID)))
     }
 
     var body: some View {
@@ -197,6 +198,7 @@ struct PasskeyRegistrationView: View {
         try await CampusAuthentication.checkTeachingAccountIfAvailable(using: client, studentID: studentID)
         try Task.checkCancellation()
         guard active else { throw CancellationError() }
+        stage = .device
         let deviceName = "FiveEggs"
         if removing {
             registration = try await client.makePasskeyRemoval(applicationName: "FiveEggs")
@@ -206,6 +208,7 @@ struct PasskeyRegistrationView: View {
             if let previous = try SchoolPasskey.binding(studentID: studentID) {
                 revokingPrevious = true
                 let removal = try await client.makePasskeyRemoval(applicationName: "FiveEggs")
+                registration = removal
                 switch try await removal.remove(binding: previous) {
                 case .verificationRequired(let challenge):
                     registration = removal

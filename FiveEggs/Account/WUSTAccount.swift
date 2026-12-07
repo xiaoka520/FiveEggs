@@ -8,6 +8,7 @@ final class WUSTAccount {
     var lastLoginAt: Date? = nil
     private(set) var encryptedPassword: Data? = nil
     private var encryptedProfile: Data?
+    private var encryptedNickname: Data?
     private var encryptedSession: Data?
     @Attribute(.externalStorage) private var encryptedAvatar: Data?
 
@@ -35,6 +36,22 @@ final class WUSTAccount {
         }
         let data = try AccountDataVault.open(encryptedProfile, authenticating: profileIdentity(studentID))
         return try JSONDecoder().decode(StudentProfile.self, from: data)
+    }
+
+    static func cachedNickname(studentID: String, in context: ModelContext) throws -> String? {
+        guard let data = try find(studentID: studentID, in: context)?.encryptedNickname else { return nil }
+        let plaintext = try AccountDataVault.open(data, authenticating: Data("student-nickname:\(studentID)".utf8))
+        return try JSONDecoder().decode(String.self, from: plaintext)
+    }
+
+    static func cacheNickname(_ nickname: String?, studentID: String, in context: ModelContext) throws {
+        guard let account = try find(studentID: studentID, in: context) else { return }
+        account.encryptedNickname = try nickname.map {
+            try AccountDataVault.seal(
+                JSONEncoder().encode($0), authenticating: Data("student-nickname:\(studentID)".utf8)
+            )
+        }
+        try save(in: context)
     }
 
     static func cachedAvatar(studentID: String, in context: ModelContext) throws -> Data? {
