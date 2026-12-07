@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import WUSTFoundation
 
@@ -259,6 +260,8 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
     @State private var retry = 0
     @State private var handledRetry = 0
 
+    private var isShowingCachedResult: Bool { result?.0 == query }
+
     var body: some View {
         Group {
             if let result, result.0 == query {
@@ -270,13 +273,13 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
                     Section {
                         ToolIssueView(
                             error: issue.1,
-                            compact: result?.0 == query,
+                            compact: isShowingCachedResult,
                             reauthenticate: reauthenticate,
-                            retry: { retry += 1 }
+                            retry: { requestRetry() }
                         )
                     }
                 }
-            } else if result?.0 != query {
+            } else if !isShowingCachedResult {
                 ProgressView("正在获取")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
@@ -290,6 +293,11 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
         }
         .onChange(of: refreshID) { retry += 1 }
         .refreshable { await update(isManual: true) }
+    }
+
+    private func requestRetry() {
+        issue = nil
+        retry += 1
     }
 
     private struct Trigger: Hashable {
@@ -323,6 +331,14 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
             await store?(query, value, token)
         } catch {
             guard requestID == id, !Task.isCancelled else { return }
+            #if DEBUG
+            if !(error is SecondaryVerificationRequired) {
+                let errorType = String(reflecting: type(of: error))
+                let code = (error as NSError).code
+                Logger(subsystem: "top.listfx.FiveEggs", category: "ToolQuery")
+                    .notice("Tool request failed (type: \(errorType, privacy: .public), code: \(code, privacy: .public))")
+            }
+            #endif
             issue = (query, error)
         }
     }
@@ -376,10 +392,37 @@ private struct ToolIssueView: View {
             issue("图书馆查询失败", icon: "books.vertical", detail: "暂时无法获取图书馆数据。") {
                 Button("重试", action: retry)
             }
+        case let networkError as URLError:
+            networkIssue(networkError.code)
         default:
-            issue("没能获取数据", icon: "wifi.exclamationmark", detail: "检查网络连接后再试一次。") {
+            otherIssue
+        }
+    }
+
+    private var otherIssue: some View {
+        issue("没能获取数据", icon: "wifi.exclamationmark", detail: "暂时无法完成请求。") {
+            Button("重试", action: retry)
+        }
+    }
+
+    @ViewBuilder
+    private func networkIssue(_ code: URLError.Code) -> some View {
+        switch code {
+        case .timedOut:
+            issue("请求超时", icon: "clock.badge.exclamationmark", detail: "服务未能及时响应。") {
                 Button("重试", action: retry)
             }
+        case .notConnectedToInternet, .networkConnectionLost:
+            issue("网络连接中断", icon: "wifi.exclamationmark", detail: "连接恢复后可以重试。") {
+                Button("重试", action: retry)
+            }
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+             .serverCertificateHasBadDate, .serverCertificateNotYetValid, .appTransportSecurityRequiresSecureConnection:
+            issue("无法建立安全连接", icon: "lock.trianglebadge.exclamationmark", detail: "系统无法验证服务连接。") {
+                Button("重试", action: retry)
+            }
+        default:
+            otherIssue
         }
     }
 

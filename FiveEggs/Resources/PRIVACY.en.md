@@ -50,10 +50,11 @@ iCloud sync is turned on by default at first launch. When enabled, it syncs the 
 | Cached content | The most recent results of grades, exams, credits, training plans, library pages, and similar |
 | IoT device account | Sign-in credentials and preferences for the device service (drinking water, laundry, showers) |
 | Security token (OTP) | The OTP secret, synced through iCloud Keychain |
+| Silent sign-in key | Newly registered software private keys and school binding identifiers, synced through iCloud Keychain |
 
 Before upload, IoT device account credentials are encrypted with a key derived from your Apple Account identifier; another device must be signed in to the same Apple Account to decrypt them. You can turn sync off entirely on the sign-in screen or in "iCloud Sync" in App settings, or turn items off individually. Turning off sync does not delete data already synced to the cloud. The separate iCloud Keychain control manages OTP sync independently of the CloudKit switch.
 
-The App uses a private CloudKit database to sync the data described above except the OTP secret and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. Campus passwords and SMS verification codes are never uploaded to iCloud.
+The App uses a private CloudKit database to sync the data described above except the OTP secret and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. Campus passwords and SMS verification codes are never uploaded to iCloud. Newly registered silent sign-in keys sync independently through iCloud Keychain and support automatic renewal after the first device unlock following a restart. Existing device-bound keys require registration again to sync. Removing a synced key revokes its school registration and deletes the synced private key and binding.
 
 You can manage the App’s iCloud access in the applicable device settings. Turning off sync may affect your experience across devices. Local features that do not require iCloud remain available.
 

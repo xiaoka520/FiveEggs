@@ -33,7 +33,7 @@ struct PasskeyRegistrationView: View {
     @State private var registrationPrompt: PasskeyRegistrationPrompt?
     @State private var operation: Task<Void, Never>?
 
-    init(studentID: String, mode: SchoolPasskey.Mode = .silentExperiment, operation: SchoolPasskeyOperation) {
+    init(studentID: String, mode: SchoolPasskey.Mode = .synchronizedSilent, operation: SchoolPasskeyOperation) {
         self.studentID = studentID
         self.mode = mode
         self.operationKind = operation
@@ -46,7 +46,7 @@ struct PasskeyRegistrationView: View {
                 Section {
                     PasskeyRegistrationProgress(stage: stage, isBusy: busy, removing: removing)
                 } footer: {
-                    Text(removing ? "App 会登录学校并移除当前登记密钥，成功后清除本机密钥。验证码仅在点击获取后发送。" : mode == .silentExperiment
+                    Text(removing ? "App 会登录学校并移除当前登记密钥，成功后清除本机密钥。验证码仅在点击获取后发送。" : mode.isSilent
                          ? "App 会完成学校登录和静默密钥登记。短信或邮箱验证码仅在你点击获取后发送。"
                          : "App 会自动完成学校登录和设备登记。请在系统提示时验证身份。")
                 }
@@ -69,7 +69,7 @@ struct PasskeyRegistrationView: View {
                 }
             }
             .fiveEggsSettingsForm()
-            .navigationTitle(removing ? "移除学校登录密钥" : mode == .silentExperiment ? "登记静默登录密钥" : "登记学校密钥")
+            .navigationTitle(removing ? "移除学校登录密钥" : mode.isSilent ? "登记静默登录密钥" : "登记学校密钥")
             .fiveEggsSheetTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
