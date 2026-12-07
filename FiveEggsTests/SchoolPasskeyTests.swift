@@ -1,6 +1,8 @@
 import Foundation
+import CryptoKit
+import Security
 import Testing
-import WUSTFoundation
+@testable import WUSTFoundation
 @testable import FiveEggs
 
 struct SchoolPasskeyTests {
@@ -49,5 +51,87 @@ struct SchoolPasskeyTests {
 
         SchoolPasskey.remove(studentID: first)
         #expect(try SchoolPasskey.binding(studentID: first) == nil)
+    }
+}
+
+extension SchoolPasskeyTests {
+    // A signed host is required for synchronizable Data Protection Keychain items.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FIVEEGGS_KEYCHAIN_TESTS"] == "1"))
+    @MainActor func softwarePasskeyMovesBetweenCloudAndLocalWithoutChangingKey() async throws {
+        let account = "passkey-scope-\(UUID())"
+        let pref = "school-passkey-icloud.v1.\(account)"
+        var credentialID: Data?
+        defer {
+            for scope in [true, false] {
+                if let credentialID {
+                    try? LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent,
+                        synchronizesCredentials: scope).removeCredential(id: credentialID)
+                }
+                let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: "top.listfx.FiveEggs.school-binding.synchronized.v1",
+                    kSecAttrAccount as String: account, kSecAttrSynchronizable as String: scope,
+                    kSecUseDataProtectionKeychain as String: true]
+                SecItemDelete(query as CFDictionary)
+            }
+            UserDefaults.standard.removeObject(forKey: pref)
+        }
+        // Exercise new registration with synchronization already disabled.
+        try SchoolPasskey.setSynchronization(false, studentID: account)
+        let options: [String: Any] = ["rp": ["id": "auth.wust.edu.cn"], "user": ["id": "AQID"],
+            "challenge": AuthServerPasskeyService.encode(Data(repeating: 1, count: 32)),
+            "pubKeyCredParams": [["type": "public-key", "alg": -7]]]
+        let created = try await LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent,
+            synchronizesCredentials: false).create(optionsJSON: JSONSerialization.data(withJSONObject: options))
+        let object = try #require(JSONSerialization.jsonObject(with: created) as? [String: Any])
+        let encodedID = try #require(object["id"] as? String)
+        let base64 = encodedID.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let id = try #require(Data(base64Encoded: base64 + String(repeating: "=", count: (4 - base64.count % 4) % 4)))
+        credentialID = id
+        try SchoolPasskey.save(AuthServerPasskeyBinding(userID: "synthetic", deviceID: account),
+            studentID: account, mode: .synchronizedSilent, credentialID: id, label: "Synthetic")
+        func keyRecord(_ scope: Bool) throws -> Data? {
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "cn.wustfoundation.local-passkey.v1.synchronized.v1",
+                kSecAttrAccount as String: encodedID, kSecAttrSynchronizable as String: scope,
+                kSecUseDataProtectionKeychain as String: true, kSecReturnData as String: true]
+            var value: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &value)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess else { throw LocalPasskeyAuthenticator.Failure.storage(status) }
+            return value as? Data
+        }
+        struct StoredKey: Decodable, Equatable {
+            let id: Data
+            let user: Data
+            let rp: String
+            let softwareKey: Data?
+        }
+        let original = try JSONDecoder().decode(StoredKey.self, from: #require(try keyRecord(false)))
+        #expect(original.softwareKey != nil)
+        #expect(try keyRecord(true) == nil)
+        // Both directions must preserve the exact key, account binding and silent eligibility.
+        for scope in [true, false, true] {
+            try SchoolPasskey.setSynchronization(scope, studentID: account)
+            #expect(SchoolPasskey.synchronizationEnabled(studentID: account) == scope)
+            #expect(try SchoolPasskey.silentBinding(studentID: account)?.deviceID == account)
+            #expect(try JSONDecoder().decode(StoredKey.self, from: #require(try keyRecord(scope))) == original)
+            #expect(try keyRecord(!scope) == nil)
+            let request = AuthServerPasskeyRequest(challenge: Data(repeating: 2, count: 32),
+                relyingPartyID: "auth.wust.edu.cn", allowedCredentialIDs: [id],
+                timeoutMilliseconds: nil, userVerificationPreference: nil)
+            let assertion = try await LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent,
+                synchronizesCredentials: scope).assert(request)
+            var signed = assertion.authenticatorData
+            signed.append(Data(SHA256.hash(data: assertion.clientDataJSON)))
+            let privateKey = try P256.Signing.PrivateKey(x963Representation: #require(original.softwareKey))
+            #expect(try privateKey.publicKey.isValidSignature(
+                P256.Signing.ECDSASignature(derRepresentation: assertion.signature), for: signed))
+            #expect(assertion.authenticatorData[32] == (scope ? 0x1d : 0x0d))
+        }
+        // Missing key material must fail without changing the setting or discarding the binding.
+        try LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent).removeCredential(id: id)
+        #expect(throws: (any Error).self) { try SchoolPasskey.setSynchronization(false, studentID: account) }
+        #expect(SchoolPasskey.synchronizationEnabled(studentID: account))
+        #expect(try SchoolPasskey.binding(studentID: account)?.deviceID == account)
     }
 }

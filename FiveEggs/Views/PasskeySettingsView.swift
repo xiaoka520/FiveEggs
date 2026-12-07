@@ -56,7 +56,11 @@ struct PasskeySettingsView: View {
                     }
                 }
             } footer: {
-                Text("新登记的静默密钥通过 iCloud 钥匙串同步。同一 Apple 账户的设备同步完成后可自动续登，每次设备重启后需先解锁一次。已有本机密钥需重新登记才能同步。")
+                if SchoolPasskey.synchronizationEnabled(studentID: studentID) {
+                    Text("新登记的静默密钥通过 iCloud 钥匙串同步。同一 Apple 账户的设备同步完成后可自动续登，每次设备重启后需先解锁一次。已有本机密钥需重新登记才能同步。")
+                } else {
+                    Text("当前账号的静默密钥仅在本机保存，每次设备重启后需先解锁一次。可在“iCloud 同步”中开启通行密钥同步。")
+                }
             }
             if review != nil {
                 Section { Text("演示操作仅改变本次演示状态，不登记或撤销学校密钥。") }

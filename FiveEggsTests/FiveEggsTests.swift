@@ -68,6 +68,27 @@ struct FiveEggsTests {
         #expect(try WUSTAccount.savedPassword(studentID: student.studentID, in: context) == nil)
     }
 
+    @Test func nicknameCachePersistsPerAccountAndRestoresWithSession() throws {
+        let context = container.mainContext
+        let first = UUID().uuidString
+        let second = UUID().uuidString
+        context.insert(WUSTAccount(studentID: first))
+        context.insert(WUSTAccount(studentID: second))
+        try context.save()
+        #expect(try WUSTAccount.cachedNickname(studentID: first, in: context) == nil)
+        try WUSTAccount.cacheNickname("昵称 A", studentID: first, in: context)
+        try WUSTAccount.cacheNickname("昵称 B", studentID: second, in: context)
+        let reopened = ModelContext(container)
+        #expect(try WUSTAccount.cachedNickname(studentID: first, in: reopened) == "昵称 A")
+        #expect(try WUSTAccount.cachedNickname(studentID: second, in: reopened) == "昵称 B")
+        #expect(CampusSession(studentID: first, context: reopened).nickname == "昵称 A")
+        try WUSTAccount.cacheNickname("", studentID: first, in: reopened)
+        #expect(CampusSession(studentID: first, context: reopened).nickname == "")
+        try WUSTAccount.cacheNickname(nil, studentID: first, in: reopened)
+        #expect(CampusSession(studentID: first, context: reopened).nickname == nil)
+        #expect(try WUSTAccount.cachedNickname(studentID: second, in: reopened) == "昵称 B")
+    }
+
     private func makeCampusSession() throws -> (CampusSession, WUSTLoginClient) {
         let studentID = UUID().uuidString
         let client = try WUSTLoginClient(username: studentID, allowsIPv6: true)
