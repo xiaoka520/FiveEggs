@@ -429,7 +429,8 @@ final class CloudSync {
     private var sessionToken = UUID()
     /// Guards against two passes overlapping on the same record when a task restart races a
     /// cancellation that has not been observed yet.
-    private var isSynchronizing = false
+    @ObservationIgnored private var isSynchronizing = false
+    @ObservationIgnored private var synchronizationWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     var options = CloudSyncOptions.load() {
         didSet { options.save(); requestID += 1 }
     }
@@ -477,15 +478,31 @@ final class CloudSync {
     private func synchronize(
         localAccount: CloudAccount?, timetable: TimetableModel?, laundry: LaundrySession?, cache: CampusCache?, request: Int
     ) async {
-        // Everything a pass may read is captured once here. Reading `options` or the account
-        // mid-pass would mix a snapshot from before a change with one from after it.
         while isSynchronizing {
-            do { try await Task.sleep(for: .milliseconds(100)) }
-            catch { return }
+            guard !Task.isCancelled, request == requestID else { return }
+            let id = UUID()
+            let (completion, waiter) = AsyncStream<Void>.makeStream()
+            synchronizationWaiters[id] = waiter
+            var iterator = completion.makeAsyncIterator()
+            _ = await iterator.next()
+            synchronizationWaiters.removeValue(forKey: id)
         }
         guard !Task.isCancelled, request == requestID else { return }
         isSynchronizing = true
-        defer { isSynchronizing = false }
+        defer {
+            isSynchronizing = false
+            let waiters = synchronizationWaiters.values
+            synchronizationWaiters.removeAll()
+            for waiter in waiters { waiter.finish() }
+        }
+        await performSynchronization(localAccount: localAccount, timetable: timetable, laundry: laundry, cache: cache, request: request)
+    }
+
+    private func performSynchronization(
+        localAccount: CloudAccount?, timetable: TimetableModel?, laundry: LaundrySession?, cache: CampusCache?, request: Int
+    ) async {
+        // Everything a pass may read is captured once here. Reading `options` or the account
+        // mid-pass would mix a snapshot from before a change with one from after it.
         let context = SyncContext(requestID: request, sessionToken: sessionToken,
                                   options: options, cacheState: await cache?.state())
         status = .syncing
