@@ -349,6 +349,7 @@
 "退出登录" = "Sign Out";
 "退出登录？" = "Sign out?";
 "退出物联网设备账户" = "Sign Out of your IoT device account";
+"退出物联网设备账户失败，请重试。" = "Couldn’t sign out of your IoT device account. Please try again.";
 "选择学期" = "Select Term";
 "选择常用洗衣房" = "Choose a Preferred Laundry Room";
 "选择洗衣房" = "Select Laundry Room";

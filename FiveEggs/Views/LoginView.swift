@@ -8,6 +8,7 @@ import WUSTFoundation
 
 @MainActor
 struct LoginView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(CloudSync.self) private var cloudSync: CloudSync?
@@ -49,6 +50,7 @@ struct LoginView: View {
 
     @State private var loginOrder: LoginMethod = .studentID
     @State private var studentID = ""
+    @State private var silentPasskeyAccount: String?
     @State private var password = ""
     @State private var showsPassword = false
     @State private var phoneNumber = ""
@@ -148,6 +150,11 @@ struct LoginView: View {
             && !trimmedPhoneNumber.isEmpty && trimmedPhoneNumber != ReviewDemoView.username
     }
 
+    private var passkeyLookupAccount: String? {
+        guard loginOrder == .studentID, !trimmedStudentID.isEmpty else { return nil }
+        return trimmedStudentID
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -162,16 +169,14 @@ struct LoginView: View {
                     VStack(spacing: 14) {
                         agreementNotice
                         signInButton
-                        if loginOrder == .studentID, !trimmedStudentID.isEmpty,
-                           LoginBiometrics.isEnabled(for: trimmedStudentID),
-                           (try? SchoolPasskey.silentBinding(studentID: trimmedStudentID)) != nil {
+                        if let account = passkeyLookupAccount, silentPasskeyAccount == account {
                             Button {
                                 isSigningIn = true
                                 loginError = nil
                                 focusedField = nil
                                 Task {
                                     defer { isSigningIn = false }
-                                    await signInWithPasskey()
+                                    await signInWithPasskey(account: account)
                                 }
                             } label: {
                                 Image(systemName: LoginBiometrics.symbol)
@@ -268,6 +273,13 @@ struct LoginView: View {
             newValue != nil
         }
         #endif
+        .task(id: passkeyLookupAccount) { [account = passkeyLookupAccount] in
+            guard !Task.isCancelled, account == passkeyLookupAccount else { return }
+            refreshSilentPasskey(for: account)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshSilentPasskey(for: passkeyLookupAccount) }
+        }
         // 倒计时挂在根视图：切到学号登录、验证码输入框被移除时也不会暂停
         .task(id: remaining > 0) {
             while remaining > 0 {
@@ -628,8 +640,20 @@ private extension LoginView {
         }
     }
 
-    private func signInWithPasskey() async {
-        let account = trimmedStudentID
+    private func refreshSilentPasskey(for account: String?) {
+        guard let account, LoginBiometrics.isEnabled(for: account),
+              (try? SchoolPasskey.silentBinding(studentID: account)) != nil else {
+            silentPasskeyAccount = nil
+            return
+        }
+        silentPasskeyAccount = account
+    }
+
+    private func signInWithPasskey(account: String) async {
+        guard account == trimmedStudentID, loginOrder == .studentID else { return }
+        defer {
+            if account == passkeyLookupAccount { refreshSilentPasskey(for: account) }
+        }
         resetSMSLogin()
         do {
             guard LoginBiometrics.isEnabled(for: account),
