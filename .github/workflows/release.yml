@@ -23,7 +23,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          releases=$(python3 .github/scripts/release.py plan "$BEFORE" "$GITHUB_SHA")
+          releases=$(python3 .github/scripts/release.py "$BEFORE" "$GITHUB_SHA")
           echo "releases=$releases" >> "$GITHUB_OUTPUT"
 
   build:
@@ -44,8 +44,6 @@ jobs:
     env:
       VERSION: ${{ matrix.release.version }}
       REVISION: ${{ matrix.release.commit }}
-      BASELINE: ${{ matrix.release.baseline }}
-      PREVIOUS_VERSION: ${{ matrix.release.previous_version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -87,8 +85,6 @@ jobs:
             echo "A release for $tag already exists."
             exit 0
           fi
-          notes="$RUNNER_TEMP/release-notes.md"
-          python3 .github/scripts/release.py notes "$BASELINE" "$REVISION" "$PREVIOUS_VERSION" "$VERSION" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > "$notes"
           gh release create "$tag" "$RUNNER_TEMP/FiveEggs-$VERSION-iOS-unsigned.xcarchive.zip" \
             --repo "$GITHUB_REPOSITORY" --target "$REVISION" --draft \
-            --title "FiveEggs $VERSION" --notes-file "$notes"
+            --title "FiveEggs $VERSION" --notes ''
