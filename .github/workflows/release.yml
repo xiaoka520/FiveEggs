@@ -14,7 +14,7 @@ jobs:
     outputs:
       releases: ${{ steps.versions.outputs.releases }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
       BASELINE: ${{ matrix.release.baseline }}
       PREVIOUS_VERSION: ${{ matrix.release.previous_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.release.commit }}
           fetch-depth: 0
@@ -70,7 +70,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           ditto -c -k --keepParent "$archive" "$RUNNER_TEMP/FiveEggs-$VERSION-iOS-unsigned.xcarchive.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: FiveEggs-${{ matrix.release.version }}-iOS-unsigned
           path: ${{ runner.temp }}/FiveEggs-${{ matrix.release.version }}-iOS-unsigned.xcarchive.zip
