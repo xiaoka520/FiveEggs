@@ -60,6 +60,10 @@ extension SchoolPasskeyTests {
     @MainActor func softwarePasskeyMovesBetweenCloudAndLocalWithoutChangingKey() async throws {
         let account = "passkey-scope-\(UUID())"
         let pref = "school-passkey-icloud.v1.\(account)"
+        let stateQuery: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "top.listfx.FiveEggs.school-binding.sync-state.v1",
+            kSecAttrAccount as String: account, kSecAttrSynchronizable as String: false,
+            kSecUseDataProtectionKeychain as String: true]
         var credentialID: Data?
         defer {
             for scope in [true, false] {
@@ -73,6 +77,7 @@ extension SchoolPasskeyTests {
                     kSecUseDataProtectionKeychain as String: true]
                 SecItemDelete(query as CFDictionary)
             }
+            SecItemDelete(stateQuery as CFDictionary)
             UserDefaults.standard.removeObject(forKey: pref)
         }
         // Exercise new registration with synchronization already disabled.
@@ -128,6 +133,19 @@ extension SchoolPasskeyTests {
                 P256.Signing.ECDSASignature(derRepresentation: assertion.signature), for: signed))
             #expect(assertion.authenticatorData[32] == (scope ? 0x1d : 0x0d))
         }
+        // Simulate interruption after the key moved but before the binding or active scope changed.
+        let journal = try JSONSerialization.data(withJSONObject: [
+            "enabled": true, "migration": ["target": false, "credentialID": id.base64EncodedString()]
+        ])
+        let status = SecItemUpdate(stateQuery as CFDictionary, [kSecValueData as String: journal] as CFDictionary)
+        try #require(status == errSecSuccess)
+        try LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent).moveCredential(id: id, toSynchronized: false)
+        #expect(try keyRecord(true) == nil)
+        #expect(try SchoolPasskey.binding(studentID: account)?.deviceID == account)
+        UserDefaults.standard.removeObject(forKey: pref)
+        #expect(!SchoolPasskey.synchronizationEnabled(studentID: account))
+        #expect(try JSONDecoder().decode(StoredKey.self, from: #require(try keyRecord(false))) == original)
+        try SchoolPasskey.setSynchronization(true, studentID: account)
         // Missing key material must fail without changing the setting or discarding the binding.
         try LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent).removeCredential(id: id)
         #expect(throws: (any Error).self) { try SchoolPasskey.setSynchronization(false, studentID: account) }
