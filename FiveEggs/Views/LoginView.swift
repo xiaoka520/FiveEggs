@@ -647,7 +647,7 @@ private extension LoginView {
             try Task.checkCancellation()
             let client = try makeCampusLoginClient(username: account)
             do {
-                try await SchoolPasskey.authenticate(binding: binding, client: client, mode: .silentExperiment)
+                try await SchoolPasskey.authenticate(binding: binding, studentID: account, client: client, mode: .silentExperiment)
                 await completeLogin(using: client, authenticatedStudentID: account, allowPasswordless: true)
             } catch {
                 if let challenge = await client.pendingReAuthChallenge {

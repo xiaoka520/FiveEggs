@@ -505,7 +505,8 @@ final class CampusSession {
             var passkeyAuthenticated = false
             do {
                 return try await withTaskCancellationHandler {
-                    try await SchoolPasskey.authenticate(binding: binding, client: candidate, mode: .silentExperiment)
+                    try await SchoolPasskey.authenticate(binding: binding, studentID: studentID,
+                                                         client: candidate, mode: .silentExperiment)
                     passkeyAuthenticated = true
                     try await CampusAuthentication.checkTeachingAccountIfAvailable(using: candidate, studentID: studentID)
                     try checkOpen()
