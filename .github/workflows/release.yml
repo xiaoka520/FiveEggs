@@ -1,0 +1,94 @@
+name: FiveEggs Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.versions.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find changed app versions
+        id: versions
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          releases=$(python3 .github/scripts/release.py plan "$BEFORE" "$GITHUB_SHA")
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.releases != '[]'
+    name: FiveEggs ${{ matrix.release.version }}
+    runs-on: xcode-27
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
+    concurrency:
+      group: fiveeggs-release-${{ matrix.release.version }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ matrix.release.version }}
+      REVISION: ${{ matrix.release.commit }}
+      BASELINE: ${{ matrix.release.baseline }}
+      PREVIOUS_VERSION: ${{ matrix.release.previous_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.release.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Archive iOS Release
+        run: |
+          archive="$RUNNER_TEMP/FiveEggs.xcarchive"
+          if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcodebuild archive \
+            -project FiveEggs.xcodeproj \
+            -scheme FiveEggs \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive" \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO
+          ditto -c -k --keepParent "$archive" "$RUNNER_TEMP/FiveEggs-$VERSION-iOS-unsigned.xcarchive.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FiveEggs-${{ matrix.release.version }}-iOS-unsigned
+          path: ${{ runner.temp }}/FiveEggs-${{ matrix.release.version }}-iOS-unsigned.xcarchive.zip
+          if-no-files-found: error
+
+      - name: Create GitHub Release draft
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if printf '%s\n' "$existing" | grep -Fxq "$tag"; then
+            echo "A release for $tag already exists."
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/release-notes.md"
+          python3 .github/scripts/release.py notes "$BASELINE" "$REVISION" "$PREVIOUS_VERSION" "$VERSION" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > "$notes"
+          gh release create "$tag" "$RUNNER_TEMP/FiveEggs-$VERSION-iOS-unsigned.xcarchive.zip" \
+            --repo "$GITHUB_REPOSITORY" --target "$REVISION" --draft \
+            --title "FiveEggs $VERSION" --notes-file "$notes"
