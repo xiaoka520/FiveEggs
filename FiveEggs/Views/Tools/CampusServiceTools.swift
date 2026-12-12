@@ -1,17 +1,27 @@
 import SwiftUI
-import PDFKit
+import WebKit
 import WUSTFoundation
 
 struct ShuttleTool: View {
     let campus: CampusSession?
     @State private var refreshID = 0
+    @State private var showsPortal = false
+    @State private var browserSchedule: CampusShuttleSchedule?
+    @Environment(\.campusCache) private var cache
 
     var body: some View {
         ScrollView {
-            CachedToolQuery(key: "shuttle", query: true, load: { _ in
-                try await campus?.request(replay: .readOnly) { try await $0.fetchCampusShuttleSchedule() } ?? ReviewSamples.shuttle()
-            }, refreshID: refreshID) { schedule in
-                ShuttleBoard(schedule: schedule)
+            Group {
+                if let browserSchedule {
+                    ShuttleBoard(schedule: browserSchedule)
+                } else {
+                    CachedToolQuery(key: "shuttle", query: true, load: { _ in
+                        try await loadSchedule()
+                    }, refreshID: refreshID) { schedule in
+                        ShuttleBoard(schedule: schedule)
+                    }
+                    .environment(\.shuttlePortalPresentation, campus == nil ? nil : $showsPortal)
+                }
             }
             .frame(maxWidth: 1040)
             .padding(20)
@@ -20,9 +30,226 @@ struct ShuttleTool: View {
         .academicPage()
         .navigationTitle("校车时刻")
         .toolbar {
-            Button("刷新校车时刻", systemImage: "arrow.clockwise") { refreshID += 1 }
-                .keyboardShortcut("r", modifiers: .command)
+            Button("刷新校车时刻", systemImage: "arrow.clockwise") {
+                browserSchedule = nil
+                refreshID += 1
+            }
+            .keyboardShortcut("r", modifiers: .command)
         }
+        .sheet(isPresented: $showsPortal) {
+            if let campus {
+                ShuttlePortalSheet(campus: campus) { schedule in
+                    browserSchedule = schedule
+                    showsPortal = false
+                }
+            }
+        }
+    }
+
+    private func loadSchedule() async throws -> CampusShuttleSchedule {
+        guard let campus else { return try ReviewSamples.shuttle() }
+        let cached = await cache?.read(CampusShuttleSchedule.self, key: "shuttle", query: true)
+        return try await CampusSession.$isManualRefresh.withValue(CampusSession.isManualRefresh || cached == nil) {
+            try await campus.fetchShuttleSchedule()
+        }
+    }
+}
+
+private struct ShuttlePortalSheet: View {
+    let campus: CampusSession
+    let onRead: (CampusShuttleSchedule) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.campusCache) private var cache
+    @State private var browser = WebKitBrowserOwner()
+    @State private var policy = ShuttlePortalNavigationPolicy()
+    @State private var portal: Portal = .primary
+
+    private enum Portal: String, CaseIterable {
+        case primary, backup
+
+        var title: LocalizedStringKey { self == .primary ? "原门户" : "新门户" }
+        var scheduleURL: URL { self == .primary ? CampusShuttle.scheduleURL : CampusShuttle.backupScheduleURL }
+
+        var loginURL: URL {
+            var components = URLComponents(url: scheduleURL, resolvingAgainstBaseURL: false)!
+            components.path = "/auth"
+            components.fragment = nil
+            components.queryItems = [URLQueryItem(name: "service", value: scheduleURL.absoluteString)]
+            return components.url!
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ToolLoginBrowser(webView: browser.webView, url: portal.scheduleURL, loadState: browser.loadState)
+                .id(browser.preparation)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Text("如需登录，请在学校页面完成。班次表加载后会自动返回。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(.bar)
+                }
+                .navigationTitle("校车门户")
+                .fiveEggsSheetTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Picker("门户", selection: $portal) {
+                            ForEach(Portal.allCases, id: \.self) { source in
+                                Text(source.title).tag(source)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .disabled(browser.webView == nil)
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("登录门户", systemImage: "person.crop.circle.badge.checkmark") {
+                            browser.webView?.load(URLRequest(url: portal.loginURL))
+                        }
+                        .disabled(browser.webView == nil)
+                    }
+                }
+        }
+        #if os(macOS)
+        .frame(minWidth: 550, idealWidth: 740, minHeight: 450, idealHeight: 650)
+        #endif
+        .task {
+            guard browser.webView == nil else { return }
+            guard let store = await campus.shuttlePortalDataStore(), !Task.isCancelled else { return }
+            ShuttleDiagnostics.record("browser opened")
+            browser.prepare {
+                let configuration = WKWebViewConfiguration()
+                configuration.websiteDataStore = store
+                configuration.defaultWebpagePreferences.preferredContentMode = .desktop
+                let view = WKWebView(frame: .zero, configuration: configuration)
+                view.navigationDelegate = policy
+                return view
+            }
+        }
+        .onChange(of: portal) { _, selected in
+            browser.load(selected.scheduleURL)
+        }
+        .task(id: browser.webView == nil ? nil : portal) {
+            guard let view = browser.webView else { return }
+            await readTimetable(in: view, from: portal)
+        }
+    }
+
+    private func readTimetable(in view: WKWebView, from selected: Portal) async {
+        guard let scheduleRoute = selected.scheduleURL.fragment,
+              let portalHost = selected.scheduleURL.host else { return }
+        let token = await cache?.state()
+        var lastPortalURL: URL?
+        var restoredScheduleRoute = false
+        while !Task.isCancelled, portal == selected {
+            if let url = view.url, !view.isLoading, url.scheme == "https",
+               url.host == portalHost, (url.port ?? 443) == 443,
+               url.user == nil, url.password == nil {
+                // Both portals render the timetable after the document loads.
+                let result = try? await view.callAsyncJavaScript(
+                    Self.readTimetable, arguments: [
+                        "portalOrigin": "https://" + portalHost,
+                        "scheduleRoute": scheduleRoute,
+                        "mayRestoreRoute": !restoredScheduleRoute && lastPortalURL == url
+                    ], in: nil, contentWorld: .defaultClient
+                )
+                guard !Task.isCancelled, portal == selected else { return }
+                if result as? Bool == true {
+                    restoredScheduleRoute = true
+                    ShuttleDiagnostics.record("browser restored timetable route")
+                }
+                lastPortalURL = url
+                if view.url == url, let html = result as? String,
+                   let schedule = try? CampusShuttle.parseRenderedSchedule(html) {
+                    ShuttleDiagnostics.record("browser timetable parsed")
+                    await cache?.write(schedule, key: "shuttle", query: true, expected: token)
+                    guard !Task.isCancelled, portal == selected else { return }
+                    onRead(schedule)
+                    return
+                }
+            } else {
+                lastPortalURL = nil
+            }
+            do { try await Task.sleep(for: .seconds(1)) }
+            catch { return }
+        }
+    }
+
+    private static let readTimetable = #"""
+        if (window.location.origin !== portalOrigin) return null;
+        const headers = ["日期", "起点", "终点", "发车时间", "行车线路"];
+        const table = Array.from(document.querySelectorAll("table")).find(item =>
+            Array.from(item.rows).some(row =>
+                row.cells.length === headers.length && headers.every((header, index) =>
+                    row.cells[index].textContent.replace(/\s+/g, "") === header)));
+        if (!table) {
+            // The portal can finish CAS on its landing page instead of the requested route.
+            // Keep any client-side callback parameters on the existing portal document.
+            const currentHash = window.location.hash;
+            const queryStart = currentHash.indexOf("?");
+            const currentRoute = queryStart < 0 ? currentHash : currentHash.slice(0, queryStart);
+            const target = "#" + scheduleRoute;
+            if (mayRestoreRoute && window.location.pathname === "/" && currentRoute !== target &&
+                window.sessionStorage.getItem("userLogin")) {
+                window.location.replace(target + (queryStart < 0 ? "" : currentHash.slice(queryStart)));
+                return true;
+            }
+            return null;
+        }
+        if (table.outerHTML.length > 128000) return null;
+        const copy = table.cloneNode(true);
+        const title = table.previousElementSibling?.textContent?.trim() || "";
+        if (!copy.caption && title.length <= 180 && /通勤车|班车|校车/.test(title))
+            copy.createCaption().textContent = title;
+        const fragment = document.createElement("div");
+        fragment.append(copy);
+        const note = table.nextElementSibling?.textContent?.trim() || "";
+        if (note.length <= 2000 && /^注\s*[:：]/.test(note)) {
+            const paragraph = document.createElement("p");
+            paragraph.textContent = note;
+            fragment.append(paragraph);
+        }
+        return fragment.innerHTML;
+        """#
+}
+
+private final class ShuttlePortalNavigationPolicy: NSObject, WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        switch webView.url?.host {
+        case CampusShuttle.scheduleURL.host:
+            ShuttleDiagnostics.record("browser original portal loaded")
+        case CampusShuttle.backupScheduleURL.host:
+            ShuttleDiagnostics.record("browser backup portal loaded")
+        case "auth.wust.edu.cn":
+            ShuttleDiagnostics.record("browser school authentication loaded")
+        case "atrust.wust.edu.cn":
+            ShuttleDiagnostics.record("browser aTrust loaded")
+        default:
+            break
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        ShuttleDiagnostics.record("browser navigation failed: code \(error._code)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        ShuttleDiagnostics.record("browser provisional navigation failed: code \(error._code)")
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard action.targetFrame?.isMainFrame != false else { return .allow }
+        guard let url = action.request.url, url.scheme == "https", (url.port ?? 443) == 443,
+              url.user == nil, url.password == nil, let host = url.host,
+              [CampusShuttle.scheduleURL.host, CampusShuttle.backupScheduleURL.host,
+               "auth.wust.edu.cn", "atrust.wust.edu.cn"].contains(host) else { return .cancel }
+        return .allow
     }
 }
 
@@ -186,135 +413,4 @@ struct ShuttleDisplay {
     private static func normalized(_ text: String) -> String {
         text.replacingOccurrences(of: "：", with: ":").filter { !$0.isWhitespace && $0 != "·" }
     }
-}
-
-struct NoticesTool: View {
-    @State private var source = NoticeSource.campus
-    @State private var pageURL: URL?
-
-    nonisolated private struct Query: Hashable, Encodable, Sendable {
-        let source: NoticeSource
-        let url: URL?
-    }
-
-    var body: some View {
-        List {
-            Picker("通知来源", selection: $source) {
-                ForEach(NoticeSource.allCases, id: \.self) { Text($0.name).tag($0) }
-            }
-            .onChange(of: source) { pageURL = nil }
-
-            CachedToolQuery(key: "notices.page", query: Query(source: source, url: pageURL), load: { query in
-                try await NoticeService().fetchPage(source: query.source, at: query.url, using: .shared)
-            }) { page in
-                ToolRows(items: page.items) { item in
-                    NavigationLink {
-                        NoticeDetailTool(summary: item)
-                    } label: {
-                        ToolRow(title: item.title, detail: item.publishedDate)
-                    }
-                }
-                ToolPageLinks(
-                    previous: page.previousPageURL.map { url in { pageURL = url } },
-                    next: page.nextPageURL.map { url in { pageURL = url } }
-                )
-            }
-        }
-        .fiveEggsListBackground()
-        .navigationTitle("学校通知")
-    }
-}
-
-/// NoticeSummary comes from the module boundary. Encoding the wrapper instead
-/// of relying on its inferred MainActor Codable conformance keeps the generic
-/// cache API value-semantic and Sendable without unsafe annotations.
-nonisolated struct EncodableQuery<Value: Encodable & Hashable & Sendable>: Hashable, Encodable, Sendable {
-    let value: Value
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.value == rhs.value }
-
-    func hash(into hasher: inout Hasher) { hasher.combine(value) }
-
-    func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(value)
-    }
-}
-
-private struct NoticeDetailTool: View {
-    let summary: NoticeSummary
-
-    var body: some View {
-        List {
-            Section {
-                Text(summary.title).font(.title3.bold())
-                Text(summary.publishedDate).foregroundStyle(.secondary)
-            }
-            CachedToolQuery(key: "notices.detail", query: EncodableQuery(value: summary), load: { try await NoticeService().fetchDetail($0.value, using: .shared) }) { detail in
-                if detail.hasText {
-                    Section { Text(detail.text).textSelection(.enabled) }
-                }
-                ForEach(detail.images.indices, id: \.self) { index in
-                    let image = detail.images[index]
-                    AsyncImage(url: image.url) { phase in
-                        if let preview = phase.image {
-                            preview.resizable().scaledToFit().accessibilityLabel(image.alt ?? "通知图片")
-                        } else {
-                            Link(image.alt ?? "打开图片", destination: image.url)
-                        }
-                    }
-                }
-                if !detail.documents.isEmpty {
-                    Section("PDF") {
-                        ForEach(detail.documents.indices, id: \.self) { index in
-                            let document = detail.documents[index]
-                            NavigationLink("查看 PDF \(index + 1)") {
-                                ScrollView {
-                                    CachedToolQuery(key: "notices.pdf", query: document, load: { try await NoticeService().fetchPDF($0, using: .shared) }) { data in
-                                        NoticePDF(data: data).frame(height: 650)
-                                    }
-                                }
-                                .navigationTitle("PDF 附件")
-                            }
-                        }
-                    }
-                }
-                if !detail.attachments.isEmpty {
-                    Section("附件") { links(detail.attachments) }
-                }
-                if !detail.links.isEmpty {
-                    Section("相关链接") { links(detail.links) }
-                }
-            }
-            Link("打开原文", destination: summary.url)
-        }
-        .fiveEggsListBackground()
-        .navigationTitle("通知详情")
-        .fiveEggsInlineTitle()
-    }
-
-    private func links(_ links: [NoticeLink]) -> some View {
-        ForEach(links.indices, id: \.self) { index in
-            Link(links[index].title, destination: links[index].url)
-        }
-    }
-}
-
-private struct NoticePDF: FiveEggsPlatformView {
-    let data: Data
-
-    private func makePlatformView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.autoScales = true
-        view.document = PDFDocument(data: data)
-        return view
-    }
-
-    #if os(macOS)
-    func makeNSView(context: Context) -> PDFView { makePlatformView(context: context) }
-    func updateNSView(_ view: PDFView, context: Context) {}
-    #else
-    func makeUIView(context: Context) -> PDFView { makePlatformView(context: context) }
-    func updateUIView(_ view: PDFView, context: Context) {}
-    #endif
 }

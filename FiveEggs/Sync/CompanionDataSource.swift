@@ -15,6 +15,7 @@ final class CompanionDataSource {
     private var lastAcademicAttempt = Date.distantPast
     private var lastLaundryAttempt = Date.distantPast
     private var lastIdleAttempt = Date.distantPast
+    private var idleShopID: String?
     private var idleMachines: WatchSnapshot.IdleMachines?
 
     init(campus: CampusSession, timetable: TimetableModel, laundry: LaundrySession) {
@@ -49,7 +50,7 @@ final class CompanionDataSource {
             },
             laundrySignedIn: laundry.credential != nil,
             washers: washers,
-            idleMachines: idleMachines
+            idleMachines: idleShopID == LaundryPreferences.shared.shop?.id ? idleMachines : nil
         )
     }
 
@@ -110,13 +111,20 @@ final class CompanionDataSource {
         // 取消了全部关注时，手表上也不该再留着旧列表。
         guard let selection = LaundryPreferences.shared.shop, !followed.isEmpty else {
             idleMachines = nil
+            idleShopID = nil
             return
+        }
+        if idleShopID != selection.id {
+            idleShopID = selection.id
+            idleMachines = nil
+            lastIdleAttempt = .distantPast
         }
         guard Date.now.timeIntervalSince(lastIdleAttempt) >= (manual ? 15 : 60) else { return }
         lastIdleAttempt = .now
         do {
             let inventory = try await LaundryIdleFetcher.load(selection: selection)
-            let idleIDs = Set(inventory.availableDevices.map { "\($0.id)" })
+            guard idleShopID == selection.id, LaundryPreferences.shared.shop?.id == selection.id else { return }
+            let idleIDs = Set(inventory.availableDevices.map(\.id))
             let machines = followed.map {
                 WatchSnapshot.IdleMachines.Machine(name: $0.name, isIdle: idleIDs.contains($0.id))
             }
@@ -129,7 +137,7 @@ final class CompanionDataSource {
             return
         } catch {
             // 拉不到就保留上一次的结果，手表上看到的仍是最近一次的空闲情况。
-            if !Task.isCancelled { lastIdleAttempt = .now.addingTimeInterval(-45) }
+            if !Task.isCancelled, idleShopID == selection.id { lastIdleAttempt = .now.addingTimeInterval(-45) }
         }
     }
 

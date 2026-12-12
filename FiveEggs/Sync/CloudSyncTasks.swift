@@ -26,40 +26,80 @@ struct CloudSyncTasks {
         try checkActive()
         if let preferences { apply(preferences) }
     }
-}
 
-// The deployed format stores laundry alongside the timetable in the same versioned record.
-struct CloudLaundrySync {
-    let key: SymmetricKey
-    let snapshot: () -> (LaundryCredential?, Date, Data?, Date)
-    let applyPreferences: (Data, Date) -> Void
-    let applyCredential: (LaundryCredential?, Date) async throws -> Void
-
-    func read() async -> CloudTimetable.Version<CloudLaundry>? {
-        let (credential, modifiedAt, preferences, date) = snapshot()
-        return await CloudPayloadCrypto.localLaundry(credential, credentialModifiedAt: modifiedAt,
-            preferences: preferences, preferencesModifiedAt: date, key: key)
+    func syncLaundry(_ laundry: LaundrySession, legacy: CloudTimetable.Version<CloudLaundry>?,
+                     owner: String, recordName: String) async throws {
+        let defaults = UserDefaults.standard
+        let local = LaundrySnapshot(credential: laundry.credential, modifiedAt: laundry.credentialModifiedAt,
+                                    preferences: defaults.data(forKey: "laundryPreferences.v1"),
+                                    preferencesDate: defaults.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast)
+        try await syncLaundry(local, legacy: legacy, owner: owner, recordName: recordName,
+                              applyPreferences: LaundryPreferences.shared.applyCloud,
+                              applyCredential: laundry.applyCloudCredential)
     }
 
-    func apply(_ cloud: CloudLaundry, checkActive: () throws -> Void) async throws {
-        let result = await CloudPayloadCrypto.openLaundry(cloud, key: key)
+    struct LaundrySnapshot {
+        let credential: LaundryCredential?
+        let modifiedAt: Date
+        let preferences: Data?
+        let preferencesDate: Date
+    }
+
+    func syncLaundry(_ snapshot: LaundrySnapshot, legacy: CloudTimetable.Version<CloudLaundry>?,
+                     owner: String, recordName: String,
+                     applyPreferences: (Data, Date) -> Void,
+                     applyCredential: (LaundryCredential?, Date) async throws -> Void) async throws {
+        typealias Version = CloudTimetable.Version<CloudLaundry>
+        // A separate record keeps older clients from overwriting the new credential format.
+        let synced = try await store.exchange(Version.self, id: recordName + "-laundry-v2") { remote -> Version? in
+            let key: (id: UUID, key: SymmetricKey)?
+            if let remote, remote.value.encryptedCredential != nil {
+                guard let id = remote.value.credentialKeyID else { throw CocoaError(.fileReadCorruptFile) }
+                key = (id, try CloudLaundryKeyStore.load(owner: owner, id: id))
+            } else if snapshot.credential != nil || (remote == nil && legacy?.value.encryptedCredential != nil) {
+                key = try CloudLaundryKeyStore.create(owner: owner)
+            } else {
+                key = nil
+            }
+            let local = try await CloudPayloadCrypto.localLaundry(
+                snapshot.credential, credentialModifiedAt: snapshot.modifiedAt, preferences: snapshot.preferences,
+                preferencesModifiedAt: snapshot.preferencesDate, key: key?.key, keyID: key?.id
+            )
+            if let remote { return CloudLaundry.merge(local, remote) }
+            if let legacy, legacy.value.encryptedCredential != nil, let key {
+                let migrated = try await CloudPayloadCrypto.migrateLaundry(legacy, owner: owner, key: key.key, keyID: key.id)
+                return CloudLaundry.merge(local, migrated)
+            }
+            return CloudLaundry.merge(local, legacy)
+        }
         try checkActive()
-        if let data = result.preferences { applyPreferences(data, cloud.preferencesModifiedAt) }
+        guard let cloud = synced?.value else { return }
+        let incoming: LaundryCredential?
+        if cloud.encryptedCredential != nil {
+            guard let id = cloud.credentialKeyID else { throw CocoaError(.fileReadCorruptFile) }
+            let key = try CloudLaundryKeyStore.load(owner: owner, id: id)
+            incoming = try await CloudPayloadCrypto.openLaundry(cloud, key: key)
+        } else {
+            incoming = nil
+        }
+        try checkActive()
+        if let data = cloud.preferences {
+            applyPreferences(data, cloud.preferencesModifiedAt)
+        }
         if cloud.signedOut == true {
             try await applyCredential(nil, cloud.credentialModifiedAt)
-        } else if let credential = result.credential {
-            try await applyCredential(credential, cloud.credentialModifiedAt)
+        } else if let incoming {
+            try await applyCredential(incoming, cloud.credentialModifiedAt)
         }
-    }
-}
-
-extension CloudLaundrySync {
-    init(session: LaundrySession, key: SymmetricKey) {
-        self.init(key: key, snapshot: {
-            (session.credential, session.credentialModifiedAt,
-             UserDefaults.standard.data(forKey: "laundryPreferences.v1"),
-             UserDefaults.standard.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast)
-        }, applyPreferences: LaundryPreferences.shared.applyCloud, applyCredential: session.applyCloudCredential)
+        try checkActive()
+        // Only remove the old copy once the secure record exists. Retry cleanup after interruptions.
+        if let legacy {
+            _ = try await store.exchange(CloudTimetable.self, id: recordName) { remote in
+                guard var remote, remote.laundry == legacy else { return remote }
+                remote.laundry = nil
+                return remote
+            }
+        }
     }
 }
 
@@ -68,8 +108,7 @@ struct CloudTimetableSync {
     let context: CloudSync.SyncContext
     let checkActive: () throws -> Void
 
-    func synchronize(recordName: String, timetable: TimetableModel, cache: CampusCache?,
-                     laundry: CloudLaundrySync? = nil) async throws -> CloudTimetable? {
+    func synchronize(recordName: String, timetable: TimetableModel, cache: CampusCache?) async throws -> CloudTimetable? {
         let metadata: CampusCache.SyncMetadata?
         if let cache, let expected = context.cacheState {
             metadata = try await cache.syncMetadata(expected: expected)
@@ -89,7 +128,6 @@ struct CloudTimetableSync {
             }
             local.customCourses = syncCourses ? timetable.legacyCourseSnapshot() : [:]
             local.courseEntries = syncCourses ? timetable.customCourseSnapshot() : nil
-            if context.options.laundryAccount { local.laundry = await laundry?.read() }
             if context.options.caches, pendingClear == nil, let cache, localEpoch >= remote.cacheEpoch {
                 local.caches = await Self.localCaches(cache)
             }
@@ -127,10 +165,6 @@ struct CloudTimetableSync {
             if syncCourses { try timetable.applyCustomCourseSnapshot(merged) }
             if let applyToken, context.options.timetable {
                 try await timetable.applyCloudSnapshot(merged, expected: applyToken, checkActive: checkActive)
-            }
-            try checkActive()
-            if context.options.laundryAccount, let laundry, let cloud = merged.laundry?.value {
-                try await laundry.apply(cloud, checkActive: checkActive)
             }
         }
         return merged

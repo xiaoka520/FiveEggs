@@ -30,8 +30,12 @@ struct TimetableView: View {
     @State private var isWeekStripVisible = false
     /// 正在竖着拖的距离（往下为正，按整页坐标量）。拖动时缩略图跟着手指展开、收起，页面本身不动
     @State private var stripDrag: CGFloat = 0
-    /// 这次拖动认定的方向：一开始竖着拖才算拉缩略图；之后手指走斜了也不改判，缩略图不会突然弹回去
-    @State private var stripDragAxis: Axis?
+    private enum TimetableDrag {
+        case weekStrip, switchWeek, ignored
+    }
+
+    /// 根据起手方向锁定操作，拖动中途转向也不会换成另一个操作。
+    @State private var timetableDrag: TimetableDrag?
     /// 已经拖过“松手就切换”的位置。拖到这里轻震一下，告诉你可以松手了
     @State private var stripArmed = false
     /// 手势还在进行。手势被系统打断（来电、布局变化）时不会走 onEnded，靠它把拉到一半的缩略图弹回原位
@@ -185,8 +189,11 @@ struct TimetableView: View {
         #endif
         .onChange(of: isDraggingStrip) { _, dragging in
             // 正常松手时 onEnded 已经收拾好了；这里只处理手势半路被打断
-            if !dragging && (stripDrag != 0 || stripDragAxis != nil) {
-                settleStrip(flipping: false, velocity: 0)
+            if !dragging {
+                if timetableDrag == .weekStrip {
+                    settleStrip(flipping: false, velocity: 0)
+                }
+                timetableDrag = nil
             }
         }
         .task(id: model.loadTrigger) { await model.load() }
@@ -476,7 +483,7 @@ struct TimetableView: View {
         VStack(alignment: .leading, spacing: 0) {
             header(currentWeek: currentWeek)
                 .contentShape(Rectangle())
-                .gesture(stripDragGesture, including: stripGestureMask)
+                .gesture(timetableDragGesture(allowsWeekSwipe: false), including: stripGestureMask)
 
             if model.visibleTimetable != nil {
                 revealingStrip(currentWeek: currentWeek, today: today)
@@ -503,7 +510,6 @@ struct TimetableView: View {
             .clipped()
             // 裁剪框也一起加宽，缩略图滑动时才能铺到屏幕边缘
             .padding(.horizontal, -Self.pageMargin)
-            .opacity(min(1, progress * 1.6))
             .allowsHitTesting(isWeekStripVisible && !isDraggingStrip)
             .accessibilityHidden(!isWeekStripVisible)
     }
@@ -525,22 +531,31 @@ struct TimetableView: View {
         isWeekStripVisible ? -1 : 1
     }
 
-    /// 在标题或课表上竖着拖：往下拉开缩略图，往上推收起。拖过三分之一，或者快速甩一下
-    private var stripDragGesture: some Gesture {
+    /// 标题和课表共用垂直手势，只有课表网格响应横滑换周。
+    private func timetableDragGesture(allowsWeekSwipe: Bool) -> some Gesture {
         // 用整页可视区域的坐标量拖动距离。缩略图展开时课表会被往下挤：要是按课表自己的坐标量，
         // 手指往下走、课表也往下走，量出来的位移被抵掉一半，缩略图就一帧大一帧小地来回跳
-        DragGesture(minimumDistance: 12, coordinateSpace: NamedCoordinateSpace.timetableViewport)
+        DragGesture(minimumDistance: 4, coordinateSpace: NamedCoordinateSpace.timetableViewport)
             .updating($isDraggingStrip) { _, dragging, _ in
                 dragging = true
             }
             .onChanged { value in
                 let translation = value.translation
-                let axis = stripDragAxis
-                    ?? (abs(translation.height) > abs(translation.width) ? Axis.vertical : .horizontal)
-                if stripDragAxis == nil { stripDragAxis = axis }
-                guard axis == .vertical else { return }
+                if timetableDrag == nil {
+                    if abs(translation.height) > abs(translation.width) {
+                        timetableDrag = pageOverflows ? .ignored : .weekStrip
+                    } else {
+                        timetableDrag = allowsWeekSwipe ? .switchWeek : .ignored
+                    }
+                }
+                guard timetableDrag == .weekStrip else { return }
 
-                stripDrag = translation.height
+                // 跟手阶段直接更新高度，避免继承其他界面变化的动画。
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    stripDrag = translation.height
+                }
 
                 let armed = translation.height * stripDirection > stripHeight / 3
                 if armed != stripArmed {
@@ -549,14 +564,28 @@ struct TimetableView: View {
                 }
             }
             .onEnded { value in
-                let isVertical = stripDragAxis == .vertical
+                let drag = timetableDrag
+                timetableDrag = nil
+
+                if drag == .switchWeek {
+                    let distance = value.translation.width
+                    let projected = value.predictedEndTranslation.width
+                    let swiped = abs(distance) >= 44
+                    let flicked = abs(distance) >= 16 && abs(projected) >= 80 && distance * projected > 0
+                    if swiped || flicked {
+                        switchWeek(to: model.week + (distance < 0 ? 1 : -1))
+                    }
+                    return
+                }
+
+                guard drag == .weekStrip else { return }
                 let dragged = value.translation.height * stripDirection > stripHeight / 3
                 let flung = value.predictedEndTranslation.height * stripDirection > stripHeight
-                let flips = isVertical && (dragged || flung)
+                let flips = dragged || flung
 
                 // 拖过位置时已经震过；只是甩了一下才切换的，这里补一下
                 if flips && !stripArmed { stripFeedback += 1 }
-                settleStrip(flipping: flips, velocity: isVertical ? value.velocity.height : 0)
+                settleStrip(flipping: flips, velocity: value.velocity.height)
             }
     }
 
@@ -572,7 +601,6 @@ struct TimetableView: View {
             ? Animation.easeInOut(duration: 0.2)
             : .interpolatingSpring(duration: 0.42, bounce: 0.16, initialVelocity: Double(initialVelocity))
 
-        stripDragAxis = nil
         stripArmed = false
         withAnimation(animation) {
             if flips { isWeekStripVisible.toggle() }
@@ -637,7 +665,7 @@ struct TimetableView: View {
                 }
             )
             .contentShape(Rectangle())
-            .gesture(stripDragGesture, including: stripGestureMask)
+            .simultaneousGesture(timetableDragGesture(allowsWeekSwipe: true))
             .overlay {
                 if model.weeklyMeetings.isEmpty {
                     Text(model.visibleTimetable?.meetings.isEmpty == true ? "这个学期没有课程安排" : "本周没有课程安排")

@@ -36,8 +36,15 @@ struct SessionServiceTests {
         _ = try await one.value
         _ = try await service.load(refreshing: nil, fetch: fetch)
         #expect(calls == 1)
+        #expect(service.prefetchDate(for: two) == two.expiresAt.addingTimeInterval(-4))
         now.addTimeInterval(1)
-        _ = try await service.load(refreshing: two, fetch: fetch)
+        let next = try await service.load(refreshing: two) {
+            now.addTimeInterval(4)
+            return try await fetch()
+        }
+        #expect(service.prefetchDate(for: next) == next.expiresAt.addingTimeInterval(-5))
+        now = two.expiresAt
+        #expect(service.cached?.fetchedAt == next.fetchedAt)
         #expect(calls == 2)
         now.addTimeInterval(10)
         #expect(service.cached == nil)

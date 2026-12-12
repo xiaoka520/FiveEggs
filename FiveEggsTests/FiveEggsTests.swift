@@ -38,13 +38,29 @@ struct FiveEggsTests {
         #expect(retained === client)
     }
 
-    @Test func libraryRejectionDoesNotDiscardTheTeachingSession() async throws {
+    @Test func libraryRejectionDoesNotReplayOrDiscardTheTeachingSession() async throws {
         let (campus, client) = try makeCampusSession()
-        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
-            try await campus.request(replay: .readOnly) { _ in throw LibraryError.authenticationRequired }
+        var attempts = 0
+        await #expect(throws: LibraryError.authenticationRequired) {
+            try await campus.request(replay: .library) { _ in
+                attempts += 1
+                throw LibraryError.authenticationRequired
+            }
         }
+        #expect(attempts == 1)
         let retained = try await campus.request { $0 }
         #expect(retained === client)
+    }
+
+    @Test func frozenAccountBlocksFurtherRequestsEvenAfterRetry() async throws {
+        let (campus, _) = try makeCampusSession()
+        await #expect(throws: AuthServerCredentialError.accountFrozen) {
+            try await campus.request(replay: .readOnly) { _ in throw AuthServerCredentialError.accountFrozen }
+        }
+        campus.retryFailedRecovery()
+        await #expect(throws: AuthServerCredentialError.accountFrozen) {
+            try await campus.request(replay: .library) { _ in Issue.record("Unexpected request after freeze") }
+        }
     }
 
     @Test func requestsWithSideEffectsReturnTheRejectionWithoutReplaying() async throws {

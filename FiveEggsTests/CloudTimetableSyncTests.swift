@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 import WUSTFoundation
@@ -141,34 +142,53 @@ struct CloudTimetableSyncTests {
     }
 
     @Test func laundrySignOutSurvivesSyncWithOldCredentialsAndAllowsNewSignIn() async throws {
-        let key = CloudPayloadCrypto.laundryKey(owner: "test-owner")
         let old = Date(timeIntervalSinceReferenceDate: 100)
         let signedOutAt = old.addingTimeInterval(10)
         let newSignIn = signedOutAt.addingTimeInterval(10)
         let oldCredential = CloudLaundry(encryptedCredential: Data([1]), credentialModifiedAt: old)
-        let signOut = try #require(await CloudPayloadCrypto.localLaundry(
-            nil, credentialModifiedAt: signedOutAt, preferences: nil, preferencesModifiedAt: .distantPast, key: key
-        ))
+        let version = try await CloudPayloadCrypto.localLaundry(
+            nil, credentialModifiedAt: signedOutAt, preferences: nil, preferencesModifiedAt: .distantPast, key: nil
+        )
+        let signOut = try #require(version)
         let merged = try #require(CloudLaundry.merge(signOut, .init(value: oldCredential, modifiedAt: old)))
         #expect(merged.value.signedOut == true)
         #expect(merged.value.encryptedCredential == nil)
         #expect(CloudLaundry.merge(.init(value: oldCredential, modifiedAt: old), merged) == merged)
-        let newCredential = CloudLaundry(encryptedCredential: Data([2]), credentialModifiedAt: newSignIn)
+        let newCredential = CloudLaundry(encryptedCredential: Data([2]), credentialKeyID: UUID(),
+                                         credentialModifiedAt: newSignIn)
         let resumed = CloudLaundry.merge(merged, .init(value: newCredential, modifiedAt: newSignIn))
         #expect(resumed?.value == newCredential)
     }
 
     @Test func laundryCryptoCanSyncPreferencesWithoutACredential() async throws {
-        let key = CloudPayloadCrypto.laundryKey(owner: "test-owner")
         let preferences = Data(#"{"followed":["machine-1"]}"#.utf8)
-        let version = await CloudPayloadCrypto.localLaundry(
+        let version = try await CloudPayloadCrypto.localLaundry(
             nil, preferences: preferences,
-            preferencesModifiedAt: Date(timeIntervalSinceReferenceDate: 5), key: key
+            preferencesModifiedAt: Date(timeIntervalSinceReferenceDate: 5), key: nil
         )
         #expect(version?.value.encryptedCredential == nil)
         #expect(version?.value.preferences == preferences)
-        let opened = await CloudPayloadCrypto.openLaundry(try #require(version).value, key: key)
-        #expect(opened.credential == nil)
-        #expect(opened.preferences == preferences)
+    }
+
+    @Test func syncedLaundryCredentialRequiresItsRandomKey() async throws {
+        let fixture = Data(#"{"userID":"test-user","firstVerifiedAt":1,"lastVerifiedAt":1,"token":"fixture"}"#.utf8)
+        let credential = try JSONDecoder().decode(LaundryCredential.self, from: fixture)
+        let key = SymmetricKey(size: .bits256)
+        let keyID = UUID()
+        let version = try await CloudPayloadCrypto.localLaundry(
+            credential, preferences: nil, preferencesModifiedAt: .distantPast, key: key, keyID: keyID
+        )
+        let cloud = try #require(version).value
+        #expect(cloud.credentialKeyID == keyID)
+        let opened = try await CloudPayloadCrypto.openLaundry(cloud, key: key)
+        #expect(opened?.userID == credential.userID)
+        await #expect(throws: (any Error).self) {
+            _ = try await CloudPayloadCrypto.openLaundry(cloud, key: SymmetricKey(size: .bits256))
+        }
+        await #expect(throws: CloudLaundryKeyStore.KeyUnavailable.self) {
+            _ = try await CloudPayloadCrypto.localLaundry(
+                credential, preferences: nil, preferencesModifiedAt: .distantPast, key: nil
+            )
+        }
     }
 }

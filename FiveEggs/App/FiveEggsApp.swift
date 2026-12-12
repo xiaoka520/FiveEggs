@@ -16,6 +16,9 @@ import UIKit
 
 @main
 struct FiveEggsApp: App {
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(FiveEggsAppDelegate.self) private var appDelegate
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appTheme") private var theme: AppTheme = .system
     @AppStorage(AppPalette.storageKey) private var palette: AppPalette = .single
@@ -70,7 +73,7 @@ struct FiveEggsApp: App {
                         campus: session.campus,
                         laundry: session.laundry,
                         cachedAvatar: session.avatar,
-                        loadAvatar: { try await session.campus.request(replay: .readOnly) { try await $0.fetchStudentAvatar() } },
+                        loadAvatar: { try await session.campus.fetchStudentAvatar() },
                         onReauthenticate: accountRuntime.returnToLogin
                     ) {
                         accountRuntime.signOut()
@@ -106,6 +109,7 @@ struct FiveEggsApp: App {
             #if os(iOS)
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
+                LaundryLiveActivities.resumeCompletionDismissals()
                 accountRuntime.loadSavedAccount()
                 await accountRuntime.refreshCompanionData()
             }
@@ -157,6 +161,42 @@ struct FiveEggsApp: App {
     }
 }
 
+#if os(iOS)
+private final class FiveEggsAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting session: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = session.configuration
+        configuration.delegateClass = FiveEggsSceneDelegate.self
+        return configuration
+    }
+}
+
+private final class FiveEggsSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let item = options.shortcutItem {
+            _ = handle(item)
+        }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(handle(shortcutItem))
+    }
+
+    private func handle(_ item: UIApplicationShortcutItem) -> Bool {
+        guard item.type == "top.listfx.FiveEggs.scanLaundry" else { return false }
+        FiveEggsRuntime.shared.laundryScanRequest = UUID()
+        return true
+    }
+}
+#endif
+
 @MainActor
 @Observable
 final class FiveEggsRuntime {
@@ -195,6 +235,7 @@ final class FiveEggsRuntime {
     }
 
     #if os(iOS)
+    var laundryScanRequest: UUID?
     @ObservationIgnored lazy var watch = WatchCompanion { [weak self] in self?.loadSavedAccount() }
     #endif
 
@@ -332,7 +373,7 @@ struct StudentTabs: View {
     @Environment(\.modelContext) private var modelContext
     @Binding private var theme: AppTheme
     @Binding private var widgetRoute: CampusWidgetKind?
-    @State private var toolRoute: CampusWidgetKind?
+    @State private var toolRoute: CampusToolsView.Destination?
     @State private var avatar: StudentAvatar?
     @State private var didRefreshAvatar = false
     @State private var selection: Destination = .timetable
@@ -389,7 +430,13 @@ struct StudentTabs: View {
     }
 
     private var tools: some View {
-        CampusToolsView(campus: campus, onReauthenticate: onReauthenticate, laundry: laundry, isDemo: isDemo, widgetRoute: $toolRoute)
+        CampusToolsView(
+            campus: campus,
+            onReauthenticate: { onReauthenticate() },
+            laundry: laundry,
+            isDemo: isDemo,
+            destination: $toolRoute
+        )
     }
 
     private var profile: some View {
@@ -475,16 +522,26 @@ struct StudentTabs: View {
             #if os(macOS)
             showsProfile = false
             #endif
-            if route == .timetable {
+            switch route {
+            case .timetable:
                 toolRoute = nil
                 selection = .timetable
-            } else {
+            case .exams:
                 selection = .tools
-                toolRoute = route
+                toolRoute = .exams
+            case .laundry:
+                selection = .tools
+                toolRoute = .laundry
             }
             widgetRoute = nil
         }
         #if os(iOS)
+        .onChange(of: FiveEggsRuntime.shared.laundryScanRequest, initial: true) {
+            guard let request = FiveEggsRuntime.shared.laundryScanRequest else { return }
+            selection = .tools
+            toolRoute = .scanLaundry(request)
+            FiveEggsRuntime.shared.laundryScanRequest = nil
+        }
         .task(id: ActivityTaskID(phase: scenePhase, orders: laundry.trackedOrderIDs)) {
             guard !isDemo else { return }
             laundry.restore()

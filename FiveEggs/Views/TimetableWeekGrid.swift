@@ -15,7 +15,7 @@ import UIKit
 /// - 表头和浅色列标记今天，正在上课的卡片可使用 HDR 辉光。
 /// - 换周时，两周都有的课留在原处，没有了的课淡出，新出现的课浮上来；表头日期像闹钟滚轮一样滚到新数字。
 struct TimetableWeekGrid: View {
-    static let currentCourseHDRKey = "timetableCurrentCourseHDR"
+    nonisolated static let currentCourseHDRKey = "timetableCurrentCourseHDR"
     static let currentCourseHDRDefault = true
 
     struct Day: Hashable {

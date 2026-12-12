@@ -63,6 +63,7 @@ struct LoginView: View {
     @AppStorage("acceptedPrivacyVersion") private var acceptedPrivacyVersion = ""
     @State private var agreesToPolicies = false
     @State private var agreementPage: AgreementPage?
+    @State private var showsPasswordRecovery = false
     @State private var showsNetworkSettings = false
 
     private enum AgreementPage: String, Identifiable {
@@ -186,6 +187,7 @@ struct LoginView: View {
                             Button("打开学校网页登录") {
                                 // Preparing the sheet must remain cheap. Its browser is
                                 // created only when the sheet content is displayed.
+                                coordinator.pending = nil
                                 webLogin = OfficialTeachingLogin(studentID: studentID)
                             }
                             .disabled(!canProceedWithAgreement || studentID.isEmpty || isSigningIn || isSendingCode)
@@ -205,13 +207,32 @@ struct LoginView: View {
             .scrollDismissesKeyboard(.interactively)
             #endif
             .scrollBounceBehavior(.basedOnSize)
-            .safeAreaInset(edge: .bottom) {
-                // Pinned to the bottom of the screen, outside the scrolling form.
-                Button("网络设置") { showsNetworkSettings = true }
-                    .font(.footnote)
-                    .disabled(isSigningIn || isSendingCode)
-                    .padding(.bottom, 8)
+            .contentMargins(.bottom, 52, for: .scrollContent)
+        }
+        .overlay {
+            // Only the footer extends behind the keyboard. The form still resizes and scrolls.
+            HStack(spacing: 20) {
+                Button {
+                    focusedField = nil
+                    showsPasswordRecovery = true
+                } label: {
+                    Text("忘记密码")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                Button {
+                    focusedField = nil
+                    showsNetworkSettings = true
+                } label: {
+                    Text("网络设置")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
             }
+            .font(.footnote)
+            .disabled(isSigningIn || isSendingCode)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background(AppPaletteBackground())
         #if os(iOS)
@@ -228,6 +249,18 @@ struct LoginView: View {
         }
         .sheet(item: $coordinator.verification) { model in
             SecondaryVerificationView(model: model)
+        }
+        .sheet(isPresented: $showsPasswordRecovery) {
+            PasswordRecoveryView(account: trimmedStudentID, isReview: trimmedStudentID == ReviewDemoView.username) { account in
+                resetSMSLogin()
+                coordinator.pending = nil
+                loginOrder = .studentID
+                studentID = account
+                password = ""
+                showsPassword = false
+                loginError = nil
+                showsPasswordRecovery = false
+            }
         }
         .sheet(isPresented: $showsNetworkSettings) {
             NavigationStack {
@@ -543,7 +576,6 @@ private extension LoginView {
     func signIn() {
         guard canSignIn else { return }
         loginError = nil
-        webFallbackStudentID = nil
         focusedField = nil
         showsPassword = false
         isSigningIn = true
@@ -555,6 +587,7 @@ private extension LoginView {
                 await finish(pending)
                 return
             }
+            webFallbackStudentID = nil
             switch method {
             case .studentID:
                 await signInWithStudentID()
@@ -787,6 +820,8 @@ private extension LoginView {
         logger.error("\(operation, privacy: .public)失败，类型 \(errorType, privacy: .public)，错误码 \(code, privacy: .public)")
 
         switch error {
+        case AuthServerCredentialError.accountFrozen:
+            loginError = "学校账号已冻结或锁定，请按学校统一认证页面的提示处理。"
         case AuthServerCredentialError.invalidCredentials:
             loginError = "账号或密码错误，请检查后重试。"
         case SliderCaptchaError.rejected:

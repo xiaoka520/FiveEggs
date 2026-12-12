@@ -29,6 +29,7 @@ final class CampusProfileService {
 final class IdentityCodeService {
     private let now: () -> Date
     private var code: CampusIdentityCode?
+    @ObservationIgnored private var recentLoadTime: TimeInterval = 0
     @ObservationIgnored private var request: Task<CampusIdentityCode, Error>?
     private var closed = false
 
@@ -39,6 +40,14 @@ final class IdentityCodeService {
         return code
     }
 
+    /// Budget for the whole request chain, including session recovery and image decoding.
+    /// Keep a slow sample for several cycles without continually fetching on a short TTL.
+    func prefetchDate(for current: CampusIdentityCode) -> Date {
+        let lifetime = max(0, current.expiresAt.timeIntervalSince(current.fetchedAt))
+        let lead = min(lifetime / 2, max(4, recentLoadTime + 1.25))
+        return current.expiresAt.addingTimeInterval(-lead)
+    }
+
     func load(refreshing previous: CampusIdentityCode?,
               fetch: @escaping () async throws -> CampusIdentityCode) async throws -> CampusIdentityCode {
         guard !closed else { throw CancellationError() }
@@ -46,10 +55,13 @@ final class IdentityCodeService {
         if let request { return try await request.value }
         let task = Task {
             defer { request = nil }
+            let started = now()
             let result = try await fetch()
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
-            guard result.expiresAt > now() else { throw PersonalCenterError.invalidResponse }
+            let received = now()
+            guard result.expiresAt > received else { throw PersonalCenterError.invalidResponse }
+            recentLoadTime = max(recentLoadTime * 0.8, received.timeIntervalSince(started))
             code = result
             return result
         }

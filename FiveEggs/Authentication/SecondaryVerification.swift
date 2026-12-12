@@ -93,6 +93,7 @@ final class SecondaryVerificationModel: Identifiable {
     let id: UUID
     let client: WUSTLoginClient
     let source: Source
+    var automaticRecoveryFailure: AutomaticReAuthFailure?
     /// Login account (student ID), used so the Passwords app suggests the credential that
     /// belongs to this user rather than any entry for the school's site.
     private let account: String?
@@ -395,6 +396,10 @@ final class SecondaryVerificationModel: Identifiable {
             self.importedTokenLabel = secret.issuer ?? secret.accountLabel ?? "已导入令牌"
             self.stage = .bindToken
         }
+    }
+
+    func clearBindingQRCode() {
+        bindingQRCode = nil
     }
 
     /// Confirms an imported token with the six digits the authenticator shows now. Verified

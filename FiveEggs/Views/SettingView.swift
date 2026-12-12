@@ -41,6 +41,7 @@ struct SettingView: View {
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     @Environment(\.openURL) private var openURL
     @Environment(CloudSync.self) private var cloudSync: CloudSync?
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppPalette.storageKey) private var palette: AppPalette = .single
     @AppStorage(TimetableCampus.storageKey) private var campus = TimetableCampus.huangjiahu
     @AppStorage(TimetableWeekGrid.currentCourseHDRKey) private var currentCourseHDR = TimetableWeekGrid.currentCourseHDRDefault
@@ -50,11 +51,50 @@ struct SettingView: View {
     @AppStorage(LaundryLiveActivities.autoStartKey) private var autoStartLiveActivity = true
     #endif
 
-    @State private var hasRegisteredPasskey = false
+    @State private var credentialAvailability: (studentID: String, hasPasskey: Bool, hasOTP: Bool)?
+    @State private var credentialRevision = 0
 
-    private func refreshPasskeyAvailability() {
-        hasRegisteredPasskey = review?.passkeyConfigured ?? ((try? SchoolPasskey.silentBinding(studentID: studentID ?? "")) != nil)
-        if !hasRegisteredPasskey, silentLogin == .passkey { silentLogin = .automatic }
+    private struct CredentialRefresh: Equatable {
+        let studentID: String?
+        let revision: Int
+        let phase: ScenePhase
+    }
+
+    private var silentLoginOptions: [CampusNetworkPreference.SilentLogin]? {
+        if let review {
+            return CampusNetworkPreference.SilentLogin.options(hasPasskey: review.passkeyConfigured, hasOTP: review.tokenConfigured)
+        }
+        guard let availability = credentialAvailability, availability.studentID == studentID else { return nil }
+        return CampusNetworkPreference.SilentLogin.options(hasPasskey: availability.hasPasskey, hasOTP: availability.hasOTP)
+    }
+
+    @ViewBuilder private var silentLoginRow: some View {
+        let currentOptions = silentLoginOptions
+        if let options = currentOptions, options.count > 1 {
+            Picker("静默登录", selection: Binding(
+                get: { options.contains(silentLogin) ? silentLogin : .automatic },
+                set: { silentLogin = $0 }
+            )) {
+                ForEach(options) { option in
+                    Text(LocalizedStringKey(option.title)).tag(option)
+                }
+            }
+            .pickerStyle(.menu)
+        } else if let options = currentOptions {
+            LabeledContent("静默登录") {
+                Text(LocalizedStringKey(options.first?.title ?? "未配置"))
+            }
+        } else {
+            LabeledContent("静默登录") { ProgressView().controlSize(.small) }
+        }
+    }
+
+    private func refreshCredentialAvailability() async {
+        guard review == nil, let studentID else { return }
+        let hasPasskey = (try? SchoolPasskey.silentBinding(studentID: studentID)) != nil
+        let hasOTP = await CampusNetworkPreference.hasConfirmedOTP(studentID: studentID)
+        guard !Task.isCancelled else { return }
+        credentialAvailability = (studentID, hasPasskey, hasOTP)
     }
 
     private func syncedPreference<Value: Equatable>(_ binding: Binding<Value>, field: CloudPreferences.Field) -> Binding<Value> {
@@ -76,34 +116,26 @@ struct SettingView: View {
                 Section("校园账号") {
                     NavigationLink {
                         PasskeySettingsView(studentID: studentID).id(studentID)
-                            .onDisappear { refreshPasskeyAvailability() }
+                            .onDisappear { credentialRevision += 1 }
                     } label: {
                         Label("学校通行密钥", systemImage: "person.badge.key")
                     }
                     NavigationLink {
                         if let review { ReviewOTPSettingsView(review: review) }
-                        else { OTPSettingsView(studentID: studentID).id(studentID) }
+                        else {
+                            OTPSettingsView(studentID: studentID).id(studentID)
+                                .onDisappear { credentialRevision += 1 }
+                        }
                     } label: {
                         Label("安全令牌（OTP）", systemImage: "key.horizontal")
                     }
-                    Picker("默认验证码方式", selection: $verificationPreference) {
+                    Picker("验证码发送方式", selection: $verificationPreference) {
                         ForEach(VerificationPreference.allCases) { option in
                             Text(option.title).tag(option)
                         }
                     }
                     .pickerStyle(.menu)
-                    Picker("静默登录", selection: $silentLogin) {
-                        ForEach(CampusNetworkPreference.SilentLogin.options(hasPasskey: hasRegisteredPasskey)) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .onAppear { refreshPasskeyAvailability() }
-                    .onChange(of: studentID) { _, _ in refreshPasskeyAvailability() }
-                    // Without a registered key the passkey choice is meaningless.
-                    .onChange(of: silentLogin) { _, value in
-                        if value == .passkey, !hasRegisteredPasskey { silentLogin = .automatic }
-                    }
+                    silentLoginRow
                 }
             }
 
@@ -123,10 +155,10 @@ struct SettingView: View {
                     HStack {
                         PaletteSwatch(palette: .single)
                         Text("单色")
+                        Spacer()
                         Text(AppPalette.single.presetName)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        Spacer()
                         if palette == .single { PaletteCheckmark() }
                     }
                     .frame(minHeight: 28)
@@ -231,6 +263,7 @@ struct SettingView: View {
                 Section {
                     NavigationLink {
                         CloudSyncSettingsView(sync: cloudSync, studentID: studentID)
+                            .onDisappear { credentialRevision += 1 }
                     } label: {
                         Label("iCloud 同步", systemImage: "icloud")
                     }
@@ -244,6 +277,9 @@ struct SettingView: View {
                     }
                 }
             }
+        }
+        .task(id: CredentialRefresh(studentID: studentID, revision: credentialRevision, phase: scenePhase)) {
+            if scenePhase == .active { await refreshCredentialAvailability() }
         }
         .fiveEggsSettingsForm()
         .navigationTitle("设置")

@@ -446,7 +446,9 @@ private struct CampusIdentityCodeView: View {
         IdentityPassSheet {
             TimelineView(.periodic(from: .now, by: 0.5)) { context in
                 let now = max(context.date, .now)
-                let valid = scenePhase == .active ? code.flatMap { $0.expiresAt > now ? $0 : nil } : nil
+                // The next code may already be cached when a timeline tick beats the swap task.
+                let visible = code.flatMap { $0.expiresAt > now ? $0 : nil } ?? campus.cachedIdentityCode
+                let valid = scenePhase == .active ? visible : nil
                 IdentityPassCard(student: student, avatar: avatar, code: valid, now: now,
                                  failure: scenePhase == .active ? failure : nil,
                                  isLoading: campus.pendingVerification == nil) {
@@ -496,7 +498,7 @@ private struct CampusIdentityCodeView: View {
         failure = nil
         do {
             var current = try await CampusSession.$isManualRefresh.withValue(isManual) {
-                if !isManual, let code, code.expiresAt > .now { return code }
+                if !isManual, let cached = campus.cachedIdentityCode { return cached }
                 do {
                     return try await campus.loadIdentityCode(refreshing: isManual ? code : nil)
                 } catch is SecondaryVerificationRequired where isManual {
@@ -507,27 +509,29 @@ private struct CampusIdentityCodeView: View {
             while true {
                 try Task.checkCancellation()
                 code = current
-                let lifetime = current.expiresAt.timeIntervalSince(current.fetchedAt)
-                let lead = min(2, lifetime / 4)
-                try await Task.sleep(for: .seconds(max(0, current.expiresAt.timeIntervalSinceNow - lead)))
+                let prefetch = campus.identityCodePrefetchDate(for: current)
+                try await Task.sleep(for: .seconds(max(0, prefetch.timeIntervalSinceNow)))
                 try Task.checkCancellation()
 
-                let next: CampusIdentityCode?
+                let next: CampusIdentityCode
                 do {
                     next = try await campus.loadIdentityCode(refreshing: current)
-                } catch {
+                } catch let error as URLError where [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
+                    // One bounded retry for a transient connection failure, never a login rejection.
                     try Task.checkCancellation()
-                    guard current.expiresAt > .now else { throw error }
-                    next = nil
+                    try await Task.sleep(for: .seconds(0.5))
+                    next = try await campus.loadIdentityCode(refreshing: current)
                 }
-
-                // Fetch slightly early, but keep the displayed code until its countdown ends.
-                try await Task.sleep(for: .seconds(max(0, current.expiresAt.timeIntervalSinceNow)))
                 try Task.checkCancellation()
-                if let next, next.expiresAt > .now {
+                // Leave time for the UI to render before expiry. A late response is used immediately.
+                let swap = min(current.expiresAt.addingTimeInterval(-0.75),
+                               campus.identityCodePrefetchDate(for: next))
+                try await Task.sleep(for: .seconds(max(0, swap.timeIntervalSinceNow)))
+                try Task.checkCancellation()
+                if next.expiresAt > .now {
                     current = next
                 } else {
-                    current = try await campus.loadIdentityCode(refreshing: next ?? current)
+                    current = try await campus.loadIdentityCode(refreshing: next)
                 }
             }
         } catch is SecondaryVerificationRequired {

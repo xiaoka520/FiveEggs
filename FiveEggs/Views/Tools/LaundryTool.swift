@@ -7,9 +7,13 @@ import WUSTFoundation
 struct LaundryTool: View {
     let session: LaundrySession
     var previewDevice: LaundryScanDevice? = nil
+    var opensScannerOnAppearance = false
 
     @State private var showsPicker = false
     @State private var showsSignIn = false
+    @State private var showsScanner = false
+    @State private var handledScanShortcut = false
+    @State private var opensScannerAfterSignIn = false
     @State private var refreshCount = 0
     @State private var message: String?
 
@@ -25,10 +29,18 @@ struct LaundryTool: View {
                 }
             } else {
                 liveSections
+                #if DEBUG
+                Section {
+                    NavigationLink("用机诊断日志") { LaundryDiagnosticsView() }
+                }
+                #endif
             }
         }
         .fiveEggsGroupedList()
         .navigationTitle("饮水洗衣")
+        .navigationDestination(isPresented: $showsScanner) {
+            LaundryScanView(session: session)
+        }
         .toolbar {
             #if os(macOS)
             if previewDevice == nil {
@@ -55,7 +67,16 @@ struct LaundryTool: View {
             if session.credential != nil { await session.refreshRunning() }
         }
         .task {
-            if previewDevice == nil && preferences.shop == nil && !preferences.hasPromptedForShop {
+            if opensScannerOnAppearance {
+                guard !handledScanShortcut else { return }
+                handledScanShortcut = true
+                if session.credential != nil {
+                    showsScanner = true
+                } else {
+                    opensScannerAfterSignIn = true
+                    showsSignIn = true
+                }
+            } else if previewDevice == nil && preferences.shop == nil && !preferences.hasPromptedForShop {
                 preferences.markPrompted()
                 showsPicker = true
             }
@@ -67,7 +88,11 @@ struct LaundryTool: View {
         .sheet(isPresented: $showsPicker) {
             LaundryShopPicker(preferences: preferences)
         }
-        .sheet(isPresented: $showsSignIn) {
+        .sheet(isPresented: $showsSignIn, onDismiss: {
+            guard opensScannerAfterSignIn else { return }
+            opensScannerAfterSignIn = false
+            showsScanner = session.credential != nil
+        }) {
             LaundrySignInSheet(session: session)
         }
         .alert("物联网设备", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -193,38 +218,77 @@ struct LaundryTool: View {
     }
 }
 
-// MARK: - 我的洗衣房
+@MainActor
+enum LaundryDiagnostics {
+    #if DEBUG
+    private static let key = "laundry.device.diagnostics"
 
-private struct LaundryInventoryQuery: Hashable {
-    let selection: LaundryShopSelection
-    let refresh: Int
+    static var entries: [String] {
+        UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+    #endif
+
+    // Only pass fixed event text and status flags. Never include request or response data.
+    static func record(_ event: @autoclosure () -> String) {
+        #if DEBUG
+        let line = "\(Date.now.ISO8601Format())  \(event())"
+        UserDefaults.standard.set(Array((entries + [line]).suffix(200)), forKey: key)
+        #endif
+    }
+
+    static func failure(_ step: String, _ error: Error) {
+        #if DEBUG
+        switch error {
+        case LaundryQueryError.rejected(let code):
+            record("\(step) failed: service code \(code)")
+        case LaundryQueryError.unexpectedStatusCode(let code):
+            record("\(step) failed: HTTP \(code)")
+        case let error as URLError:
+            record("\(step) failed: network code \(error.errorCode)")
+        default:
+            record("\(step) failed: \(type(of: error))")
+        }
+        #endif
+    }
 }
 
-private enum LaundryShopLookupError: LocalizedError {
-    case notFound
+#if DEBUG
+private struct LaundryDiagnosticsView: View {
+    @State private var entries = LaundryDiagnostics.entries
 
-    var errorDescription: String? { "没有找到之前选择的洗衣房，请点右上角重新选择" }
-}
-
-/// 按保存的洗衣房重新找到门店并拉取空闲设备。不需要登录物联网设备账户。
-enum LaundryIdleFetcher {
-    static func load(selection saved: LaundryShopSelection) async throws -> LaundryShopInventory {
-        // 门店对象只能从附近门店接口取得：用保存时的坐标和页码重新找到同一家店
-        let service = LaundryDeviceService()
-        for page in saved.lookupPages {
-            if let coordinate = saved.coordinate {
-                let shops = try await service.fetchNearbyShops(latitude: coordinate.latitude, longitude: coordinate.longitude, page: page)
-                if let shop = shops.items.first(where: { "\($0.id)" == saved.id }) {
-                    return try await service.fetchInventory(for: shop)
-                }
-            } else {
-                let shops = try await service.fetchNearbyShops(page: page)
-                if let shop = shops.items.first(where: { "\($0.id)" == saved.id }) {
-                    return try await service.fetchInventory(for: shop)
+    var body: some View {
+        ScrollView {
+            Text(entries.isEmpty ? "还没有用机日志。扫码后可回到这里查看。" : entries.joined(separator: "\n"))
+                .font(.footnote.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+        }
+        .navigationTitle("用机诊断日志")
+        .toolbar {
+            if !entries.isEmpty {
+                ShareLink(item: entries.joined(separator: "\n"))
+                Button("清空", role: .destructive) {
+                    LaundryDiagnostics.clear()
+                    entries = []
                 }
             }
         }
-        throw LaundryShopLookupError.notFound
+        .onAppear { entries = LaundryDiagnostics.entries }
+    }
+}
+#endif
+
+// MARK: - 我的洗衣房
+
+/// 首页和手表共用已选门店的 ID，日常刷新不再查询附近门店。
+enum LaundryIdleFetcher {
+    static func load(selection saved: LaundryShopSelection) async throws -> LaundryShopInventory {
+        try await LaundryDeviceService().fetchInventory(shopID: saved.id, shopName: saved.name)
     }
 }
 
@@ -234,25 +298,41 @@ private struct LaundryRoomContent: View {
     let preferences: LaundryPreferences
 
     var body: some View {
-        ToolQuery(query: LaundryInventoryQuery(selection: selection, refresh: refresh), load: { query in
-            try await LaundryIdleFetcher.load(selection: query.selection)
-        }) { inventory in
-            let idle = inventory.availableDevices.map { LaundryMachineRef(id: "\($0.id)", name: $0.name) }
-            let shopName = inventory.shop.name
-            Section {
-                LaundryRoomHero(name: shopName, idleCount: idle.count, totalCount: inventory.shop.machineCount)
-                    .task(id: idle) { preferences.remember(idle, shopName: shopName) }
-            }
-            LaundryFollowedSection(preferences: preferences, idleIDs: Set(idle.map(\.id)))
-            LaundryIdleSections(machines: idle, preferences: preferences)
+        ToolQuery(
+            query: selection.id,
+            load: { _ in try await LaundryIdleFetcher.load(selection: selection) },
+            refreshID: refresh,
+            content: { roomContent(inventory: $0, isLoading: false) },
+            loadingContent: { roomContent(inventory: $0, isLoading: $1) }
+        )
+    }
+
+    @ViewBuilder
+    private func roomContent(inventory: LaundryShopInventory?, isLoading: Bool) -> some View {
+        let idle = inventory?.availableDevices.map { LaundryMachineRef(id: $0.id, name: $0.name) }
+        Section {
+            LaundryRoomHero(name: selection.name, idleCount: idle?.count, totalCount: selection.machineCount,
+                            isLoading: isLoading)
+                .task(id: selection.id) { await preferences.backfillMachineCount(for: selection) }
+                .task(id: idle) {
+                    if let idle, preferences.shop?.id == selection.id {
+                        preferences.remember(idle)
+                    }
+                }
+        }
+        if let idle {
+            let idleIDs = Set(idle.map(\.id))
+            LaundryFollowedSection(preferences: preferences, idleIDs: idleIDs)
+            LaundryMachineSections(idle: idle, idleIDs: idleIDs, preferences: preferences)
         }
     }
 }
 
 private struct LaundryRoomHero: View {
     let name: String
-    let idleCount: Int
+    let idleCount: Int?
     let totalCount: Int?
+    let isLoading: Bool
 
     @ScaledMetric(relativeTo: .largeTitle) private var numberSize: CGFloat = 56
 
@@ -261,25 +341,58 @@ private struct LaundryRoomHero: View {
             Text(name)
                 .font(.headline)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(String(idleCount))
+                Text(idleCount.map(String.init) ?? "—")
                     .font(.system(size: numberSize, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(idleCount > 0 ? Color.teal : Color.secondary)
+                    .foregroundStyle((idleCount ?? 0) > 0 ? Color.teal : Color.secondary)
                 Text("台空闲")
                     .font(.title3.weight(.medium))
                 Spacer(minLength: 8)
-                if let totalCount {
+                if let totalCount, totalCount >= (idleCount ?? 0) {
                     Text("共 \(totalCount) 台")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
-            if let totalCount, totalCount > 0 {
-                LaundryCapacityStrip(idle: min(idleCount, totalCount), total: totalCount)
+            if isLoading {
+                LaundryLoadingStrip()
+            } else if let idleCount, let totalCount, totalCount > 0, idleCount <= totalCount {
+                LaundryCapacityStrip(idle: idleCount, total: totalCount)
             }
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct LaundryLoadingStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let segmentWidth = width * 0.32
+            let segment = Capsule()
+                .fill(LinearGradient(colors: [.teal.opacity(0), .teal], startPoint: .leading, endPoint: .trailing))
+                .frame(width: segmentWidth)
+
+            Capsule()
+                .fill(Color.secondary.opacity(0.24))
+                .overlay(alignment: .leading) {
+                    if reduceMotion {
+                        segment.offset(x: (width - segmentWidth) / 2)
+                    } else {
+                        segment.phaseAnimator([false, true]) { segment, atEnd in
+                            segment.offset(x: atEnd ? width : -segmentWidth)
+                        } animation: { atEnd in
+                            atEnd ? .linear(duration: 0.7) : nil
+                        }
+                    }
+                }
+                .clipShape(Capsule())
+        }
+        .frame(height: 4)
+        .accessibilityLabel("正在获取洗衣机状态")
     }
 }
 
@@ -315,7 +428,7 @@ private struct LaundryFollowedSection: View {
         let ordered = followed.filter { idleIDs.contains($0.id) } + followed.filter { !idleIDs.contains($0.id) }
         Section {
             if ordered.isEmpty {
-                Text("轻点下方的空闲设备即可关注，关注的洗衣机会一直显示在这里。")
+                Text("轻点下方设备即可关注。灰色表示暂不可用。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -326,6 +439,7 @@ private struct LaundryFollowedSection: View {
                             .fill(isIdle ? Color.teal : Color.secondary.opacity(0.35))
                             .frame(width: 9, height: 9)
                         Text(machine.name)
+                            .foregroundStyle(isIdle ? .primary : .secondary)
                         Spacer(minLength: 8)
                         Text(isIdle ? "空闲" : "暂不可用")
                             .font(.subheadline.weight(isIdle ? .semibold : .regular))
@@ -350,12 +464,15 @@ private struct LaundryFollowedSection: View {
     }
 }
 
-private struct LaundryIdleSections: View {
-    let machines: [LaundryMachineRef]
+private struct LaundryMachineSections: View {
+    let idle: [LaundryMachineRef]
+    let idleIDs: Set<String>
     let preferences: LaundryPreferences
 
     var body: some View {
-        let groups = LaundryMachineGroup.make(machines)
+        // The API only reports idle machines. Keep known machines in their original slots.
+        let unavailable = preferences.knownMachines.filter { !idleIDs.contains($0.id) }
+        let groups = LaundryMachineGroup.make((idle + unavailable).sorted(by: LaundryMachineLabel.precedes))
         if groups.isEmpty {
             Section("空闲设备") {
                 Text("暂时没有空闲设备，稍后下拉刷新看看。")
@@ -367,7 +484,7 @@ private struct LaundryIdleSections: View {
                 Section {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 8)], spacing: 8) {
                         ForEach(group.machines) { machine in
-                            LaundryMachineTile(machine: machine, preferences: preferences)
+                            LaundryMachineTile(machine: machine, preferences: preferences, isIdle: idleIDs.contains(machine.id))
                         }
                     }
                     .padding(.vertical, 6)
@@ -375,7 +492,7 @@ private struct LaundryIdleSections: View {
                     HStack {
                         Text(group.title)
                         Spacer()
-                        Text("\(group.machines.count) 台空闲")
+                        Text("\(group.machines.count(where: { idleIDs.contains($0.id) })) 台空闲")
                     }
                 } footer: {
                     if group.id == groups.last?.id {
@@ -393,7 +510,7 @@ private struct LaundryMachineTile: View {
     let machine: LaundryMachineRef
     let preferences: LaundryPreferences
     /// 不可用的设备用淡灰色表示，但仍然显示出来，可以提前关注。
-    var isIdle = true
+    let isIdle: Bool
 
     var body: some View {
         let accent = isIdle ? palette.accent(in: colorScheme) : Color.secondary
@@ -412,16 +529,16 @@ private struct LaundryMachineTile: View {
                 .foregroundStyle(isIdle ? .primary : .secondary)
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, minHeight: 52)
-                .background(accent.opacity(followed ? 0.22 : (isIdle ? 0.1 : 0.08)), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(accent.opacity(isIdle ? (followed ? 0.22 : 0.1) : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(accent, lineWidth: followed ? 1.5 : 0)
+                        .strokeBorder(accent.opacity(isIdle ? 1 : 0.55), lineWidth: followed ? 1.5 : 0)
                 }
                 .overlay(alignment: .topTrailing) {
                     if followed {
                         Image(systemName: "star.fill")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.orange.opacity(isIdle ? 1 : 0.5))
                             .padding(5)
                     }
                 }
@@ -506,11 +623,6 @@ private struct LaundryChooseShopPrompt: View {
 
 // MARK: - 选择洗衣房
 
-private struct LaundryShopSearch: Hashable {
-    let coordinate: LaundryCoordinate?
-    let page: Int
-}
-
 private struct LaundryShopPicker: View {
     let preferences: LaundryPreferences
 
@@ -538,8 +650,9 @@ private struct LaundryShopPicker: View {
                         isNearby: searchCoordinate != nil,
                         currentID: preferences.shop?.id,
                         page: $page
-                    ) { id, name in
-                        preferences.select(LaundryShopSelection(id: id, name: name, coordinate: searchCoordinate, page: page))
+                    ) { shop in
+                        preferences.select(LaundryShopSelection(id: shop.id, name: shop.name, coordinate: searchCoordinate,
+                                                                page: page, machineCount: shop.machineCount))
                         dismiss()
                     }
                 }
@@ -627,23 +740,17 @@ private struct LaundryShopResults: View {
     let isNearby: Bool
     let currentID: String?
     @Binding var page: Int
-    let choose: (String, String) -> Void
+    let choose: (LaundryShop) -> Void
 
     var body: some View {
-        ToolQuery(query: search, load: { search in
-            let service = LaundryDeviceService()
-            if let coordinate = search.coordinate {
-                return try await service.fetchNearbyShops(latitude: coordinate.latitude, longitude: coordinate.longitude, page: search.page)
-            }
-            return try await service.fetchNearbyShops(page: search.page)
-        }) { shops in
+        ToolQuery(query: search, load: { try await $0.load() }) { shops in
             // 附近门店接口按距离返回，第一页第一家即为推荐
             let featured = search.page == 1 ? shops.items.first : nil
             let others = featured == nil ? shops.items : Array(shops.items.dropFirst())
             if let featured {
                 Section {
                     Button {
-                        choose("\(featured.id)", featured.name)
+                        choose(featured)
                     } label: {
                         LaundryFeaturedShop(
                             name: featured.name, free: featured.freeMachine, total: featured.machineCount,
@@ -656,7 +763,7 @@ private struct LaundryShopResults: View {
                 Section {
                     ToolRows(items: others) { shop in
                         Button {
-                            choose("\(shop.id)", shop.name)
+                            choose(shop)
                         } label: {
                             LaundryShopRow(name: shop.name, free: shop.freeMachine, total: shop.machineCount,
                                            isCurrent: "\(shop.id)" == currentID)
@@ -812,7 +919,7 @@ private struct LaundryRunningCard: View {
                             .monospacedDigit()
                         Spacer(minLength: 8)
                         if let end = snapshot.estimatedCompletionTime {
-                            Text("\(end.formatted(date: .omitted, time: .shortened)) 完成")
+                            Text("预计 \(end.formatted(date: .omitted, time: .shortened)) 完成")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }

@@ -24,7 +24,6 @@ struct SecondaryVerificationView: View {
     /// confirm button unlocks; the QR alone only *shows* the secret.
     @State private var confirmsTokenSaved = false
     @State private var showsShareSheet = false
-    @State private var qrShareImage: QRShareImage?
     #if os(macOS)
     @State private var showsImageImporter = false
     #else
@@ -38,6 +37,12 @@ struct SecondaryVerificationView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     header
+                    if let failure = model.automaticRecoveryFailure {
+                        Text(failure.localizedDescription)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     switch model.stage {
                     case .verify: verifySection
                     case .bindToken: bindTokenSection
@@ -115,15 +120,6 @@ struct SecondaryVerificationView: View {
             }
         }
         #endif
-        .sheet(item: $qrShareImage) { share in
-            // System share sheet: the user chooses where (if anywhere) the image goes.
-            if let png = share.png {
-                ShareLink(item: png, preview: SharePreview("安全令牌二维码"))
-                    .padding()
-            } else {
-                Text("无法生成图片。").onAppear { qrShareImage = nil }
-            }
-        }
         #if os(macOS)
         .fileImporter(isPresented: $showsImageImporter, allowedContentTypes: [.image]) { result in
             switch result {
@@ -366,14 +362,6 @@ struct SecondaryVerificationView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-                Button {
-                    // Only the user can export the QR; it is never saved or shared automatically.
-                    if let cgImage = QRShareImage.cgImage(from: qr) { qrShareImage = QRShareImage(cgImage: cgImage) }
-                } label: {
-                    Label("导出二维码图片", systemImage: "square.and.arrow.up")
-                }
-                .font(.footnote)
-                .disabled(qrImage(qr) == nil)
             } else {
                 Label("已读取令牌：\(model.importedTokenLabel ?? "")", systemImage: "key.horizontal")
                     .font(.subheadline.weight(.medium))
@@ -387,6 +375,9 @@ struct SecondaryVerificationView: View {
             }
             .font(.subheadline)
             .disabled(model.isBusy)
+            .onChange(of: confirmsTokenSaved) { _, saved in
+                if saved { model.clearBindingQRCode() }
+            }
             HStack(spacing: 12) {
                 VerificationInputRow(systemImage: "key.horizontal", isFocused: focused == .code) {
                     TextField("验证器当前 6 位口令", text: codeBinding)
@@ -530,7 +521,9 @@ struct SecondaryVerificationView: View {
     /// WF's `fetchOTPBindingQRCode` already strips the `data:` header and base64-decodes, so
     /// this is raw image data and is decoded as-is. A failure yields nil (shown as an error).
     private func qrImage(_ data: Data) -> Image? {
-        QRShareImage.cgImage(from: data).map { Image(decorative: $0, scale: 1) }
+        CGImageSourceCreateWithData(data as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            .map { Image(decorative: $0, scale: 1) }
     }
 
     private func importPasted() {
@@ -591,27 +584,6 @@ struct SecondaryVerificationView: View {
 }
 
 // MARK: - Components
-
-/// A QR the user explicitly asked to export. Built only on request, never saved automatically.
-private struct QRShareImage: Identifiable {
-    let id = UUID()
-    let cgImage: CGImage
-
-    static func cgImage(from data: Data) -> CGImage? {
-        CGImageSourceCreateWithData(data as CFData, nil)
-            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-    }
-
-    /// PNG encoding of the QR; nil if the image could not be rendered.
-    var png: Data? {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-            return nil
-        }
-        CGImageDestinationAddImage(destination, cgImage, nil)
-        return CGImageDestinationFinalize(destination) ? data as Data : nil
-    }
-}
 
 /// Same visual language as the login form's input rows.
 private struct VerificationInputRow<Field: View>: View {

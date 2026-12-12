@@ -12,7 +12,7 @@ struct SecondClassTool: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                CachedToolQuery(key: "second-class", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchSecondClassTranscript() } ?? ReviewSamples.secondClass() }) { transcript in
+                CachedToolQuery(key: "second-class", query: true, load: { _ in try await campus?.fetchSecondClassTranscript() ?? ReviewSamples.secondClass() }) { transcript in
                     let categories: [SecondClassCategory] = transcript.categories.map { category in
                         SecondClassCategory(
                             name: category.name,

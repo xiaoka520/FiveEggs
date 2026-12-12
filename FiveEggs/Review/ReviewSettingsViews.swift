@@ -28,14 +28,18 @@ struct ReviewCloudSettingsView: View {
             } footer: { Text("此处模拟同步状态，不访问 CloudKit 或 iCloud 钥匙串。") }
             if review.cloudEnabled {
                 Section("同步内容") {
-                    Toggle("课表", isOn: $review.cloudTimetable)
+                    Toggle("学校课表与教学日历", isOn: $review.cloudTimetable)
+                    Toggle("自定义课程", isOn: $review.cloudCustomCourses)
                     Toggle("设置", isOn: $review.cloudPreferences)
                     Toggle("缓存内容", isOn: $review.cloudCaches)
-                    Toggle("安全令牌（OTP）", isOn: $review.cloudOTP)
                     #if os(iOS)
                     Toggle("物联网设备账户", isOn: $review.cloudLaundry)
                     #endif
                 }
+            }
+            Section("iCloud 钥匙串") {
+                Toggle("通行密钥", isOn: $review.cloudPasskey)
+                Toggle("安全令牌（OTP）", isOn: $review.cloudOTP)
             }
         }
         .fiveEggsSettingsForm()
@@ -100,14 +104,19 @@ struct ReviewGuideView: View {
                 Section("数据与设备") {
                     Text("课表及教务、图书馆页面使用虚构示例数据，可切换筛选条件和查看详情。校园身份二维码仅作界面演示，不能用于通行。")
                     Text("工具 → 饮水洗衣：选择示例洗衣机、饮水机或淋浴设备，体验模拟启动和结算，不会付款或操作真实设备。")
+                    #if os(iOS)
+                    Text("保持演示模式，从主屏幕长按五颗蛋图标并选择「扫码用机」，可直接打开示例设备列表。")
+                    #endif
                 }
                 Section("账号与验证") {
+                    Text("退出演示后，在登录页输入演示学号，再点「忘记密码」，可以模拟短信、邮箱和企业微信找回。")
                     Text("我 → 设置 → 学校通行密钥：登记、验证和移除仅改变演示状态。短信或邮箱需先点击获取，演示验证码统一为 123456，其他值会显示错误。")
                     Text("登记演示密钥后，可手动开启生物识别，验证成功后进入「体验通行密钥登录」。此验证使用设备真实的 Face ID 或 Touch ID；未配置生物识别时会提示不可用。")
                     Text("安全令牌（OTP）支持演示配置、验证和删除，不保存真实种子。")
                 }
                 Section("设置与退出") {
-                    Text("外观、默认验证码方式、静默登录、网络、同步和缓存设置均可体验。同步状态为模拟结果，不上传任何数据。小组件和实时活动可显示演示数据。")
+                    Text("我 → 设置 → iCloud 同步：可以分别切换学校课表与教学日历、自定义课程、通行密钥和安全令牌。开关和同步结果仅用于演示。")
+                    Text("外观、默认验证码方式、静默登录、网络和缓存设置均可体验。小组件和实时活动可显示演示数据。")
                     Text("顶部「退出演示」返回登录页，清除本次演示设置。正常校园服务仍需自己的学校账号。")
                 }
             }
