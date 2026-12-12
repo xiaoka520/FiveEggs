@@ -5,6 +5,7 @@ import WidgetKit
 @main
 struct LaundryLiveWidget: Widget {
     private let laundryURL = URL(string: "fiveeggs-widget://laundry")!
+    private let expandedSideContentOffset: CGFloat = 14
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: LaundryActivityAttributes.self) { context in
@@ -16,9 +17,12 @@ struct LaundryLiveWidget: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Label(context.attributes.washer, systemImage: "washer")
+                        .offset(y: expandedSideContentOffset)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    countdown(context, compact: false).monospacedDigit()
+                    islandStatus(context, compact: false)
+                        .monospacedDigit()
+                        .offset(y: expandedSideContentOffset)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     Text(context.attributes.shop).font(.caption).foregroundStyle(.secondary)
@@ -26,7 +30,7 @@ struct LaundryLiveWidget: Widget {
             } compactLeading: {
                 Image(systemName: "washer.fill")
             } compactTrailing: {
-                countdown(context, compact: true).monospacedDigit().frame(maxWidth: 51)
+                islandStatus(context, compact: true).monospacedDigit().frame(maxWidth: 51)
             } minimal: {
                 Image(systemName: "washer.fill")
             }
@@ -61,6 +65,16 @@ struct LaundryLiveWidget: Widget {
     }
 
     @ViewBuilder
+    private func islandStatus(_ context: ActivityViewContext<LaundryActivityAttributes>, compact: Bool) -> some View {
+        if context.state.confirmedFinished {
+            Image(systemName: "checkmark")
+                .accessibilityLabel("订单已结束")
+        } else {
+            countdown(context, compact: compact)
+        }
+    }
+
+    @ViewBuilder
     private func countdown(_ context: ActivityViewContext<LaundryActivityAttributes>, compact: Bool) -> some View {
         if context.state.confirmedFinished {
             Text(compact ? "结束" : "订单已结束")
@@ -73,3 +87,25 @@ struct LaundryLiveWidget: Widget {
         }
     }
 }
+
+#if DEBUG
+private let previewLaundry = LaundryActivityAttributes(
+    orderID: "preview",
+    washer: "南楼 9-1",
+    shop: "武汉科技大学黄家湖洗衣机"
+)
+
+#Preview("灵动岛 · 紧凑", as: .dynamicIsland(.compact), using: previewLaundry) {
+    LaundryLiveWidget()
+} contentStates: {
+    LaundryActivityAttributes.ContentState(estimatedEnd: .now.addingTimeInterval(12 * 60), confirmedFinished: false)
+    LaundryActivityAttributes.ContentState(estimatedEnd: .now, confirmedFinished: true)
+}
+
+#Preview("灵动岛 · 展开", as: .dynamicIsland(.expanded), using: previewLaundry) {
+    LaundryLiveWidget()
+} contentStates: {
+    LaundryActivityAttributes.ContentState(estimatedEnd: .now.addingTimeInterval(12 * 60), confirmedFinished: false)
+    LaundryActivityAttributes.ContentState(estimatedEnd: .now, confirmedFinished: true)
+}
+#endif

@@ -3,6 +3,7 @@ import WebKit
 import WUSTFoundation
 
 struct ShowerSettlementView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let session: LaundrySession
     let orderID: String
     let initialStatus: Int?
@@ -34,6 +35,10 @@ struct ShowerSettlementView: View {
 
     private var status: Int? { orderStatus ?? initialStatus }
     private var loginID: Date? { session.credential?.firstVerifiedAt }
+    private var shouldPollPaymentStatus: Bool {
+        !isWasherOrder && scenePhase == .active && loginID != nil && action == nil && cashier == nil
+            && (status == nil || status == 0 || status == 1)
+    }
 
     static func isPayable(status: Int?, isWasherOrder: Bool) -> Bool {
         // A washer order can be awaiting its first payment with status 0.
@@ -45,19 +50,36 @@ struct ShowerSettlementView: View {
             if loginID == nil {
                 Text("请返回物联网设备账户页面重新登录。")
             } else if action != nil {
-                ProgressView("正在查询设备服务")
+                if action == .pay {
+                    ProgressView("正在准备校园一卡通付款")
+                } else {
+                    ProgressView("正在查询设备服务")
+                }
             } else if status == 2 || status == 3 {
                 Label("订单已付款", systemImage: "checkmark.circle")
                     .foregroundStyle(.teal)
-                if status == 2 {
+                if isWasherOrder, status == 2 {
                     Button("刷新订单状态") { action = .verify }
                 }
             } else {
                 if Self.isPayable(status: status, isWasherOrder: isWasherOrder) || (isWasherOrder && status == nil) {
                     LabeledContent("支付方式", value: "校园一卡通")
-                    Button("打开一卡通收银台") { action = .pay }
+                    if isWasherOrder {
+                        Text("洗衣订单已创建，请关好洗衣机门。")
+                        Button("已关门，继续付款") { action = .pay }
+                    } else {
+                        Button("打开一卡通收银台") { action = .pay }
+                    }
                 }
-                Button("查询支付结果") { action = .verify }
+                if isWasherOrder {
+                    Button("查询支付结果") { action = .verify }
+                } else if !Self.isPayable(status: status, isWasherOrder: false), message == nil {
+                    if status == nil || status == 0 {
+                        Text("正在确认订单状态").foregroundStyle(.secondary)
+                    } else {
+                        Text("该订单当前无法支付。").foregroundStyle(.secondary)
+                    }
+                }
             }
             if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
         }
@@ -68,17 +90,45 @@ struct ShowerSettlementView: View {
             orderStatus = nil
         }
         .task(id: loginID) {
-            if loginID != nil, initialStatus == nil, orderStatus == nil, action == nil {
+            if !isWasherOrder, loginID != nil, initialStatus == nil, orderStatus == nil, action == nil {
                 action = .verify
             }
         }
         .task(id: action) {
             if let action { await perform(action) }
         }
+        .task(id: shouldPollPaymentStatus) {
+            if shouldPollPaymentStatus { await pollPaymentStatus() }
+        }
         .sheet(item: $cashier, onDismiss: {
             if loginID != nil { action = .verify }
         }) { cashier in
             CashierSheet(payment: cashier.payment) { self.cashier = nil }
+        }
+    }
+
+    private func pollPaymentStatus() async {
+        guard let account = session.credential else { return }
+        let service = ShowerPaymentService()
+        while !Task.isCancelled, shouldPollPaymentStatus {
+            do {
+                try await Task.sleep(for: .seconds(5))
+                guard shouldPollPaymentStatus else { return }
+                let snapshot = try await session.authorized { credential in
+                    try await fetchStatus(service: service, credential: credential, account: account)
+                }
+                guard shouldPollPaymentStatus else { return }
+                let latest = snapshot.order.orderStatus
+                if latest != status {
+                    orderStatus = latest
+                    message = nil
+                    LaundryDiagnostics.record("automatic payment status: \(latest)")
+                }
+            } catch {
+                guard !Task.isCancelled, shouldPollPaymentStatus,
+                      loginID == account.firstVerifiedAt, session.credential?.userID == account.userID else { return }
+                LaundryDiagnostics.failure("automatic payment status", error)
+            }
         }
     }
 
@@ -92,15 +142,14 @@ struct ShowerSettlementView: View {
             if !Task.isCancelled, self.action == action { self.action = nil }
         }
         let service = ShowerPaymentService()
+        var step = "payment status query"
+        LaundryDiagnostics.record("payment status requested: opening cashier=\(action == .pay)")
         do {
             try await session.authorized { credential in
-                let snapshot = try await service.fetchPaymentStatus(orderID: orderID, credential: credential)
-                try checkAccount(account)
-                guard snapshot.order.id == orderID else {
-                    throw ShowerPaymentError.invalidResponse
-                }
+                let snapshot = try await fetchStatus(service: service, credential: credential, account: account)
 
                 orderStatus = snapshot.order.orderStatus
+                LaundryDiagnostics.record("payment status: \(snapshot.order.orderStatus)")
                 if status == 3 {
                     session.finishWasherCheckout(orderID: orderID)
                 }
@@ -112,25 +161,35 @@ struct ShowerSettlementView: View {
                 #endif
                 guard status != 2 && status != 3 else { return }
                 guard Self.isPayable(status: status, isWasherOrder: isWasherOrder) else {
-                    message = "该订单当前无法支付。"
+                    if isWasherOrder || action == .pay { message = "该订单当前无法支付。" }
                     return
                 }
                 guard action == .pay else {
-                    message = "设备服务尚未确认付款。"
+                    message = isWasherOrder ? "订单待付款。" : "设备服务尚未确认付款。"
                     return
                 }
+                step = "cashier preparation"
                 let payment = try await service.prepareCampusCardPayment(orderID: orderID, credential: credential)
                 try checkAccount(account)
                 // Only the payment data is prepared here. The non-persistent WebKit browser
                 // belongs to CashierSheet and is not created until that sheet is displayed.
                 cashier = Cashier(payment: payment)
+                LaundryDiagnostics.record("cashier ready")
             }
         } catch {
             guard !Task.isCancelled, loginID == account.firstVerifiedAt else { return }
+            LaundryDiagnostics.failure(step, error)
             message = action == .verify
                 ? "暂时无法查询订单状态，请稍后重试。"
                 : "暂时无法打开一卡通收银台，请稍后重试。"
         }
+    }
+
+    private func fetchStatus(service: ShowerPaymentService, credential: LaundryCredential, account: LaundryCredential) async throws -> LaundryOrderSnapshot {
+        let snapshot = try await service.fetchPaymentStatus(orderID: orderID, credential: credential)
+        try checkAccount(account)
+        guard snapshot.order.id == orderID else { throw ShowerPaymentError.invalidResponse }
+        return snapshot
     }
 
     private func checkAccount(_ account: LaundryCredential) throws {
@@ -165,5 +224,7 @@ private struct CashierSheet: View {
             guard browser.webView == nil else { return }
             browser.prepare { WebKitLifecycle.makeNonPersistentWebView() }
         }
+        .onAppear { LaundryDiagnostics.record("cashier sheet opened") }
+        .onDisappear { LaundryDiagnostics.record("cashier sheet closed") }
     }
 }

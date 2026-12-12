@@ -22,6 +22,24 @@ struct CampusAuthenticationTests {
         }
     }
 
+    @Test func webAccountBindingRequiresAServerVerifiedStudentID() async throws {
+        let client = try makeClient(protocolClass: MaintenanceAlignmentProtocol.self)
+        let result = try await client.adoptUndergraduateWebSession(cookies())
+        #expect(result.isSignedIn)
+
+        await #expect(throws: WUSTLoginClientError.teachingSessionUnavailable) {
+            _ = try await CampusAuthentication.fetchVerifiedStudentInfo(using: client, studentID: "test-account")
+        }
+
+        let availableClient = try makeClient(protocolClass: AlignmentProtocol.self)
+        _ = try await availableClient.adoptUndergraduateWebSession(cookies())
+        await #expect(throws: WUSTLoginClientError.studentIDMismatch) {
+            _ = try await CampusAuthentication.fetchVerifiedStudentInfo(using: availableClient, studentID: "another-account")
+        }
+        let verified = try await CampusAuthentication.fetchVerifiedStudentInfo(using: availableClient, studentID: "test-account")
+        #expect(verified.studentID == "test-account")
+    }
+
     @Test func signedOutIsNeverTreatedAsMaintenance() async throws {
         // No cookies at all: there is no school session WF could confirm.
         let client = try makeClient(protocolClass: MaintenanceAlignmentProtocol.self)
@@ -72,6 +90,33 @@ struct CampusAuthenticationTests {
         #expect(retained === client)
     }
 
+    @Test func verifiedReaderSurvivesSchoolClientReplacement() async throws {
+        let config = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: WUSTAccount.self, configurations: config)
+        let context = container.mainContext
+        let id = "test-account"
+        context.insert(WUSTAccount(studentID: id))
+        try context.save()
+        let reader = try #require(HTTPCookie(properties: [
+            .domain: "libsys.wust.edu.cn", .path: "/", .name: "reader", .value: "fixture", .secure: "TRUE"
+        ]))
+        let original = try makeClient(protocolClass: AlignmentProtocol.self)
+        _ = try await original.adoptUndergraduateWebSession(cookies() + [reader])
+        let first = CampusSession(studentID: id, context: context, client: original)
+        let stats = try await first.request(replay: .library) { try await $0.ensureLibrarySession() }
+        #expect(stats.loanCount == 2)
+
+        let renewed = try makeClient(protocolClass: AlignmentProtocol.self)
+        _ = try await renewed.adoptUndergraduateWebSession(cookies())
+        let reopened = CampusSession(studentID: id, context: ModelContext(container), client: renewed)
+        #expect(reopened.offerLibraryLoginOnce())
+        #expect(!reopened.offerLibraryLoginOnce())
+        let restored = try await reopened.request(replay: .library) { try await $0.ensureLibrarySession() }
+        #expect(restored.loanCount == 2)
+        reopened.close()
+        #expect(try WUSTAccount.cachedSession(studentID: id, in: ModelContext(container)).isEmpty)
+    }
+
     private func makeClient(protocolClass: URLProtocol.Type) throws -> WUSTLoginClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [protocolClass]
@@ -99,6 +144,12 @@ nonisolated private class AlignmentProtocol: URLProtocol, @unchecked Sendable {
         let body: String
         var status = 200
         switch url.path {
+        case "/meta-local/opac/users/stats":
+            guard url.host == "libsys.wust.edu.cn", request.value(forHTTPHeaderField: "Cookie") == "reader=fixture" else {
+                client?.urlProtocol(self, didFailWithError: URLError(.userAuthenticationRequired))
+                return
+            }
+            body = #"{"loanCount":2}"#
         case "/jsxsd/framework/blankPage.jsp": body = ""; status = Self.teachingStatus
         case "/jsxsd/grxx/xsxx":
             var rows = Array(repeating: Array(repeating: "fixture", count: 5), count: 50)

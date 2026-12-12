@@ -52,7 +52,7 @@ struct CloudSyncSettingsView: View {
                 }
             }
             Section {
-                Toggle("学校通行密钥", isOn: Binding(
+                Toggle("通行密钥", isOn: Binding(
                     get: { passkeySyncEnabled },
                     set: { value in
                         guard let studentID else { return }
@@ -119,6 +119,7 @@ struct CloudSyncSettingsView: View {
         case .unavailable: "iCloud 不可用"
         case .accountChanged: "Apple 账户已更换，请重新开启同步"
         case .serverRejected: "iCloud 服务器拒绝请求，稍后自动重试"
+        case .laundryKeyUnavailable: "等待 iCloud 钥匙串同步物联网账户密钥"
         case .failed: "同步失败，稍后自动重试"
         }
     }

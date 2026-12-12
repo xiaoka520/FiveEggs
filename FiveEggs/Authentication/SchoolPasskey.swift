@@ -241,8 +241,9 @@ enum SchoolPasskey {
 
     @MainActor
     static func authenticate(binding: AuthServerPasskeyBinding, studentID: String,
-                             client: WUSTLoginClient, mode: Mode = .system) async throws {
-        let result = try await client.loginWithPasskey(binding: binding, applicationName: "FiveEggs", authenticate: { request in
+                             client: WUSTLoginClient, mode: Mode = .system,
+                             destination: SchoolLoginDestination = .teaching) async throws {
+        let result = try await client.loginWithPasskey(binding: binding, applicationName: "FiveEggs", destination: destination, authenticate: { request in
             try await assertion(request, binding: binding, studentID: studentID, mode: mode)
         })
         guard result.isSignedIn else { throw WUSTLoginClientError.notAuthenticated }

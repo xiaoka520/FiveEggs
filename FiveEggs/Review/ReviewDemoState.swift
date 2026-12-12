@@ -14,10 +14,13 @@ final class ReviewDemoState {
     var cloudEnabled = false
     var cloudSynced = false
     var cloudTimetable = true
+    var cloudCustomCourses = true
     var cloudPreferences = true
     var cloudCaches = true
     var cloudOTP = true
+    var cloudPasskey = true
     var cloudLaundry = false
+    static let verificationCode = "123456"
 
     init() {
         domain = "top.listfx.FiveEggs.review.\(UUID().uuidString)"
@@ -37,7 +40,7 @@ final class ReviewDemoState {
     }
 
     func validateCode(_ code: String) throws {
-        guard code == "123456" else { throw ReviewVerificationError.wrongCode }
+        guard code == Self.verificationCode else { throw ReviewVerificationError.wrongCode }
     }
 
     func finish() {

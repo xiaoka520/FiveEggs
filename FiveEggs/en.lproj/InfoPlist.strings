@@ -1,4 +1,5 @@
 "CFBundleDisplayName" = "FiveEggs";
+"扫码用机" = "Scan a Machine";
 "NSCameraUsageDescription" = "Scan the QR code on a IoT device to view its available cycles.";
 "NSLocationUsageDescription" = "Use your location to recommend nearby laundry rooms.";
 "NSLocationWhenInUseUsageDescription" = "Use your location to recommend nearby laundry rooms.";

@@ -229,7 +229,7 @@ struct PasskeyRegistrationView: View {
     /// local credential only (the new one is not created yet), then continues to registration.
     private func finishRevokingPrevious() async throws {
         guard let registration else { throw CancellationError() }
-        try await registration.cancel()
+        await registration.cancel()
         self.registration = nil
         try SchoolPasskey.removeLocalCredential(studentID: studentID)
     }

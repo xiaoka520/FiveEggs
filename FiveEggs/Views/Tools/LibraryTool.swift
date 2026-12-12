@@ -1,3 +1,4 @@
+import WebKit
 import SwiftUI
 import WUSTFoundation
 
@@ -10,8 +11,7 @@ struct LibraryTool: View {
     var body: some View {
         List {
             ToolQuery(query: true, load: { _ in
-                campus?.retryFailedRecovery()
-                return try await campus?.request(replay: .readOnly) { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
+                try await campus?.libraryRequest { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
             }, restore: { _ in
                 await campus?.cache.read(LibraryStatistics.self, key: "library.statistics", query: true)
             }, store: { _, stats, token in
@@ -53,14 +53,14 @@ struct LibraryTool: View {
             }
             NavigationLink {
                 LibraryPages(title: "预约与请求", emptyTitle: "没有预约或请求", emptySymbol: "bookmark", cacheKey: "library.requests", load: { page in
-                    try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryRequests(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("计算机网络")]])
+                    try await campus?.libraryRequest { try await $0.fetchLibraryRequests(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("计算机网络")]])
                 }) { LibraryRecordRow(record: $0, fallbackTitle: "预约记录") }
             } label: {
                 LibraryServiceRow(title: "预约与请求", systemImage: "bookmark", value: libraryCount(stats.requestCount))
             }
             NavigationLink {
                 LibraryPages(title: "欠费与违章", emptyTitle: "没有欠费或违章记录", emptySymbol: "checkmark.seal", cacheKey: "library.fines", load: { page in
-                    try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryFines(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [])
+                    try await campus?.libraryRequest { try await $0.fetchLibraryFines(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [])
                 }) { LibraryRecordRow(record: $0, fallbackTitle: "欠费记录") }
             } label: {
                 LibraryServiceRow(title: "欠费与违章", systemImage: "yensign", value: libraryMoney(stats.fineSum),
@@ -120,7 +120,7 @@ private struct LibraryLoanPreview: View {
     var body: some View {
         Section {
             ToolQuery(query: refresh, load: { _ in
-                try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
+                try await campus?.libraryRequest { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
             }, restore: { _ in
                 await campus?.cache.read(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
             }, store: { _, page, token in
@@ -178,7 +178,7 @@ private struct LibraryServiceRow: View {
 
 // MARK: - 借阅
 
-private enum LibraryLoanKind {
+private nonisolated enum LibraryLoanKind: Sendable {
     case current, dueSoon
 }
 
@@ -193,7 +193,7 @@ private struct LibraryLoansPage: View {
             emptySymbol: kind == .current ? "books.vertical" : "checkmark.circle",
             cacheKey: kind == .current ? "library.loans" : "library.due-soon",
             load: { page in
-                try await campus?.request(replay: .readOnly) { client in
+                try await campus?.libraryRequest { [kind] client in
                     if kind == .dueSoon { return try await client.fetchLibraryOverdueSoon(page: page, pageSize: 20) }
                     return try await client.fetchLibraryCurrentLoans(page: page, pageSize: 20)
                 } ?? ReviewSamples.loans(page)
@@ -332,7 +332,7 @@ private struct LibraryBooklists: View {
 
     var body: some View {
         List {
-            CachedToolQuery(key: "library.booklists", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryBooklists() } ?? [ReviewSamples.booklist()] }) { lists in
+            CachedToolQuery(key: "library.booklists", query: true, load: { _ in try await campus?.libraryRequest { try await $0.fetchLibraryBooklists() } ?? [ReviewSamples.booklist()] }) { lists in
                 if lists.isEmpty {
                     ContentUnavailableView("还没有书单", systemImage: "list.bullet.rectangle")
                         .listRowBackground(Color.clear)
@@ -342,11 +342,11 @@ private struct LibraryBooklists: View {
                             if let id = list.id {
                                 NavigationLink {
                                     LibraryPages(title: libraryText(list.name) ?? "书单", emptyTitle: "书单里还没有书", emptySymbol: "book.closed", cacheKey: "library.booklist-books", booklistID: id, load: { page in
-                                        try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryBooklistBooks(id: id, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("算法导论")]])
+                                        try await campus?.libraryRequest { try await $0.fetchLibraryBooklistBooks(id: id, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("算法导论")]])
                                     }, row: { LibraryRecordRow(record: $0, fallbackTitle: "图书") }) {
                                         Section {
                                             CachedToolQuery(key: "library.booklist-info", query: id, load: { id in
-                                                try await campus?.request(replay: .readOnly) { try await $0.fetchLibraryBooklistInfo(id: id) } ?? ReviewSamples.booklist()
+                                                try await campus?.libraryRequest { try await $0.fetchLibraryBooklistInfo(id: id) } ?? ReviewSamples.booklist()
                                             }) { info in
                                                 LibraryBooklistHeader(name: libraryText(info.name) ?? "书单", description: libraryText(info.description))
                                             }
@@ -795,4 +795,139 @@ private func libraryCount(_ value: Int?) -> String {
 
 private func libraryMoney(_ value: Decimal?) -> String {
     value.map { $0.formatted(.currency(code: "CNY")) } ?? "—"
+}
+
+// MARK: - 图书馆网页登录
+
+struct LibraryLoginSheet: View {
+    let campus: CampusSession
+    let verified: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var browser = WebKitBrowserOwner()
+    @State private var navigation = LibraryLoginNavigation()
+    @State private var failure: LocalizedStringKey?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let failure = failure ?? navigation.failure {
+                    ContentUnavailableView("图书馆验证未完成", systemImage: "books.vertical",
+                                           description: Text(failure))
+                } else {
+                    ToolLoginBrowser(webView: browser.webView, url: LibraryAuthentication.loginURL,
+                                     loadState: browser.loadState)
+                        .id(browser.preparation)
+                        .disabled(navigation.checking)
+                        .overlay {
+                            if navigation.checking {
+                                ProgressView("正在核对学号和借阅信息")
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(.background)
+                            }
+                        }
+                }
+            }
+            .navigationTitle("登录图书馆")
+            .fiveEggsSheetTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 550, idealWidth: 740, minHeight: 450, idealHeight: 650)
+        #endif
+        .task {
+            guard browser.webView == nil, let store = await campus.schoolLoginDataStore(),
+                  !Task.isCancelled else { return }
+            browser.prepare {
+                let view = WebKitLifecycle.makeNonPersistentWebView(dataStore: store)
+                view.navigationDelegate = navigation
+                return view
+            }
+        }
+        .task(id: navigation.ready) {
+            guard navigation.ready, let view = browser.webView else { return }
+            do {
+                try await campus.completeLibraryLogin(in: view)
+                try Task.checkCancellation()
+                verified()
+            } catch is CancellationError {
+                return
+            } catch WUSTLoginClientError.studentIDMismatch {
+                failure = "登录的学号与当前账号不一致，未载入借阅信息。"
+            } catch LibraryError.ssoFailed(let reason) {
+                failure = reason.libraryMessage
+            } catch AuthServerCredentialError.accountFrozen {
+                failure = "学校账号已冻结或锁定，请按学校统一认证页面的提示处理。"
+            } catch LibraryError.authenticationRequired {
+                failure = "已核对学号，但图书馆未确认登录。请稍后再试。"
+            } catch is LibraryError {
+                failure = "已核对学号，但暂时无法读取借阅信息。"
+            } catch {
+                failure = "无法核对当前学号，未载入借阅信息。"
+            }
+        }
+        .onDisappear { browser.webView?.stopLoading() }
+    }
+}
+
+@MainActor @Observable
+private final class LibraryLoginNavigation: NSObject, WKNavigationDelegate {
+    private(set) var checking = false
+    private(set) var ready = false
+    private(set) var failure: LocalizedStringKey?
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard action.targetFrame?.isMainFrame != false else { return .allow }
+        guard !ready, failure == nil else { return .cancel }
+        guard let url = action.request.url, url.scheme == "https", (url.port ?? 443) == 443,
+              url.user == nil, url.password == nil, let host = url.host,
+              ["libsys.wust.edu.cn", "auth.wust.edu.cn", "atrust.wust.edu.cn", "bkjx.wust.edu.cn"].contains(host)
+        else {
+            failure = "图书馆登录跳转未完成，请关闭后重试。"
+            return .cancel
+        }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url, !ready, failure == nil else { return }
+        if !checking, url.host == LibraryAuthentication.serviceURL.host {
+            // Use the same browser for a single SSO identity check. Never ask for a
+            // different account or repeat the reader login if that check fails.
+            checking = true
+            webView.load(URLRequest(url: UndergraduateWebLogin.url))
+        } else if checking {
+            if url.host == UndergraduateWebLogin.entryURL.host, url.path.hasPrefix("/jsxsd") {
+                ready = true
+            } else {
+                failure = "无法核对当前学号，未载入借阅信息。"
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        if (error as? URLError)?.code != .cancelled { failure = "图书馆登录跳转未完成，请关闭后重试。" }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        self.webView(webView, didFail: navigation, withError: error)
+    }
+}
+
+extension LibrarySSOFailure {
+    var libraryMessage: LocalizedStringKey {
+        switch self {
+        case .loginForm: "学校统一认证返回了登录表单，请在学校页面登录图书馆。"
+        case .secondaryVerification: "学校要求二次验证，请在学校页面完成。"
+        case .gatewayVerification: "学校要求网关验证，请在学校页面完成。"
+        case .unrecognizedPage: "统一认证返回了无法识别的页面。"
+        case .httpStatus(let status): "图书馆认证请求返回 HTTP \(status)。"
+        case .missingLibrarySession: "已跳回图书馆，但未建立读者会话。"
+        case .statisticsRejected: "图书馆未接受当前会话，无法读取借阅统计。"
+        case .queryRejected: "借阅统计验证成功，但图书馆拒绝了后续查询。"
+        }
+    }
 }

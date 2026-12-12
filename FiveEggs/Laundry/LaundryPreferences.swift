@@ -1,15 +1,27 @@
 import Foundation
 import Observation
+import WUSTFoundation
+
+struct LaundryShopSearch: Hashable {
+    let coordinate: LaundryCoordinate?
+    let page: Int
+
+    func load() async throws -> LaundryShopPage {
+        let service = LaundryDeviceService()
+        if let coordinate {
+            return try await service.fetchNearbyShops(latitude: coordinate.latitude, longitude: coordinate.longitude, page: page)
+        }
+        return try await service.fetchNearbyShops(page: page)
+    }
+}
 
 struct LaundryShopSelection: Codable, Hashable {
     var id: String
     var name: String
-    /// 选择时使用的高德坐标；nil 表示黄家湖校区默认位置
+    // 保留原字段以兼容仍按坐标和页码查店的旧版 iCloud 客户端。
     var coordinate: LaundryCoordinate?
-    /// 选择时所在的页码，恢复时优先查这一页
     var page: Int
-
-    var lookupPages: [Int] { [page] + (1...5).filter { $0 != page } }
+    var machineCount: Int?
 }
 
 struct LaundryMachineRef: Codable, Hashable, Identifiable {
@@ -69,6 +81,16 @@ final class LaundryPreferences {
         save()
     }
 
+    /// 旧版只保存了门店 ID、名称和搜索条件。补查原页，不阻塞空闲名单，也不跨页搜索。
+    func backfillMachineCount(for selection: LaundryShopSelection) async {
+        guard selection.machineCount == nil, shop == selection else { return }
+        let search = LaundryShopSearch(coordinate: selection.coordinate, page: selection.page)
+        guard let result = try? await search.load(), !Task.isCancelled, shop == selection,
+              let count = result.items.first(where: { $0.id == selection.id })?.machineCount, count >= 0 else { return }
+        shop?.machineCount = count
+        save()
+    }
+
     func markPrompted() {
         guard !hasPromptedForShop else { return }
         hasPromptedForShop = true
@@ -90,15 +112,9 @@ final class LaundryPreferences {
         save()
     }
 
-    /// 记录本次空闲名单里的设备，并同步门店名称
-    func remember(_ machines: [LaundryMachineRef], shopName: String) {
+    func remember(_ machines: [LaundryMachineRef]) {
         guard let shopID = shop?.id else { return }
-        var changed = merge(machines, into: shopID)
-        if !shopName.isEmpty, shop?.name != shopName {
-            shop?.name = shopName
-            changed = true
-        }
-        if changed { save() }
+        if merge(machines, into: shopID) { save() }
     }
 
     private func merge(_ machines: [LaundryMachineRef], into shopID: String) -> Bool {

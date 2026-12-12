@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Testing
 import WUSTFoundation
@@ -40,7 +39,7 @@ struct CloudRecordStoreTests {
         #expect(applied == [local, local])
     }
 
-    @Test func accountAndLaundryRoundTrip() async throws {
+    @Test func accountAndLaundryUseSeparateRecords() async throws {
         let store = MemoryRecords()
         let tasks = CloudSyncTasks(store: store, checkActive: {})
         let date = Date(timeIntervalSinceReferenceDate: 100)
@@ -49,19 +48,16 @@ struct CloudRecordStoreTests {
         let older = CloudAccount(studentID: "B", lastLoginAt: .distantPast)
         #expect(try await tasks.syncAccount(older) == account)
         let data = Data([1, 2])
+        let local = CloudSyncTasks.LaundrySnapshot(credential: nil, modifiedAt: date,
+                                                   preferences: data, preferencesDate: date)
         var applied: Data?
         var signedOut: Date?
-        let laundry = CloudLaundrySync(key: SymmetricKey(size: .bits256), snapshot: { (nil, date, data, date) },
-                                       applyPreferences: { value, _ in applied = value },
-                                       applyCredential: { _, timestamp in signedOut = timestamp })
-        let model = TimetableModel(fetchTerms: { throw CancellationError() }, fetchTimetable: { _ in throw CancellationError() },
-                                   fetchCalendar: { throw CancellationError() })
-        let context = CloudSync.SyncContext(requestID: 1, sessionToken: UUID(), options: .init(), cacheState: nil)
-        let sync = CloudTimetableSync(store: store, context: context, checkActive: {})
-        _ = try await sync.synchronize(recordName: "test", timetable: model, cache: nil, laundry: laundry)
+        try await tasks.syncLaundry(local, legacy: nil, owner: "owner", recordName: "test",
+                                    applyPreferences: { value, _ in applied = value },
+                                    applyCredential: { _, timestamp in signedOut = timestamp })
         #expect(applied == data)
         #expect(signedOut == date)
-        #expect(Set(store.records.keys) == ["recent-account-v1", "test"])
+        #expect(Set(store.records.keys) == ["recent-account-v1", "test-laundry-v2"])
     }
 
     @Test(arguments: [true, false])

@@ -4,7 +4,7 @@ enum TimetableCampus: String, CaseIterable, Identifiable {
     case huangjiahu
     case qingshan
 
-    static let storageKey = "timetableCampus"
+    nonisolated static let storageKey = "timetableCampus"
 
     var id: Self { self }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum AppPalette: String, CaseIterable {
-    static let storageKey = "appPalette"
+    nonisolated static let storageKey = "appPalette"
 
     case single
     case pomegranate

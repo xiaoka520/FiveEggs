@@ -145,10 +145,10 @@ nonisolated struct CloudPreferences: Codable, Equatable, Sendable {
     }
 }
 
-/// 物联网设备账户与偏好。凭据用 CloudKit 用户记录派生的密钥加密后上云，对端拿到后再用本机密钥落盘。
+/// 物联网设备账户与偏好。钥匙串密钥与 CloudKit 密文分开同步。
 nonisolated struct CloudLaundry: Codable, Equatable, Sendable {
-    /// AES-GCM 密文（combined），密钥由 `CloudSync.laundryKey` 派生。
     var encryptedCredential: Data?
+    var credentialKeyID: UUID?
     var credentialModifiedAt: Date = .distantPast
     var signedOut: Bool?
     var preferences: Data?
@@ -169,6 +169,7 @@ nonisolated struct CloudLaundry: Codable, Equatable, Sendable {
                 (lhs.credentialModifiedAt == result.credentialModifiedAt && lhs.signedOut == true)
         ) {
             result.encryptedCredential = lhs.encryptedCredential
+            result.credentialKeyID = lhs.credentialKeyID
             result.signedOut = lhs.signedOut
             result.credentialModifiedAt = lhs.credentialModifiedAt
         }
@@ -322,14 +323,13 @@ nonisolated struct CloudTimetable: Codable, Equatable, Sendable {
     }
 }
 
-/// Payload encoding and credential crypto run on their own executor, so JSON,
-/// file reads and AES-GCM never inherit the caller's MainActor isolation.
+/// Cloud payload serialization and credential encryption.
 actor CloudPayloadCrypto {
     nonisolated static func recordName(studentID: String) -> String {
         "timetable-v1-" + SHA256.hash(data: Data(studentID.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    nonisolated static func laundryKey(owner: String) -> SymmetricKey {
+    private static func legacyLaundryKey(owner: String) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(
             inputKeyMaterial: SymmetricKey(data: Data(owner.utf8)),
             info: Data("fiveeggs.cloud.laundry.v1".utf8),
@@ -337,26 +337,27 @@ actor CloudPayloadCrypto {
         )
     }
 
-    static func decode<Value: Decodable & Sendable>(_ type: Value.Type, from url: URL) throws -> Value {
+    @concurrent static func decode<Value: Decodable & Sendable>(_ type: Value.Type, from url: URL) async throws -> Value {
         try JSONDecoder().decode(type, from: Data(contentsOf: url))
     }
 
-    static func encode<Value: Encodable & Sendable>(_ value: Value, to url: URL) throws {
+    @concurrent static func encode<Value: Encodable & Sendable>(_ value: Value, to url: URL) async throws {
         try JSONEncoder().encode(value).write(to: url, options: .atomic)
     }
 
-    static func localLaundry(
+    @concurrent static func localLaundry(
         _ credential: LaundryCredential?,
         credentialModifiedAt: Date = .distantPast,
         preferences: Data?,
         preferencesModifiedAt: Date,
-        key: SymmetricKey
-    ) -> CloudTimetable.Version<CloudLaundry>? {
+        key: SymmetricKey?,
+        keyID: UUID? = nil
+    ) async throws -> CloudTimetable.Version<CloudLaundry>? {
         var cloud = CloudLaundry()
-        if let credential, let plaintext = try? JSONEncoder().encode(credential),
-           let sealed = try? AES.GCM.seal(plaintext, using: key),
-           let combined = sealed.combined {
-            cloud.encryptedCredential = combined
+        if let credential {
+            guard let key, let keyID else { throw CloudLaundryKeyStore.KeyUnavailable() }
+            cloud.encryptedCredential = try sealLaundry(credential, key: key)
+            cloud.credentialKeyID = keyID
             cloud.credentialModifiedAt = max(credentialModifiedAt, credential.lastVerifiedAt)
         } else if credential == nil, credentialModifiedAt != .distantPast {
             cloud.signedOut = true
@@ -370,20 +371,26 @@ actor CloudPayloadCrypto {
             ? nil : .init(value: cloud, modifiedAt: max(cloud.credentialModifiedAt, cloud.preferencesModifiedAt))
     }
 
-    struct OpenedLaundry: Sendable {
-        let credential: LaundryCredential?
-        let preferences: Data?
+    private static func sealLaundry(_ credential: LaundryCredential, key: SymmetricKey) throws -> Data {
+        let sealed = try AES.GCM.seal(JSONEncoder().encode(credential), using: key)
+        guard let combined = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
+        return combined
     }
 
-    static func openLaundry(_ cloud: CloudLaundry, key: SymmetricKey) -> OpenedLaundry {
-        let credential: LaundryCredential?
-        if let encrypted = cloud.encryptedCredential,
-           let plaintext = try? AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key) {
-            credential = try? JSONDecoder().decode(LaundryCredential.self, from: plaintext)
-        } else {
-            credential = nil
+    @concurrent static func openLaundry(_ cloud: CloudLaundry, key: SymmetricKey) async throws -> LaundryCredential? {
+        guard let encrypted = cloud.encryptedCredential else { return nil }
+        let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
+        return try JSONDecoder().decode(LaundryCredential.self, from: plaintext)
+    }
+
+    @concurrent static func migrateLaundry(_ legacy: CloudTimetable.Version<CloudLaundry>, owner: String,
+                                           key: SymmetricKey, keyID: UUID) async throws -> CloudTimetable.Version<CloudLaundry> {
+        var cloud = legacy.value
+        if let credential = try await openLaundry(cloud, key: legacyLaundryKey(owner: owner)) {
+            cloud.encryptedCredential = try sealLaundry(credential, key: key)
+            cloud.credentialKeyID = keyID
         }
-        return OpenedLaundry(credential: credential, preferences: cloud.preferences)
+        return .init(value: cloud, modifiedAt: legacy.modifiedAt)
     }
 }
 
@@ -408,7 +415,6 @@ final class CloudSync {
     private static let ownerKey = "cloudSyncAppleAccount"
     private static let containerID = "iCloud.top.listfx.FiveEggs"
     private static let recordNames = CloudSyncMemo<String>()
-    private static let laundryKeys = CloudSyncMemo<SymmetricKey>()
     private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "CloudSync")
 
     /// 首次启动时把开关写成打开。`@AppStorage` 与 `checkActive` 都只看 `enabledKey`，这样只有一处真相。
@@ -418,7 +424,7 @@ final class CloudSync {
     }
 
     enum Status {
-        case waiting, syncing, current, unavailable, accountChanged, serverRejected, failed
+        case waiting, syncing, current, unavailable, accountChanged, serverRejected, laundryKeyUnavailable, failed
     }
 
     private(set) var status: Status = .waiting
@@ -539,15 +545,15 @@ final class CloudSync {
                     ?? CloudPayloadCrypto.recordName(studentID: localAccount.studentID)
                 Self.recordNames.cache(recordName, for: localAccount.studentID)
                 let timetableSync = CloudTimetableSync(store: store, context: context, checkActive: check)
-                let laundrySync = context.options.laundryAccount ? laundry.map {
-                    CloudLaundrySync(session: $0, key: Self.laundryKey(owner: owner))
-                } : nil
-                let merged = try await timetableSync.synchronize(recordName: recordName, timetable: timetable,
-                                                                  cache: cache, laundry: laundrySync)
+                let merged = try await timetableSync.synchronize(recordName: recordName, timetable: timetable, cache: cache)
                 try check()
                 if context.options.preferences {
                     stage = "preferences"
                     try await tasks.syncPreferences(legacy: merged?.preferences)
+                }
+                if context.options.laundryAccount, let laundry {
+                    stage = "IoT credentials"
+                    try await tasks.syncLaundry(laundry, legacy: merged?.laundry, owner: owner, recordName: recordName)
                 }
             }
             try check()
@@ -555,6 +561,8 @@ final class CloudSync {
             logger.notice("iCloud sync completed")
         } catch is CancellationError {
             if !Task.isCancelled, context.requestID == requestID { status = .waiting }
+        } catch is CloudLaundryKeyStore.KeyUnavailable {
+            if !Task.isCancelled, context.requestID == requestID { status = .laundryKeyUnavailable }
         } catch {
             guard !Task.isCancelled, context.requestID == requestID else { return }
             if (error as? CKError)?.code == .notAuthenticated {
@@ -586,10 +594,4 @@ final class CloudSync {
               UserDefaults.standard.bool(forKey: Self.enabledKey) else { throw CancellationError() }
     }
 
-    private static func laundryKey(owner: String) -> SymmetricKey {
-        if let cached = laundryKeys.value(for: owner) { return cached }
-        let key = CloudPayloadCrypto.laundryKey(owner: owner)
-        laundryKeys.cache(key, for: owner)
-        return key
-    }
 }
