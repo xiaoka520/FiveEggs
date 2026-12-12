@@ -8,11 +8,12 @@ final class TimetableModel {
     private let fetchTimetable: (AcademicTerm) async throws -> Timetable
     private let fetchCalendar: () async throws -> TeachingCalendar
     private let retryFailedRecovery: () -> Void
-    private let cache: CampusCache?
-    private let customCoursesKey: String?
+    private let store: TimetableStore
+    private var cache: CampusCache? { store.cache }
+    private let courseStore: CustomCourseStore
     private let onLocalChange: () -> Void
     private var customCourses: CloudTimetable.CustomCourses
-    private var legacyCustomCourses: [String: CloudTimetable.Version<[CourseMeeting]>]
+    private let legacyCustomCourses: [String: CloudTimetable.Version<[CourseMeeting]>]
 
     let clock: (Date) -> Date
 
@@ -24,6 +25,8 @@ final class TimetableModel {
     private(set) var calendar: TeachingCalendar?
     private(set) var problem: Problem?
     private(set) var chosenTermID: String?
+    // Only the visible timetable should start network work after a cloud-only term change.
+    private(set) var loadTrigger = UUID()
     var week = 1
 
     enum Problem {
@@ -35,7 +38,6 @@ final class TimetableModel {
     }
 
     private typealias CachedSchedule = CloudTimetable.Schedule
-    private var cloudSnapshotCache: (state: CampusCache.State, disk: CloudTimetable)?
     private var cacheRestoreTask: Task<Void, Never>?
 
     init(
@@ -51,20 +53,14 @@ final class TimetableModel {
         self.fetchTimetable = fetchTimetable
         self.fetchCalendar = fetchCalendar
         self.retryFailedRecovery = retryFailedRecovery
-        self.cache = cache
+        store = TimetableStore(cache: cache)
         self.onLocalChange = onLocalChange
         let key = cache.map { "timetable.customCourses.\($0.studentID)" }
-        customCoursesKey = key
-        let data = key.flatMap { UserDefaults.standard.data(forKey: $0) }
-        let decoder = JSONDecoder()
-        let versioned = data.flatMap {
-            try? decoder.decode([String: CloudTimetable.Version<[CourseMeeting]>].self, from: $0)
-        }
-        let unversioned = data.flatMap { try? decoder.decode([String: [CourseMeeting]].self, from: $0) }
-        let legacy = versioned ?? unversioned?.mapValues { .init(value: $0, modifiedAt: .distantPast) } ?? [:]
-        let stored = data.flatMap { try? decoder.decode(StoredCustomCourses.self, from: $0) }
-        legacyCustomCourses = stored?.legacy ?? legacy
-        customCourses = stored?.entries ?? CloudTimetable.migrateCourses(legacy)
+        let courses = CustomCourseStore(key: key)
+        courseStore = courses
+        let stored = courses.read()
+        legacyCustomCourses = stored.legacy
+        customCourses = stored.entries
         self.clock = clock
         if cache != nil {
             cacheRestoreTask = Task { [weak self] in
@@ -103,30 +99,15 @@ final class TimetableModel {
 
     func companionSchedule() async -> WatchSnapshot.Schedule? {
         guard let termID = termList?.selectedTermID else { return nil }
-        let cached = await cache?.read(CachedSchedule.self, key: "timetable.schedule", query: termID)
+        let cached = await store.schedule(termID)
         let current = timetable?.term.id == termID ? timetable : cached?.timetable
         let teachingCalendar = (isCurrentTerm ? calendar : nil) ?? cached?.calendar
-        guard let teachingCalendar, let current,
-              let start = TimetableCampus.calendar.date(from: DateComponents(
-                year: teachingCalendar.firstMonday.year,
-                month: teachingCalendar.firstMonday.month,
-                day: teachingCalendar.firstMonday.day
-              )) else { return nil }
+        guard let teachingCalendar, let current, termList?.selectedTermID == termID,
+              current.term.id == termID else { return nil }
         let campus = UserDefaults.standard.string(forKey: TimetableCampus.storageKey)
             .flatMap(TimetableCampus.init(rawValue:)) ?? .huangjiahu
-        let courses = (current.meetings + (customMeetings(termID: termID))).map { meeting in
-            let sections = meeting.sections.sorted()
-            let time = sections.first.flatMap { first in
-                sections.last.flatMap { campus.classTime(sections: first...$0, location: meeting.location) }
-            }
-            return WatchSnapshot.Course(
-                name: meeting.name, location: academicText(meeting.location),
-                weekday: meeting.weekday.rawValue, weeks: meeting.weeks,
-                sections: sections.isEmpty ? "" : "第 " + sections.map(String.init).joined(separator: "、") + " 节",
-                startMinute: time?.lowerBound, time: time.map(TimetableCampus.timeLabel), endMinute: time?.upperBound
-            )
-        }
-        return WatchSnapshot.Schedule(firstMonday: start, totalWeeks: teachingCalendar.totalWeeks, courses: courses)
+        return WatchScheduleBuilder.make(meetings: current.meetings + customMeetings(termID: termID),
+                                         calendar: teachingCalendar, campus: campus)
     }
 
     private func customMeetings(termID: String) -> [CourseMeeting] {
@@ -175,16 +156,8 @@ final class TimetableModel {
         onLocalChange()
     }
 
-    private struct StoredCustomCourses: Codable {
-        let entries: CloudTimetable.CustomCourses
-        let legacy: [String: CloudTimetable.Version<[CourseMeeting]>]
-    }
-
     private func saveCustomCourses(_ updated: CloudTimetable.CustomCourses) throws {
-        if let customCoursesKey {
-            let data = try JSONEncoder().encode(StoredCustomCourses(entries: updated, legacy: legacyCustomCourses))
-            UserDefaults.standard.set(data, forKey: customCoursesKey)
-        }
+        try courseStore.save(.init(entries: updated, legacy: legacyCustomCourses))
         customCourses = updated
     }
 
@@ -198,74 +171,61 @@ final class TimetableModel {
         week = min(week, weekCount)
     }
 
-    func cloudSnapshot() async -> CloudTimetable {
-        guard !Task.isCancelled, let cache else { return CloudTimetable() }
-        let state = await cache.state()
-        if let cached = cloudSnapshotCache, cached.state == state { return cached.disk }
-        var disk = CloudTimetable()
-        guard let terms = await cache.read(AcademicTermList.self, key: "timetable.terms", query: true),
-              let termsDate = await cache.modificationDate(key: "timetable.terms", query: true) else { return disk }
-        disk.terms = .init(value: terms, modifiedAt: cacheVersion(termsDate))
-        for term in terms.terms {
-            guard !Task.isCancelled else { return CloudTimetable() }
-            guard let schedule = await cache.read(CachedSchedule.self, key: "timetable.schedule", query: term.id),
-                  let date = await cache.modificationDate(key: "timetable.schedule", query: term.id) else { continue }
-            disk.schedules[term.id] = .init(value: schedule, modifiedAt: cacheVersion(date))
-        }
-        guard await cache.state() == state, !Task.isCancelled else { return CloudTimetable() }
-        cloudSnapshotCache = (state, disk)
-        return disk
-    }
+    func cloudSnapshot() async -> CloudTimetable { await store.cloudSnapshot() }
 
     func reloadClearedCache(expected: CampusCache.State) async {
+        await reloadClearedCache(expected: expected, checkActive: {})
+    }
+
+    func reloadClearedCache(expected: CampusCache.State, checkActive: () throws -> Void) async rethrows {
         guard let cache, await cache.state().generation == expected.generation else { return }
-        requestID = nil
-        selectionVersion = UUID()
-        cloudSnapshotCache = nil
+        try checkActive()
+        invalidateSelection()
+        store.invalidate()
         cacheRestoreTask?.cancel()
         termList = nil
-        timetable = nil
-        calendar = nil
         didFetchTerms = false
-        lastFetchedTermID = nil
     }
 
     func applyCloudSnapshot(
         _ cloud: CloudTimetable, expected: CampusCache.State, checkActive: () throws -> Void
     ) async throws {
-        guard let cache else { return }
+        guard cache != nil else { return }
         let previousWeek = week
         let previousSelection = selectionVersion
-        let previousTerm = selectedTerm?.id
-
-        if let terms = cloud.terms {
-            try checkActive()
-            if try await cache.writeFromSync(terms.value, key: "timetable.terms", query: true,
-                                             modifiedAt: terms.modifiedAt, expected: expected) {
-                guard await cache.state().generation == expected.generation else { throw CancellationError() }
-                try checkActive()
-                termList = terms.value
-            }
+        var version = previousSelection
+        try await store.apply(cloud, expected: expected, checkActive: checkActive) { terms in
+            if replaceTerms(terms) { version = selectionVersion }
         }
-        for (termID, schedule) in cloud.schedules {
-            guard termID == schedule.value.timetable.term.id else { continue }
-            try checkActive()
-            _ = try await cache.writeFromSync(schedule.value, key: "timetable.schedule", query: termID,
-                                              modifiedAt: schedule.modifiedAt, expected: expected)
-        }
-        guard await cache.state().generation == expected.generation else { throw CancellationError() }
+        guard version == selectionVersion, requestID == nil else { return }
+        try await showCachedSchedule(expectedVersion: version, expectedCache: expected, checkActive: checkActive)
         try checkActive()
-        if previousSelection == selectionVersion, requestID == nil {
-            await showCachedSchedule(expectedVersion: previousSelection, expectedCache: expected)
-            try checkActive()
-            if previousSelection == selectionVersion, previousTerm == selectedTerm?.id {
-                week = min(previousWeek, weekCount)
-            }
+        guard version == selectionVersion, requestID == nil else { return }
+        if previousSelection == version {
+            week = min(previousWeek, weekCount)
+        } else if timetable == nil, selectedTerm != nil {
+            loadTrigger = UUID()
         }
     }
 
-    private func cacheVersion(_ date: Date) -> Date {
-        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate * 1_000).rounded() / 1_000)
+    private func invalidateSelection(keeping request: UUID? = nil) {
+        requestID = request
+        selectionVersion = UUID()
+        problem = nil
+        lastFetchedTermID = nil
+        timetable = nil
+        calendar = nil
+        week = 1
+    }
+
+    @discardableResult
+    private func replaceTerms(_ list: AcademicTermList, keeping request: UUID? = nil) -> Bool {
+        let previous = selectedTerm?.id
+        let current = isCurrentTerm
+        termList = list
+        guard previous != selectedTerm?.id || current != isCurrentTerm else { return false }
+        invalidateSelection(keeping: request)
+        return true
     }
 
     var weekCount: Int {
@@ -292,12 +252,9 @@ final class TimetableModel {
 
     func choose(_ term: AcademicTerm) {
         guard selectedTerm?.id != term.id else { return }
-        // Invalidate the in-flight load for the previous term: its results must not land.
-        requestID = nil
-        problem = nil
-        lastFetchedTermID = nil
         chosenTermID = term.id
-        selectionVersion = UUID()
+        invalidateSelection()
+        loadTrigger = UUID()
         let version = selectionVersion
         Task {
             await showCachedSchedule(expectedVersion: version)
@@ -315,18 +272,23 @@ final class TimetableModel {
     private func restoreCachedTerms() async {
         guard let cache else { return }
         let token = await cache.state()
-        guard let terms = await cache.read(AcademicTermList.self, key: "timetable.terms", query: true),
+        guard let terms = await store.terms(),
               await cache.state().generation == token.generation, !Task.isCancelled else { return }
         guard termList == nil else { return }
-        termList = terms
-        didFetchTerms = true
+        replaceTerms(terms)
         await showCachedSchedule()
     }
 
     private func showCachedSchedule(expectedVersion: UUID? = nil, expectedCache: CampusCache.State? = nil) async {
+        await showCachedSchedule(expectedVersion: expectedVersion, expectedCache: expectedCache, checkActive: {})
+    }
+
+    private func showCachedSchedule(expectedVersion: UUID?, expectedCache: CampusCache.State?,
+                                    checkActive: () throws -> Void) async rethrows {
         let version = expectedVersion ?? selectionVersion
         var token = expectedCache
         if token == nil { token = await cache?.state() }
+        try checkActive()
         guard !Task.isCancelled, selectionVersion == version else { return }
         guard let term = selectedTerm else {
             timetable = nil
@@ -334,9 +296,10 @@ final class TimetableModel {
             week = 1
             return
         }
-        let cached = await cache?.read(CachedSchedule.self, key: "timetable.schedule", query: term.id)
+        let cached = await store.schedule(term.id)
         // The read suspended; the user may have moved to another term in the meantime.
         if let token, await cache?.state().generation != token.generation { return }
+        try checkActive()
         guard !Task.isCancelled, selectionVersion == version, selectedTerm?.id == term.id else { return }
         guard let cached, cached.timetable.term.id == term.id else {
             timetable = nil
@@ -351,13 +314,14 @@ final class TimetableModel {
     }
 
     func load(refresh: Bool = false) async {
+        await cacheRestoreTask?.value
         guard !Task.isCancelled, !isLoading else { return }
         if !refresh && problem == nil && didFetchTerms && lastFetchedTermID == selectedTerm?.id { return }
 
         if refresh { retryFailedRecovery() }
 
         let id = UUID()
-        let version = selectionVersion
+        var version = selectionVersion
         var didUpdateCache = false
         requestID = id
         problem = nil
@@ -372,18 +336,17 @@ final class TimetableModel {
         do {
             var refreshProblem: Problem?
             if !didFetchTerms || refresh {
-                let previousTerm = selectedTerm?.id
-                let wasCurrentTerm = isCurrentTerm
                 do {
                     let list = try await fetchTerms()
                     if let cacheToken, await cache?.state().generation != cacheToken.generation { return }
                     guard requestID == id, !Task.isCancelled else { return }
-                    termList = list
+                    let changed = replaceTerms(list, keeping: id)
+                    version = selectionVersion
                     didFetchTerms = true
-                    if await cache?.write(list, key: "timetable.terms", query: true, expected: cacheToken) == true {
+                    if await store.save(list, expected: cacheToken) {
                         didUpdateCache = true
                     }
-                    if previousTerm != selectedTerm?.id || wasCurrentTerm != isCurrentTerm {
+                    if changed {
                         await showCachedSchedule(expectedVersion: version, expectedCache: cacheToken)
                     }
                     guard requestID == id, selectionVersion == version, !Task.isCancelled else { return }
@@ -402,10 +365,13 @@ final class TimetableModel {
                 }
             }
             guard let term = selectedTerm else { return }
-
+            func stillSelected() -> Bool {
+                requestID == id && selectionVersion == version && selectedTerm?.id == term.id && !Task.isCancelled
+            }
             let weekBeforeFetch = week
             let result = try await fetchTimetable(term)
-            guard requestID == id, !Task.isCancelled else { return }
+            guard stillSelected() else { return }
+            guard result.term.id == term.id else { throw CocoaError(.fileReadCorruptFile) }
 
             // The calendar endpoint is date-based and cannot be scoped to a different term.
             let isSameTerm = timetable?.term.id == term.id
@@ -427,21 +393,20 @@ final class TimetableModel {
                     }
                 }
             }
-            guard requestID == id, !Task.isCancelled else { return }
+            guard stillSelected() else { return }
 
             if let cacheToken, await cache?.state().generation != cacheToken.generation { return }
-            guard requestID == id, !Task.isCancelled else { return }
+            guard stillSelected() else { return }
             let now = clock(.now)
             let hadCurrentWeek = currentWeek(at: now) != nil
             timetable = result
             calendar = updatedCalendar
             problem = refreshProblem
             lastFetchedTermID = term.id
-            if await cache?.write(CachedSchedule(timetable: result, calendar: updatedCalendar),
-                                  key: "timetable.schedule", query: term.id, expected: cacheToken) == true {
+            if await store.save(CachedSchedule(timetable: result, calendar: updatedCalendar), expected: cacheToken) {
                 didUpdateCache = true
             }
-            guard requestID == id, selectionVersion == version, !Task.isCancelled else { return }
+            guard stillSelected() else { return }
             let currentWeek = currentWeek(at: now)
             if !isSameTerm {
                 week = currentWeek ?? result.meetings.flatMap(\.weeks).min() ?? 1

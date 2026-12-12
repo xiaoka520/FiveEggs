@@ -100,16 +100,7 @@ struct LoginView: View {
     @State private var webFallbackStudentID: String?
     @State private var webLogin: OfficialTeachingLogin?
     @State private var isCheckingWebLogin = false
-    /// Secondary verification pending on the same client, which continues the login.
-    @State private var verification: SecondaryVerificationModel?
-    @State private var pendingProfileLogin: PendingProfileLogin?
-
-    private struct PendingProfileLogin {
-        let client: WUSTLoginClient
-        let password: String?
-        let studentID: String?
-        let allowPasswordless: Bool
-    }
+    @State private var coordinator = LoginCoordinator()
 
     private struct OfficialTeachingLogin: Identifiable {
         let id = UUID()
@@ -135,7 +126,7 @@ struct LoginView: View {
 
     private var canSignIn: Bool {
         guard canProceedWithAgreement, !isSigningIn, !isSendingCode else { return false }
-        if pendingProfileLogin != nil { return true }
+        if coordinator.pending != nil { return true }
 
         switch loginOrder {
         case .studentID:
@@ -146,7 +137,7 @@ struct LoginView: View {
     }
 
     private var canSendCode: Bool {
-        canProceedWithAgreement && pendingProfileLogin == nil && remaining == 0 && !isSendingCode && !isSigningIn
+        canProceedWithAgreement && coordinator.pending == nil && remaining == 0 && !isSendingCode && !isSigningIn
             && !trimmedPhoneNumber.isEmpty && trimmedPhoneNumber != ReviewDemoView.username
     }
 
@@ -235,7 +226,7 @@ struct LoginView: View {
         .sheet(item: $webLogin) { login in
             officialLoginSheet(login)
         }
-        .sheet(item: $verification) { model in
+        .sheet(item: $coordinator.verification) { model in
             SecondaryVerificationView(model: model)
         }
         .sheet(isPresented: $showsNetworkSettings) {
@@ -292,16 +283,16 @@ struct LoginView: View {
             }
         }
         .onChange(of: loginOrder) { _, method in
-            pendingProfileLogin = nil
+            coordinator.pending = nil
             resetSMSLogin()
             showsPassword = false
             if method == .sms && phoneNumber.isEmpty {
                 phoneNumber = studentID
             }
         }
-        .onChange(of: studentID) { _, _ in pendingProfileLogin = nil }
+        .onChange(of: studentID) { _, _ in coordinator.pending = nil }
         .onChange(of: trimmedPhoneNumber) { _, _ in
-            pendingProfileLogin = nil
+            coordinator.pending = nil
             resetSMSLogin()
         }
         .onAppear {
@@ -347,7 +338,7 @@ struct LoginView: View {
         OfficialTeachingLoginSheet(studentID: login.studentID, loginError: $loginError) {
             webLogin = nil
         } verify: { webView in
-            await verifyOfficialLogin(studentID: login.studentID, webView: webView)
+            await verifyOfficialLogin(login, webView: webView)
         }
     }
 
@@ -511,7 +502,7 @@ struct LoginView: View {
                         .tint(.white)
                     Text("正在登录…")
                 } else {
-                    Text(pendingProfileLogin == nil ? "登录" : "重试读取账号")
+                    Text(coordinator.pending == nil ? "登录" : "重试读取账号")
                 }
             }
         }
@@ -560,10 +551,8 @@ private extension LoginView {
 
         Task {
             defer { isSigningIn = false }
-            if let pending = pendingProfileLogin {
-                await completeLogin(using: pending.client, password: pending.password,
-                                    authenticatedStudentID: pending.studentID,
-                                    allowPasswordless: pending.allowPasswordless)
+            if let pending = coordinator.pending {
+                await finish(pending)
                 return
             }
             switch method {
@@ -590,40 +579,12 @@ private extension LoginView {
             return
         }
 
-        // Created outside `do` so the same client (and its cookies) can be kept for
-        // secondary verification when the school answers `reAuthRequired`.
-        guard let client = try? makeCampusLoginClient(username: submittedStudentID) else {
-            report(WUSTLoginClientError.invalidConfiguration, operation: "学号登录", fallback: "学号登录失败，请稍后重试。")
-            return
-        }
         do {
-            try WUSTAccount.cacheSession([], studentID: submittedStudentID, in: modelContext)
-            let loginResult = try await client.loginWithAuthServer(
-                password: submittedPassword,
-                maxSliderAttempts: 4
-            )
-            guard loginResult.isSignedIn else {
-                logger.warning("学号登录返回 loginRequired")
-                loginError = "学校认证未完成，请重新登录。"
-                return
-            }
-            await completeLogin(
-                using: client,
-                password: submittedPassword,
-                authenticatedStudentID: submittedStudentID
-            )
-        } catch AuthServerLoginError.reAuthRequired(let challenge) {
-            // Expected step: the password was accepted, the school wants a second factor.
-            presentVerification(client: client, challenge: challenge, password: submittedPassword,
-                                authenticatedStudentID: submittedStudentID)
+            let step = try await coordinator.passwordLogin(studentID: submittedStudentID,
+                                                           password: submittedPassword, context: modelContext)
+            await advance(step)
         } catch let error as WUSTLoginClient.OTPVerificationError {
-            // Automatic OTP failed; the challenge is still pending on this client.
-            guard let challenge = await client.pendingReAuthChallenge else {
-                report(error, operation: "安全令牌验证", fallback: "动态口令未通过，请重试或改用短信。")
-                return
-            }
-            presentVerification(client: client, challenge: challenge, password: submittedPassword,
-                                authenticatedStudentID: submittedStudentID)
+            report(error, operation: "安全令牌验证", fallback: "动态口令未通过，请重试或改用短信。")
         } catch {
             switch error {
             case AuthServerCredentialError.invalidCredentials,
@@ -669,16 +630,8 @@ private extension LoginView {
             guard try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
                                                    localizedReason: "验证身份以登录学校账号") else { return }
             try Task.checkCancellation()
-            let client = try makeCampusLoginClient(username: account)
-            do {
-                try await SchoolPasskey.authenticate(binding: binding, studentID: account, client: client, mode: .silentExperiment)
-                await completeLogin(using: client, authenticatedStudentID: account, allowPasswordless: true)
-            } catch {
-                if let challenge = await client.pendingReAuthChallenge {
-                    presentVerification(client: client, challenge: challenge, password: nil,
-                                        authenticatedStudentID: account, allowPasswordless: true)
-                } else { throw error }
-            }
+            let step = try await coordinator.passkeyLogin(studentID: account, binding: binding)
+            await advance(step)
         } catch is CancellationError {
         } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
         } catch {
@@ -700,18 +653,9 @@ private extension LoginView {
         let code = smsCode
 
         do {
-            let result = try await login.client.loginWithSMSCode(code)
+            let step = try await coordinator.smsLogin(client: login.client, studentID: login.verifiedStudentID, code: code)
             guard smsLogin?.id == login.id, login.target == trimmedPhoneNumber, loginOrder == .sms else { return }
-            guard result.isSignedIn else {
-                logger.warning("短信登录返回 loginRequired")
-                loginError = "学校短信认证未完成，请重新获取验证码。"
-                return
-            }
-            await completeLogin(using: login.client, authenticatedStudentID: login.verifiedStudentID)
-        } catch AuthServerLoginError.reAuthRequired(let challenge) {
-            guard smsLogin?.id == login.id, login.target == trimmedPhoneNumber, loginOrder == .sms else { return }
-            presentVerification(client: login.client, challenge: challenge, password: nil,
-                                authenticatedStudentID: login.verifiedStudentID, accountLabel: login.target)
+            await advance(step, smsTarget: login.target)
         } catch {
             guard smsLogin?.id == login.id, login.target == trimmedPhoneNumber, loginOrder == .sms else { return }
             report(error, operation: "短信登录", fallback: "短信登录失败，请稍后重试。")
@@ -738,11 +682,7 @@ private extension LoginView {
         Task {
             defer { isSendingCode = false }
             do {
-                if let verifiedStudentID {
-                    try WUSTAccount.cacheSession([], studentID: verifiedStudentID, in: modelContext)
-                }
-                let client = try makeCampusLoginClient(username: target)
-                _ = try await client.sendLoginSMSCode(to: target)
+                let client = try await coordinator.sendSMS(target: target, studentID: verifiedStudentID, context: modelContext)
                 remaining = 120
                 guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }
                 smsLogin = SMSLogin(id: id, target: target, verifiedStudentID: verifiedStudentID, client: client)
@@ -754,41 +694,14 @@ private extension LoginView {
         }
     }
 
-    private func verifyOfficialLogin(studentID: String, webView: WKWebView) async {
+    private func verifyOfficialLogin(_ login: OfficialTeachingLogin, webView: WKWebView) async {
         loginError = nil
+        let studentID = login.studentID
+        let submittedPassword = password.isEmpty ? nil : password
         do {
-            let client = try makeCampusLoginClient(username: studentID)
-            guard (try await UndergraduateWebLogin.complete(in: webView, using: client)).isSignedIn else {
-                loginError = "请先在学校页面完成登录。"
-                return
-            }
-            let profile: StudentProfile
-            do {
-                profile = StudentProfile(try await client.fetchStudentInfo())
-            } catch WUSTLoginClientError.teachingSessionUnavailable {
-                guard let cached = try WUSTAccount.cachedProfile(studentID: studentID, in: modelContext) else {
-                    pendingProfileLogin = PendingProfileLogin(client: client,
-                        password: password.isEmpty ? nil : password, studentID: studentID,
-                        allowPasswordless: password.isEmpty)
-                    webLogin = nil
-                    loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
-                    return
-                }
-                profile = cached
-            }
-            guard profile.studentID == studentID else {
-                loginError = "网页登录的账号与刚才输入的学号不一致。"
-                return
-            }
-            // 网页登录通常是账密登录被会话/网关问题挡住时的降级路径，用户此时已经输入过密码；
-            // 一并保存，后续会话过期才能用密码静默续期。macOS 允许直接打开网页登录，此时可能没有密码。
-            let avatar = try WUSTAccount.recordLogin(
-                profile: profile, password: password.isEmpty ? nil : password,
-                allowPasswordless: password.isEmpty, in: modelContext
-            )
-            webLogin = nil
-            recordAgreementAcceptance()
-            onAuthenticated(client, profile, avatar)
+            let attempt = try await coordinator.webLogin(studentID: studentID, password: submittedPassword, webView: webView)
+            guard webLogin?.id == login.id else { return }
+            await finish(attempt)
         } catch WUSTLoginClientError.notAuthenticated {
             loginError = "请先在学校页面完成登录。"
         } catch {
@@ -796,89 +709,58 @@ private extension LoginView {
         }
     }
 
-    /// Keeps the client (and its cookies) alive and shows the secondary verification sheet.
-    /// On success the original login resumes on the same client; on cancel the sheet closes.
-    /// This is never treated as a password error.
-    func presentVerification(client: WUSTLoginClient, challenge: AuthServerReAuthChallenge,
-                             password: String?, authenticatedStudentID: String?, allowPasswordless: Bool = false,
-                             accountLabel: String? = nil) {
-        let model = SecondaryVerificationModel(client: client, challenge: challenge, source: .login,
-                                               account: accountLabel ?? authenticatedStudentID) {
-            // Verified. Close the sheet first so a failure while saving cannot leave a dead,
-            // finished model on screen, then finish the login on the same client.
-            verification = nil
-            guard !isSigningIn else { return }
-            isSigningIn = true
-            Task {
-                await completeLogin(using: client, password: password, authenticatedStudentID: authenticatedStudentID,
-                                    allowPasswordless: allowPasswordless)
-                isSigningIn = false
+    private func advance(_ step: LoginCoordinator.Step, smsTarget: String? = nil) async {
+        switch step {
+        case .authenticated(let attempt):
+            await finish(attempt)
+        case .incomplete:
+            loginError = smsTarget == nil ? "学校认证未完成，请重新登录。" : "学校短信认证未完成，请重新获取验证码。"
+        case .challenge(let attempt, let challenge):
+            loginError = nil
+            coordinator.verify(attempt, challenge: challenge, label: smsTarget) {
+                guard !isSigningIn else { return }
+                isSigningIn = true
+                Task {
+                    defer { isSigningIn = false }
+                    await finish(attempt)
+                }
+            } cancelled: {
+                resetSMSLogin()
+                loginError = "已取消二次验证，请重新登录。"
             }
-        } onCancelled: {
-            // Always drop the sheet; the model is already terminal.
-            verification = nil
-            resetSMSLogin()
-            loginError = "已取消二次验证，请重新登录。"
         }
-        loginError = nil
-        verification = model
     }
 
-    func completeLogin(
-        using client: WUSTLoginClient,
-        password: String? = nil,
-        authenticatedStudentID: String? = nil,
-        allowPasswordless: Bool = false
-    ) async {
-        var savingAccount = false
-        do {
-            let profile: StudentProfile
-            do {
-                profile = StudentProfile(try await client.fetchStudentInfo())
-            } catch WUSTLoginClientError.teachingSessionUnavailable {
-                // Reuse only an already known account's profile; a phone number is not a
-                // verified student ID. Keep the successful login for profile-only retries.
-                guard let authenticatedStudentID,
-                      let cached = try WUSTAccount.cachedProfile(studentID: authenticatedStudentID, in: modelContext) else {
-                    pendingProfileLogin = PendingProfileLogin(client: client, password: password,
-                        studentID: authenticatedStudentID, allowPasswordless: allowPasswordless)
-                    loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
-                    return
-                }
-                profile = cached
-            } catch let error as URLError where error.code != .cancelled {
-                // 网络异常时回落到本地缓存的学生信息
-                guard !allowPasswordless, let authenticatedStudentID,
-                      let cached = try WUSTAccount.cachedProfile(studentID: authenticatedStudentID, in: modelContext) else {
-                    throw error
-                }
-                profile = cached
-            }
-
-            if let authenticatedStudentID, profile.studentID != authenticatedStudentID {
-                throw WUSTLoginClientError.studentIDMismatch
-            }
-            savingAccount = true
-            let cachedAvatar: Data?
-            do {
-                cachedAvatar = try WUSTAccount.recordLogin(profile: profile, password: password,
-                                                         allowPasswordless: allowPasswordless, in: modelContext)
-            } catch WUSTAccount.LoginError.passwordRequired {
-                studentID = profile.studentID
-                self.password = ""
-                loginOrder = .studentID
-                loginError = "请先用学号和密码登录"
-                return
-            }
+    private func finish(_ attempt: LoginCoordinator.Attempt) async {
+        switch await coordinator.finish(attempt, context: modelContext) {
+        case .success(let profile, let avatar):
+            webLogin = nil
             recordAgreementAcceptance()
-            pendingProfileLogin = nil
-            onAuthenticated(client, profile, cachedAvatar)
-        } catch {
-            if savingAccount {
+            onAuthenticated(attempt.client, profile, avatar)
+        case .retry:
+            webLogin = nil
+            loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
+        case .passwordRequired(let id):
+            studentID = id
+            password = ""
+            loginOrder = .studentID
+            loginError = "请先用学号和密码登录"
+        case .failed(let error, let saving):
+            if attempt.web {
+                switch error {
+                case WUSTLoginClientError.studentIDMismatch:
+                    loginError = "网页登录的账号与刚才输入的学号不一致。"
+                case WUSTLoginClientError.notAuthenticated:
+                    loginError = "请先在学校页面完成登录。"
+                default:
+                    report(error, operation: "学校网页登录", fallback: "无法验证教务登录，请重试。")
+                }
+            } else if saving {
                 report(error, operation: "保存账号", fallback: "无法保存账号，请重试。")
             } else {
                 report(error, operation: "读取学生信息", fallback: "无法读取学生信息，请重试。")
             }
+        case .cancelled: break
         }
     }
 

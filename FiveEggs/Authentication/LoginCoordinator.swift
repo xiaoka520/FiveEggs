@@ -1,0 +1,168 @@
+import Foundation
+import Observation
+import SwiftData
+import WebKit
+import WUSTFoundation
+
+struct LoginCompletion {
+    enum Outcome {
+        case success(StudentProfile, Data?)
+        case retry
+        case passwordRequired(String)
+        case failed(Error, saving: Bool)
+        case cancelled
+    }
+
+    let fetch: () async throws -> StudentProfile
+    let cached: (String) throws -> StudentProfile?
+    let save: (StudentProfile) throws -> Data?
+
+    func run(studentID: String?, allowPasswordless: Bool, web: Bool) async -> Outcome {
+        var saving = false
+        do {
+            let profile: StudentProfile
+            do {
+                profile = try await fetch()
+            } catch WUSTLoginClientError.teachingSessionUnavailable {
+                guard !web, let studentID, let existing = try cached(studentID) else { return .retry }
+                profile = existing
+            } catch let error as URLError where error.code != .cancelled {
+                guard !web, !allowPasswordless, let studentID, let existing = try cached(studentID) else {
+                    throw error
+                }
+                profile = existing
+            }
+            try Task.checkCancellation()
+            if let studentID, studentID != profile.studentID { throw WUSTLoginClientError.studentIDMismatch }
+            saving = true
+            do {
+                return .success(profile, try save(profile))
+            } catch WUSTAccount.LoginError.passwordRequired {
+                guard !web else { throw WUSTAccount.LoginError.passwordRequired }
+                return .passwordRequired(profile.studentID)
+            }
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            return .failed(error, saving: saving)
+        }
+    }
+}
+
+@Observable
+final class LoginCoordinator {
+    struct Attempt {
+        let client: WUSTLoginClient
+        let password: String?
+        let studentID: String?
+        let allowPasswordless: Bool
+        var web = false
+    }
+
+    enum Step {
+        case authenticated(Attempt)
+        case challenge(Attempt, AuthServerReAuthChallenge)
+        case incomplete
+    }
+
+    func passwordLogin(studentID: String, password: String, context: ModelContext) async throws -> Step {
+        let client = try makeCampusLoginClient(username: studentID)
+        let attempt = Attempt(client: client, password: password, studentID: studentID, allowPasswordless: false)
+        try WUSTAccount.cacheSession([], studentID: studentID, in: context)
+        do {
+            let result = try await client.loginWithAuthServer(password: password, maxSliderAttempts: 4)
+            return result.isSignedIn ? .authenticated(attempt) : .incomplete
+        } catch AuthServerLoginError.reAuthRequired(let challenge) {
+            return .challenge(attempt, challenge)
+        } catch let error as WUSTLoginClient.OTPVerificationError {
+            guard let challenge = await client.pendingReAuthChallenge else { throw error }
+            return .challenge(attempt, challenge)
+        }
+    }
+
+    func passkeyLogin(studentID: String, binding: AuthServerPasskeyBinding) async throws -> Step {
+        let client = try makeCampusLoginClient(username: studentID)
+        let attempt = Attempt(client: client, password: nil, studentID: studentID, allowPasswordless: true)
+        do {
+            try await SchoolPasskey.authenticate(binding: binding, studentID: studentID, client: client, mode: .silentExperiment)
+            return .authenticated(attempt)
+        } catch {
+            guard let challenge = await client.pendingReAuthChallenge else { throw error }
+            return .challenge(attempt, challenge)
+        }
+    }
+
+    func sendSMS(target: String, studentID: String?, context: ModelContext) async throws -> WUSTLoginClient {
+        if let studentID { try WUSTAccount.cacheSession([], studentID: studentID, in: context) }
+        let client = try makeCampusLoginClient(username: target)
+        _ = try await client.sendLoginSMSCode(to: target)
+        return client
+    }
+
+    func smsLogin(client: WUSTLoginClient, studentID: String?, code: String) async throws -> Step {
+        let attempt = Attempt(client: client, password: nil, studentID: studentID, allowPasswordless: false)
+        do {
+            let result = try await client.loginWithSMSCode(code)
+            return result.isSignedIn ? .authenticated(attempt) : .incomplete
+        } catch AuthServerLoginError.reAuthRequired(let challenge) {
+            return .challenge(attempt, challenge)
+        }
+    }
+
+    func webLogin(studentID: String, password: String?, webView: WKWebView) async throws -> Attempt {
+        let client = try makeCampusLoginClient(username: studentID)
+        guard (try await UndergraduateWebLogin.complete(in: webView, using: client)).isSignedIn else {
+            throw WUSTLoginClientError.notAuthenticated
+        }
+        return Attempt(client: client, password: password, studentID: studentID,
+                       allowPasswordless: password == nil, web: true)
+    }
+
+    func verify(_ attempt: Attempt, challenge: AuthServerReAuthChallenge, label: String?,
+                verified: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        verification = SecondaryVerificationModel(client: attempt.client, challenge: challenge, source: .login,
+                                                  account: label ?? attempt.studentID) { [weak self] in
+            self?.verification = nil
+            verified()
+        } onCancelled: { [weak self] in
+            self?.verification = nil
+            cancelled()
+        }
+    }
+
+    var verification: SecondaryVerificationModel?
+    var pending: Attempt?
+    private var completing = false
+    private var completed = false
+
+    func finish(_ attempt: Attempt, context: ModelContext) async -> LoginCompletion.Outcome {
+        let operation = LoginCompletion(fetch: {
+            StudentProfile(try await attempt.client.fetchStudentInfo())
+        }, cached: {
+            try WUSTAccount.cachedProfile(studentID: $0, in: context)
+        }, save: {
+            try WUSTAccount.recordLogin(profile: $0, password: attempt.password,
+                                        allowPasswordless: attempt.allowPasswordless, in: context)
+        })
+        return await finish(attempt, operation: operation)
+    }
+
+    func finish(_ attempt: Attempt, operation: LoginCompletion) async -> LoginCompletion.Outcome {
+        guard !completing, !completed else { return .cancelled }
+        completing = true
+        defer { completing = false }
+        let result = await operation.run(studentID: attempt.studentID,
+                                         allowPasswordless: attempt.allowPasswordless, web: attempt.web)
+        switch result {
+        case .success:
+            pending = nil
+            completed = true
+        case .retry:
+            pending = attempt
+        case .failed(WUSTLoginClientError.studentIDMismatch, _), .failed(WUSTLoginClientError.notAuthenticated, _):
+            pending = nil
+        default: break
+        }
+        return result
+    }
+}

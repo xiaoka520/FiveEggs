@@ -189,7 +189,7 @@ struct TimetableView: View {
                 settleStrip(flipping: false, velocity: 0)
             }
         }
-        .task(id: model.chosenTermID) { await model.load() }
+        .task(id: model.loadTrigger) { await model.load() }
         .onDisappear { refreshTask?.cancel() }
         .allowsHitTesting(!showsCoursePanel)
         .accessibilityHidden(showsCoursePanel)
