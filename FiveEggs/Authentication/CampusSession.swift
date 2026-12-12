@@ -183,14 +183,10 @@ final class CampusSession {
         guard let pendingVerification, pendingVerification.id == requestedVerificationID else { return nil }
         return pendingVerification
     }
-    private struct VerificationWaiter {
-        let id: UUID
-        let continuation: CheckedContinuation<AuthenticatedSession, Error>
-    }
-    @ObservationIgnored private var verificationWaiters: [VerificationWaiter] = []
-    @ObservationIgnored private var identityCodeRequest: Task<CampusIdentityCode, Error>?
-    private var identityCode: CampusIdentityCode?
-    private(set) var nickname: String?
+    private let verificationWaiters = VerificationQueue<AuthenticatedSession>()
+    private let identityCodes = IdentityCodeService()
+    private let profile: CampusProfileService
+    var nickname: String? { profile.nickname }
     @ObservationIgnored private var nextRefreshAt = Date.now.addingTimeInterval(refreshInterval)
     @ObservationIgnored private var lastRecoveryError: Error?
     @ObservationIgnored private var closed = false
@@ -199,48 +195,33 @@ final class CampusSession {
         self.studentID = studentID
         cache = CampusCache(studentID: studentID)
         self.context = context
-        nickname = try? WUSTAccount.cachedNickname(studentID: studentID, in: context)
+        profile = CampusProfileService(cached: try? WUSTAccount.cachedNickname(studentID: studentID, in: context)) {
+            try WUSTAccount.cacheNickname($0, studentID: studentID, in: context)
+        }
         session = client.map { AuthenticatedSession(client: $0, renewedWithCredential: false) }
         cookies = client == nil ? (try? WUSTAccount.cachedSession(studentID: studentID, in: context)) ?? [] : []
     }
 
     func refreshNickname() async throws {
-        let name = try await request(replay: .readOnly) { try await $0.fetchStudentNickname() }
-        try Task.checkCancellation()
-        try checkOpen()
-        nickname = name
-        try WUSTAccount.cacheNickname(name, studentID: studentID, in: context)
+        try await profile.refresh {
+            try await request(replay: .readOnly) { try await $0.fetchStudentNickname() }
+        }
     }
 
-    var cachedIdentityCode: CampusIdentityCode? {
-        guard let identityCode, identityCode.expiresAt > .now else { return nil }
-        return identityCode
-    }
+    var cachedIdentityCode: CampusIdentityCode? { identityCodes.cached }
 
     func loadIdentityCode(refreshing previous: CampusIdentityCode? = nil) async throws -> CampusIdentityCode {
         try checkOpen()
-        if let cachedIdentityCode, cachedIdentityCode.fetchedAt != previous?.fetchedAt {
-            return cachedIdentityCode
-        }
-        if let identityCodeRequest { return try await identityCodeRequest.value }
-
-        let task = Task {
-            defer { identityCodeRequest = nil }
+        return try await identityCodes.load(refreshing: previous) { [self] in
             let result = try await request { try await $0.fetchIdentityQRCode() }
             let decodingOptions = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
             guard let source = CGImageSourceCreateWithData(result.imageData as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, decodingOptions) else {
                 throw PersonalCenterError.invalidImage
             }
-            try checkOpen()
-            guard result.expiresAt > .now else { throw PersonalCenterError.invalidResponse }
-            let prepared = CampusIdentityCode(image: image, sceneName: result.sceneName,
-                                              fetchedAt: result.fetchedAt, expiresAt: result.expiresAt)
-            identityCode = prepared
-            return prepared
+            return CampusIdentityCode(image: image, sceneName: result.sceneName,
+                                      fetchedAt: result.fetchedAt, expiresAt: result.expiresAt)
         }
-        identityCodeRequest = task
-        return try await task.value
     }
 
     enum ReplayPolicy {
@@ -364,8 +345,8 @@ final class CampusSession {
         if let client = abandonPendingVerificationNow() {
             Task { await client.cancelReAuthLogin() }
         }
-        identityCodeRequest?.cancel()
-        identityCode = nil
+        identityCodes.close()
+        profile.close()
         cookies = []
         try? WUSTAccount.cacheSession([], studentID: studentID, in: context)
         if let client = session?.client { Task { try? await client.logout() } }
@@ -614,36 +595,10 @@ final class CampusSession {
         try checkOpen()
         guard pendingVerification === model else { throw SecondaryVerificationRequired(isAutomaticOTPFailure: false) }
         nextRefreshAt = .now.addingTimeInterval(Self.refreshInterval)
-        let id = UUID()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard pendingVerification === model, !closed else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                verificationWaiters.append(VerificationWaiter(id: id, continuation: continuation))
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter(id: id) }
-        }
+        return try await verificationWaiters.wait { pendingVerification === model && !closed }
     }
 
-    /// Cancelling one *request* must not abandon the challenge: other requests may still
-    /// complete it. Only that waiter is removed; the model stays for the UI.
-    private func cancelWaiter(id: UUID) async {
-        guard let index = verificationWaiters.firstIndex(where: { $0.id == id }) else { return }
-        verificationWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
-    }
-
-    /// Resumes all waiters with `result`, and returns them.
-    private func drainWaiters() -> [VerificationWaiter] {
-        let waiters = verificationWaiters
-        verificationWaiters = []
-        return waiters
-    }
-
-    /// Called after the sheet verified on the same client. `id` guards against an old model
-    /// calling back after the challenge it belonged to was replaced.
+    /// Ignore callbacks from a challenge that has already been replaced.
     func resumePendingVerification(id: UUID) async {
         guard let model = pendingVerification, model.id == id, !closed else { return }
         // The generation stays "pending" until the snapshot is read, so no request starts a new
@@ -657,10 +612,10 @@ final class CampusSession {
             session = renewed
             pendingVerification = nil
             lastRecoveryError = nil
-            for waiter in drainWaiters() { waiter.continuation.resume(returning: renewed) }
+            verificationWaiters.finish(.success(renewed))
         } catch {
             guard pendingVerification === model else { return }
-            for waiter in drainWaiters() { waiter.continuation.resume(throwing: error) }
+            verificationWaiters.finish(.failure(error))
         }
     }
 
@@ -670,13 +625,13 @@ final class CampusSession {
     func abandonPendingVerification(id: UUID? = nil) async {
         guard let model = pendingVerification else {
             // Nothing pending: make sure no stale waiter lingers from an earlier challenge.
-            for waiter in drainWaiters() { waiter.continuation.resume(throwing: CancellationError()) }
+            verificationWaiters.cancelAll()
             return
         }
         if let id, model.id != id { return }
         // Detach first so no new waiter attaches while the client is being told to cancel.
         pendingVerification = nil
-        for waiter in drainWaiters() { waiter.continuation.resume(throwing: CancellationError()) }
+        verificationWaiters.cancelAll()
         await model.terminate()
     }
 
@@ -685,11 +640,11 @@ final class CampusSession {
     @discardableResult
     private func abandonPendingVerificationNow() -> WUSTLoginClient? {
         guard let model = pendingVerification else {
-            for waiter in drainWaiters() { waiter.continuation.resume(throwing: CancellationError()) }
+            verificationWaiters.cancelAll()
             return nil
         }
         pendingVerification = nil
-        for waiter in drainWaiters() { waiter.continuation.resume(throwing: CancellationError()) }
+        verificationWaiters.cancelAll()
         // Mark terminal synchronously (cancels in-flight model task); the client cancel follows.
         model.terminateNow()
         return model.client

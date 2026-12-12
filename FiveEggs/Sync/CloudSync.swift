@@ -527,100 +527,30 @@ final class CloudSync {
                 return
             }
             defaults.set(owner, forKey: Self.ownerKey)
-            let database = container.privateCloudDatabase
-
+            let check = { try self.checkActive(context) }
+            let store = CloudKitRecordStore(database: container.privateCloudDatabase, checkActive: check)
+            let tasks = CloudSyncTasks(store: store, checkActive: check)
             stage = "campus account"
-            account = try await exchange(CloudAccount.self, id: "recent-account-v1", database: database, context: context) { cloud async -> CloudAccount? in
-                guard let localAccount else { return cloud }
-                guard let cloud, cloud.lastLoginAt >= localAccount.lastLoginAt else { return localAccount }
-                return cloud
-            }
+            account = try await tasks.syncAccount(localAccount)
 
             if let timetable, let localAccount {
                 stage = "timetable"
                 let recordName = Self.recordNames.value(for: localAccount.studentID)
                     ?? CloudPayloadCrypto.recordName(studentID: localAccount.studentID)
                 Self.recordNames.cache(recordName, for: localAccount.studentID)
-                // 物联网设备账户凭据密钥由 Apple 账户记录 ID 派生，同一 Apple 账户的每台设备都能独立算出同一把。
-                let laundryKey = Self.laundryKey(owner: owner)
-                let metadata: CampusCache.SyncMetadata?
-                if let cache, let expected = context.cacheState {
-                    metadata = try await cache.syncMetadata(expected: expected)
-                } else {
-                    metadata = nil
-                }
-                let localEpoch = metadata?.epoch ?? 0
-                let pendingClear = metadata?.pendingClear
-                let syncCourses = context.options.customCourses ?? context.options.timetable
-                let merged = try await exchange(CloudTimetable.self, id: recordName, database: database, context: context) { cloud async throws -> CloudTimetable? in
-                    guard await Self.isCacheCurrent(cache, token: context.cacheState) else { throw CancellationError() }
-                    var remote = cloud ?? CloudTimetable()
-                    remote.removeLegacyTimetableCacheEntries()
-                    var local = CloudTimetable()
-                    if context.options.timetable, pendingClear == nil, localEpoch >= remote.cacheEpoch {
-                        local = await timetable.cloudSnapshot()
-                    }
-                    local.customCourses = syncCourses ? timetable.legacyCourseSnapshot() : [:]
-                    local.courseEntries = syncCourses ? timetable.customCourseSnapshot() : nil
-                    if context.options.laundryAccount, let laundry {
-                        local.laundry = await Self.localLaundry(laundry, key: laundryKey)
-                    }
-                    if context.options.caches, pendingClear == nil, let cache, localEpoch >= remote.cacheEpoch {
-                        local.caches = await Self.localCaches(cache)
-                    }
-
-                    if localEpoch > remote.cacheEpoch {
-                        // A clear made by a previous app version may already have a local epoch.
-                        remote.terms = nil
-                        remote.schedules = [:]
-                        remote.caches = .init(value: .init(entries: [:], exportedAt: .distantPast, epoch: localEpoch),
-                                              modifiedAt: .distantPast)
-                    }
-
-                    var result = local.merging(cloud: remote)
-                    if let pendingClear { try result.applyCacheClear(pendingClear, localEpoch: localEpoch) }
-                    guard await Self.isCacheCurrent(cache, token: context.cacheState) else { throw CancellationError() }
-                    return result.isEmpty ? nil : result
-                }
-                try checkActive(context)
-                if let merged {
-                    var applyToken = context.cacheState
-                    if let cache, let expected = applyToken, var export = merged.caches?.value {
-                        if !context.options.caches { export.entries = [:] }
-                        let acknowledged = pendingClear.flatMap {
-                            merged.acknowledgedCacheClears?.contains($0) == true ? $0 : nil
-                        }
-                        applyToken = try await cache.importFromSync(export, expected: expected, acknowledgedClear: acknowledged)
-                    }
-                    if let applyToken, applyToken.generation != context.cacheState?.generation {
-                        await timetable.reloadClearedCache(expected: applyToken)
-                    }
-                    try checkActive(context)
-                    if syncCourses { try timetable.applyCustomCourseSnapshot(merged) }
-                    if let applyToken {
-                        if context.options.timetable {
-                            try await timetable.applyCloudSnapshot(merged, expected: applyToken) {
-                                try self.checkActive(context)
-                            }
-                        }
-                    }
-                    try checkActive(context)
-                    if context.options.laundryAccount, let laundry, let cloudLaundry = merged.laundry?.value {
-                        try await Self.applyLaundry(cloudLaundry, to: laundry, key: laundryKey) {
-                            try self.checkActive(context)
-                        }
-                    }
-                }
+                let timetableSync = CloudTimetableSync(store: store, context: context, checkActive: check)
+                let laundrySync = context.options.laundryAccount ? laundry.map {
+                    CloudLaundrySync(session: $0, key: Self.laundryKey(owner: owner))
+                } : nil
+                let merged = try await timetableSync.synchronize(recordName: recordName, timetable: timetable,
+                                                                  cache: cache, laundry: laundrySync)
+                try check()
                 if context.options.preferences {
                     stage = "preferences"
-                    let preferences = try await exchange(CloudPreferences.Fields.self, id: "preferences-v1",
-                                                        database: database, context: context) { cloud in
-                        CloudPreferences.localFields().merging(cloud ?? .init(legacy: merged?.preferences))
-                    }
-                    try checkActive(context)
-                    if let preferences { CloudPreferences.apply(preferences) }
+                    try await tasks.syncPreferences(legacy: merged?.preferences)
                 }
             }
+            try check()
             status = .current
             logger.notice("iCloud sync completed")
         } catch is CancellationError {
@@ -656,118 +586,10 @@ final class CloudSync {
               UserDefaults.standard.bool(forKey: Self.enabledKey) else { throw CancellationError() }
     }
 
-    /// True while the cache has not been cleared since the pass started. Read on the cache
-    /// actor so the answer is consistent with what a subsequent write or import will see.
-    private static func isCacheCurrent(_ cache: CampusCache?, token: CampusCache.State?) async -> Bool {
-        guard let cache else { return true }
-        guard let token else { return false }
-        return await cache.state().generation == token.generation
-    }
-
-    // MARK: - 各块的构建与应用
-
-    /// 物联网设备账户凭据的上云密钥：同一 Apple 账户在所有设备上算出同一把，换 Apple 账户则不同。
     private static func laundryKey(owner: String) -> SymmetricKey {
         if let cached = laundryKeys.value(for: owner) { return cached }
         let key = CloudPayloadCrypto.laundryKey(owner: owner)
         laundryKeys.cache(key, for: owner)
         return key
-    }
-
-    private static func localLaundry(_ laundry: LaundrySession, key: SymmetricKey) async -> CloudTimetable.Version<CloudLaundry>? {
-        return await CloudPayloadCrypto.localLaundry(
-            laundry.credential,
-            credentialModifiedAt: laundry.credentialModifiedAt,
-            preferences: UserDefaults.standard.data(forKey: "laundryPreferences.v1"),
-            preferencesModifiedAt: UserDefaults.standard.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast,
-            key: key
-        )
-    }
-
-    private static func applyLaundry(
-        _ cloud: CloudLaundry, to laundry: LaundrySession, key: SymmetricKey, checkActive: () throws -> Void
-    ) async throws {
-        let result = await CloudPayloadCrypto.openLaundry(cloud, key: key)
-        try checkActive()
-        if let data = result.preferences {
-            LaundryPreferences.shared.applyCloud(data, modifiedAt: cloud.preferencesModifiedAt)
-        }
-        if cloud.signedOut == true {
-            try await laundry.applyCloudCredential(nil, modifiedAt: cloud.credentialModifiedAt)
-        } else if let credential = result.credential {
-            try await laundry.applyCloudCredential(credential, modifiedAt: cloud.credentialModifiedAt)
-        }
-    }
-
-    /// 工具页缓存：整包按相对路径迁移，不依赖各页的具体类型；对端用本机密钥重新加密落盘。
-    private static func localCaches(_ cache: CampusCache) async -> CloudTimetable.Version<CampusCache.Export>? {
-        guard let export = await cache.exportForSync() else { return nil }
-        return .init(value: export, modifiedAt: export.exportedAt)
-    }
-
-    private func exchange<Value: Codable & Equatable & Sendable>(
-        _ type: Value.Type,
-        id name: String,
-        database: CKDatabase,
-        context: SyncContext,
-        merge: (Value?) async throws -> Value?
-    ) async throws -> Value? {
-        let id = CKRecord.ID(recordName: name)
-
-        for attempt in 0..<3 {
-            let existing: CKRecord?
-            do {
-                existing = try await database.record(for: id)
-            } catch let error as CKError where error.code == .unknownItem {
-                existing = nil
-            } catch {
-                logger.error("CloudKit record fetch failed")
-                throw error
-            }
-            try checkActive(context)
-            let cloud: Value?
-            if let existing {
-                guard let asset = existing["payload"] as? CKAsset, let url = asset.fileURL else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                cloud = try await CloudPayloadCrypto.decode(type, from: url)
-            } else {
-                cloud = nil
-            }
-            try checkActive(context)
-            let merged = try await merge(cloud)
-            try checkActive(context)
-            guard let merged, merged != cloud else { return merged }
-
-            // CloudKit encrypts assets in the private database.
-            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: file) }
-            try await CloudPayloadCrypto.encode(merged, to: file)
-            // Sync may have been switched off, the session replaced, or the request superseded
-            // while the file was written. An upload already committed cannot be undone.
-            try checkActive(context)
-            let record = existing ?? CKRecord(recordType: "FiveEggsSync", recordID: id)
-            record["payload"] = CKAsset(fileURL: file)
-            do {
-                let result = try await database.modifyRecords(saving: [record], deleting: [],
-                                                              savePolicy: .ifServerRecordUnchanged, atomically: true)
-                if let saved = result.saveResults[id] {
-                    _ = try saved.get()
-                } else {
-                    throw CKError(.internalError)
-                }
-                try checkActive(context)
-                return merged
-            } catch let error as CKError where attempt < 2 && (
-                error.code == .serverRecordChanged ||
-                (error.partialErrorsByItemID?[id] as? CKError)?.code == .serverRecordChanged
-            ) {
-                continue
-            } catch {
-                logger.error("CloudKit record save failed")
-                throw error
-            }
-        }
-        throw CKError(.serverRecordChanged)
     }
 }
