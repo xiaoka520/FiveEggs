@@ -126,6 +126,7 @@ struct NoticesTool: View {
 
 private struct NoticeList: View {
     @Environment(\.campusCache) private var cache
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     @State private var feed: NoticeFeed
     @State private var requestedPage: URL?
     let refreshID: Int
@@ -143,6 +144,9 @@ private struct NoticeList: View {
                     if feed.showingCache && !feed.refreshing {
                         Label("刷新失败，正在显示已保存的通知", systemImage: "wifi.exclamationmark")
                             .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if review != nil && feed.rows.isEmpty && (feed.failed || (feed.hasPage && feed.next == nil)) {
+                        offlineSample
                     }
                     ForEach(feed.rows) { entry in
                         VStack(alignment: .leading, spacing: 12) {
@@ -184,6 +188,32 @@ private struct NoticeList: View {
     }
 
     @ViewBuilder
+    private var offlineSample: some View {
+        let sample: (String, String) = switch feed.source {
+        case .campus: ("图书馆开放时间调整", "本周六阅览室开放时间为 8:00 至 21:00，借还书服务照常开放。")
+        case .academicAffairs: ("期末考试安排查询", "请在工具中的考试安排页面核对考试时间、地点及座位号。")
+        case .studentAffairs: ("校园志愿服务招募", "本周六上午在图书馆开展图书整理活动，请提前向学院报名。")
+        case .research: ("学术交流会报名", "本周五下午在报告厅举办科研方法交流会，欢迎师生参加。")
+        case .graduateSchool: ("研究生开题报告安排", "请参加开题的同学于本周五前将材料交至学院办公室。")
+        @unknown default: ("校园活动预告", "本周六上午在图书馆举办读书交流会。")
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Label("未获取到通知，以下为离线示例", systemImage: "wifi.slash").font(.footnote)
+            NavigationLink {
+                List {
+                    Section("演示内容 · 非学校公告") {
+                        Text(sample.0).font(.headline)
+                        Text(sample.1)
+                    }
+                }.navigationTitle("离线示例")
+            } label: {
+                LabeledContent(sample.0) { Image(systemName: "chevron.right") }
+                    .padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
     private var footer: some View {
         if feed.failed {
             Button("通知加载失败，点按重试") {
@@ -198,6 +228,8 @@ private struct NoticeList: View {
                     if visible && feed.next == next && !feed.refreshing && !feed.failed { requestedPage = next }
                 }
                 .id(next)
+        } else if feed.rows.isEmpty && review != nil {
+            EmptyView()
         } else if feed.rows.isEmpty {
             ContentUnavailableView("暂无通知", systemImage: "newspaper")
         } else {

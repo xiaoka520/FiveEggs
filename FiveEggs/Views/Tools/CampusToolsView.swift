@@ -88,12 +88,7 @@ struct CampusToolsView: View {
     }
 
     private var demoLaundry: some View {
-        List {
-            NavigationLink("洗衣机 08") { LaundryScanView(example: .example) }
-            NavigationLink("直饮水机 03") { LaundryScanView(example: .exampleDrinkingWater) }
-            NavigationLink("热水淋浴 06") { LaundryScanView(example: .exampleShower) }
-        }
-        .navigationTitle("饮水洗衣")
+        ReviewLaundryView()
     }
 
     /// 手机两列，iPad 三列；字号调到辅助功能大小时改成一列
@@ -771,5 +766,74 @@ enum ReviewSamples {
 
     private static func decode<Value: Decodable>(_ json: String) throws -> Value {
         try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+    }
+}
+
+private struct ReviewLaundryView: View {
+    @Environment(ReviewDemoState.self) private var review
+    private let rooms = ["学生公寓洗衣房", "南区洗衣房"]
+
+    var body: some View {
+        @Bindable var review = review
+        List {
+            Section("洗衣房") {
+                Picker("选择洗衣房", selection: $review.room) {
+                    ForEach(rooms, id: \.self) { Text($0) }
+                }
+                let first = review.room == rooms[0]
+                machine(first ? "洗衣机 08" : "洗衣机 12", room: review.room)
+                LabeledContent(first ? "洗衣机 09" : "洗衣机 13", value: first ? "使用中 · 剩余 18 分钟" : "维护中")
+            }
+            Section("用水设备") {
+                NavigationLink("直饮水机 03") { LaundryScanView(example: .exampleDrinkingWater) }
+                NavigationLink("热水淋浴 06") { LaundryScanView(example: .exampleShower) }
+            }
+            Section {
+                NavigationLink("管理关注") {
+                    List {
+                        if review.follows.isEmpty { Text("暂无关注，可在洗衣房点击星标添加。") }
+                        ForEach(review.follows.sorted(), id: \.self) { name in
+                            machine(name, room: name == "洗衣机 08" ? rooms[0] : rooms[1])
+                        }
+                    }.navigationTitle("管理关注")
+                }
+                NavigationLink("历史订单") {
+                    List(review.orders) { order in
+                        NavigationLink {
+                            List {
+                                LabeledContent("示例设备", value: order.device)
+                                LabeledContent("模式", value: order.mode)
+                                LabeledContent("结算时间", value: order.date.formatted())
+                                LabeledContent("示例金额", value: "¥" + order.price)
+                                Text("模拟结算完成，未实际扣款。")
+                            }.navigationTitle("订单详情")
+                        } label: {
+                            LabeledContent(order.device, value: "¥" + order.price)
+                        }
+                    }.navigationTitle("历史订单")
+                }
+            } footer: { Text("设备状态和订单均为演示数据，退出演示后清除。") }
+        }.navigationTitle("饮水洗衣")
+    }
+
+    private func machine(_ name: String, room: String) -> some View {
+        HStack {
+            Button {
+                if !review.follows.insert(name).inserted { review.follows.remove(name) }
+            } label: {
+                Image(systemName: review.follows.contains(name) ? "star.fill" : "star")
+                    .frame(width: 36, height: 40)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(review.follows.contains(name) ? "取消关注" : "关注设备")
+            NavigationLink {
+                LaundryScanView(example: .reviewWasher(name, room: room))
+            } label: {
+                VStack(alignment: .leading) {
+                    Text(name)
+                    Text(room + " · 空闲").font(.caption).foregroundStyle(.secondary)
+                }.accessibilityElement(children: .ignore).accessibilityLabel(Text(name))
+            }
+        }
     }
 }

@@ -76,6 +76,10 @@ struct LaundryScanDevice {
         modes: [.init(id: "shower", name: "热水淋浴", feature: "按用量结算", price: "1.20")]
     )
 
+    static func reviewWasher(_ name: String, room: String) -> Self {
+        Self(name: name, location: "黄家湖 · " + room, modes: example.modes)
+    }
+
     private init(name: String, location: String?, modes: [Mode]) {
         isShower = false
         remoteEndGoodsID = nil
@@ -91,6 +95,7 @@ struct LaundryScanView: View {
     @Environment(\.scenePhase) private var scenePhase
     private let resolve: ((LaundryQRCode) async throws -> LaundryScanDevice)?
     private let session: LaundrySession?
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     private let isExample: Bool
     @State private var device: LaundryScanDevice?
     @State private var officialDeviceURL: URL?
@@ -540,6 +545,10 @@ struct LaundryScanView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Button("模拟结束并结算") {
+                            if let mode = device.modes.first(where: { $0.id == selectedMode }) {
+                                review?.orders.insert(.init(device: device.name, mode: mode.name,
+                                                            price: mode.price, date: .now), at: 0)
+                            }
                             simulatedSettlement = true
                             resetSimulatedWasher()
                         }

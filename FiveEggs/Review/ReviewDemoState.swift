@@ -5,6 +5,21 @@ import SwiftUI
 @MainActor
 @Observable
 final class ReviewDemoState {
+    struct Order: Identifiable {
+        let id = UUID()
+        let device: String
+        let mode: String
+        let price: String
+        let date: Date
+    }
+
+    var room = "学生公寓洗衣房"
+    var follows: Set<String> = ["洗衣机 08"]
+    var orders = [
+        Order(device: "洗衣机 08", mode: "标准洗", price: "4.00", date: .now.addingTimeInterval(-3600)),
+        Order(device: "直饮水机 03", mode: "常温水", price: "0.30", date: .now.addingTimeInterval(-7200))
+    ]
+
     let domain: String
     let defaults: UserDefaults
     var passkeyConfigured = false
