@@ -1,7 +1,8 @@
 # FiveEggs Privacy Policy
 
-**Last updated:** December 6, 2026  
-**Effective date:** December 6, 2026
+**Last updated:** December 15, 2026
+
+**Effective date:** December 15, 2026
 
 FiveEggs (the “App”) is independently developed and maintained by Enming Cao (the “Developer”) to help Wuhan University of Science and Technology students access and manage campus information.
 
@@ -16,6 +17,7 @@ When you choose to use a feature, the App may process the information below. The
 | Authentication | Student ID number, campus account, password, mobile phone number, verification codes, cookies, and session credentials | Authenticate your campus account and keep you signed in |
 | Student profile | Name, student ID number, school or college, major, class group, and profile photo | Display your student profile |
 | Academic information | Course timetables, academic calendar, exam schedules, grades, credit progress, training plans, library loans, and campus shuttle queries | Access campus information, manage schedules, and view data offline |
+| Learning platforms | Platform account, authentication data, course names, assignments, exams, deadlines and completion status | Sign in and display pending tasks |
 | Campus service account | Sign-in credentials, orders, and followed devices for the IoT device service (drinking water, laundry, showers) | Check device status, orders, and settlements |
 | Security token | One-time password (OTP) secret | Generate verification codes at sign-in |
 | User-created data | Custom courses, App preferences, and settings | Personalize features and sync across devices |
@@ -28,11 +30,11 @@ Where information qualifies as sensitive personal information under applicable l
 
 ## 2. Data Transfers and Local Storage
 
-The App relies primarily on client-side processing. When you use campus services, your device sends the relevant authentication information and queries directly to the applicable university systems.
+The App relies primarily on client-side processing. When you use campus services, your device sends the relevant authentication information and queries directly to the relevant university systems or third-party services. Chaoxing and Zhihuishu results may be cached for later display. The Chaoxing task cache follows your cache sync setting. Zhihuishu tasks stay on this device.
 
 The Developer does not use servers under their control to receive or centrally store your campus account details, password, or academic information.
 
-To keep you signed in, provide offline access, and save settings, the App may retain necessary login credentials, student information, cached academic information, and user-created content on your device. The campus password, session credentials, student profile, and academic caches are encrypted with a key protected by the device keychain. The App marks its academic cache directory for exclusion from device backups. Custom courses and some settings are saved in app preferences and follow your system backup settings. Verification codes are used only for the corresponding authentication request and are not retained as long-term App data. Your saved campus password supports automatic sign-in. When you explicitly sign out of your campus account, the App clears your saved password and session credentials on that device.
+To keep you signed in, provide offline access, and save settings, the App may retain necessary login credentials, student information, cached academic information, and user-created content on your device. The campus password, session credentials, student profile, and academic caches are encrypted with a key protected by the device keychain. The App marks its academic cache directory for exclusion from device backups. Custom courses and some settings are saved in app preferences and follow your system backup settings. Verification codes are used only for the corresponding authentication request and are not retained as long-term App data. Your saved campus password supports automatic sign-in. Signing out clears campus session credentials and keeps your campus password encrypted on this device. The App deletes the previous local campus password when you successfully sign in to a different non-demo account. Entering demo mode or failing to sign in leaves the password unchanged.
 
 The App does not use this information for commercial advertising, user profiling, or cross-app tracking.
 
@@ -49,12 +51,15 @@ iCloud sync is turned on by default at first launch. When enabled, it syncs the 
 | Settings | Appearance, theme palette, default class-schedule campus, and Live Activity switch |
 | Cached content | The most recent results of grades, exams, credits, training plans, library pages, and similar |
 | IoT device account | Sign-in credentials and preferences for the device service (drinking water, laundry, showers) |
+| Learning platforms (off by default) | Chaoxing, Zhihuishu and WE Learn sessions and credentials via iCloud Keychain |
 | Security token (OTP) | The OTP secret, synced through iCloud Keychain |
 | Silent sign-in key | Newly registered software private keys and school binding identifiers, synced through iCloud Keychain |
 
+Learning platform sync operates independently of CloudKit. Enable it separately on each device after signing in to the same campus account. It syncs the saved campus password used for Chaoxing single sign-on, platform sessions and verified Zhihuishu and SFLEP credentials. Apple sign-in syncs only the WE Learn session. The app never stores your Apple password. Campus single sign-on cookies and permission for automatic Zhihuishu sign-in stay local. Expired sessions may require verification. Turning off sync or signing out of campus leaves synced records in place. After turning off sync you can delete them on the same settings page. Signing out of Zhihuishu or WE Learn with sync enabled removes that platform’s synced session and separate credentials.
+
 Before upload, IoT device account credentials are encrypted with a randomly generated key that syncs through iCloud Keychain. Another device must be signed in to the same Apple Account and receive the key before it can restore the credentials. You can control CloudKit sync on the sign-in screen or in "iCloud Sync" in App settings, or turn items off individually. Turning off CloudKit sync does not delete data already synced to the cloud. Separate iCloud Keychain controls manage OTP and silent sign-in key sync independently of the CloudKit switch. Turning off sign-in key sync moves the current account’s private key and binding to device-only Keychain storage and removes their synchronized records; other devices may need to register again.
 
-The App uses a private CloudKit database to sync the data described above except OTP secrets and silent sign-in keys and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. Campus passwords and SMS verification codes are never uploaded to iCloud. Newly registered silent sign-in keys sync independently through iCloud Keychain by default and can be switched to device-only storage. Both modes support automatic renewal after the first device unlock following a restart. Existing device-bound keys require registration again to sync. Removing a synced key revokes its school registration and deletes the synced private key and binding.
+The App uses a private CloudKit database to sync the data described above except learning platform credentials, OTP secrets and silent sign-in keys and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. SMS codes and CAPTCHA answers never sync. Newly registered silent sign-in keys sync independently through iCloud Keychain by default and can be switched to device-only storage. Both modes support automatic renewal after the first device unlock following a restart. Existing device-bound keys require registration again to sync. Removing a synced key revokes its school registration and deletes the synced private key and binding.
 
 You can manage the App’s iCloud access in the applicable device settings. Turning off sync may affect your experience across devices. Local features that do not require iCloud remain available.
 
@@ -75,10 +80,13 @@ When you choose to use a feature, your device may send relevant information to t
 | Service provider | Information | Purpose |
 | --- | --- | --- |
 | Relevant Wuhan University of Science and Technology systems | Campus authentication information, query parameters, and network and session information | Authenticate your account; retrieve student and academic data, library and shuttle information |
+| Chaoxing | Campus single sign-on result, Chaoxing session cookies, course and task queries. The campus password is submitted to the university sign-in service. | Retrieve course assignments, AI practice and exams |
+| SFLEP WE Learn | SFLEP email or phone number, separate password and any required verification codes, or the Apple authorization result. Pending tasks stay in memory. Sessions are saved in Keychain. Account credentials are saved only when learning platform sync is enabled. | Sign in and retrieve pending tasks |
+| Zhihuishu | Student ID, Zhihuishu password, verification and session data. With your permission, the app can use your saved academic password for automatic sign-in. Sign out of Zhihuishu to revoke permission. | Sign in and retrieve course assignments and exams |
 | IoT device service operator | Mobile phone number, verification codes, sign-in credentials, order and device information | Query, start, and settle drinking water, laundry, and shower devices |
 | Apple or the applicable regional iCloud service operator | App data enabled for sync and technical information necessary to provide the service | Cloud storage and cross-device sync |
 
-University services and the IoT device service handle information under their own rules and applicable law. You can find contact information for the relevant departments on the [Wuhan University of Science and Technology website](https://www.wust.edu.cn/). Apple’s contact information is listed in Section 3.
+University services, learning platforms and the IoT device service handle information under their own rules and applicable law. You can find contact information for the relevant departments on the [Wuhan University of Science and Technology website](https://www.wust.edu.cn/). Apple’s contact information is listed in Section 3.
 
 Where the law requires notice and consent before providing information to another personal information processor, the App will fulfill those obligations, except where disclosure is required by law.
 

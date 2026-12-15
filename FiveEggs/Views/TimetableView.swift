@@ -995,31 +995,31 @@ private extension View {
 
 extension TimetableModel {
     static var demo: TimetableModel {
-        let term = AcademicTerm(id: "2026-2027-1", name: "2026–2027 第一学期")
-        let previous = AcademicTerm(id: "2025-2026-2", name: "2025–2026 第二学期")
+        let term = AcademicTerm(id: "2026-2027-1", name: String(localized: "2026–2027 第一学期"))
+        let previous = AcademicTerm(id: "2025-2026-2", name: String(localized: "2025–2026 第二学期"))
         let date = try! AcademicDate(yyyyMMdd: "20261126")
         let now = TimetableCampus.calendar.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 10, minute: 30))!
         let calendar = try! TeachingCalendar(referenceDate: date, referenceWeek: 13, totalWeeks: 22)
         let weeks = Array(1...16)
         let meetings = [
-            CourseMeeting(name: "大学英语", weekday: .monday, weeks: weeks, sections: [1, 2], location: "教四楼 204"),
-            CourseMeeting(name: "大学物理", weekday: .monday, weeks: weeks, sections: [5, 6], location: "教三楼 201"),
-            CourseMeeting(name: "线性代数", weekday: .tuesday, weeks: weeks, sections: [3, 4], location: "教四楼 206"),
-            CourseMeeting(name: "高等数学", weekday: .wednesday, weeks: weeks, sections: [1, 2],
-                          teacher: "李老师", location: "教三楼 302"),
-            CourseMeeting(name: "程序设计基础", weekday: .wednesday, weeks: weeks, sections: [5, 6],
-                          teacher: "王老师", location: "实验中心 405"),
-            CourseMeeting(name: "线性代数", weekday: .wednesday, weeks: weeks, sections: [9, 10], location: "教四楼 206"),
-            CourseMeeting(name: "高等数学", weekday: .thursday, weeks: weeks, sections: [3, 4], location: "教三楼 302"),
-            CourseMeeting(name: "大学英语", weekday: .thursday, weeks: weeks, sections: [7, 8], location: "教四楼 204"),
-            CourseMeeting(name: "体育", weekday: .friday, weeks: weeks, sections: [3, 4], location: "南区田径场"),
-            CourseMeeting(name: "程序设计基础", weekday: .friday, weeks: weeks, sections: [5, 6], location: "实验中心 405"),
-            CourseMeeting(name: "大学物理", weekday: .saturday, weeks: weeks, sections: [1, 2], location: "教三楼 201"),
+            CourseMeeting(name: String(localized: "大学英语"), weekday: .monday, weeks: weeks, sections: [1, 2], location: String(localized: "教四楼 204")),
+            CourseMeeting(name: String(localized: "大学物理"), weekday: .monday, weeks: weeks, sections: [5, 6], location: String(localized: "教三楼 201")),
+            CourseMeeting(name: String(localized: "线性代数"), weekday: .tuesday, weeks: weeks, sections: [3, 4], location: String(localized: "教四楼 206")),
+            CourseMeeting(name: String(localized: "高等数学"), weekday: .wednesday, weeks: weeks, sections: [1, 2],
+                          teacher: String(localized: "李老师"), location: String(localized: "教三楼 302")),
+            CourseMeeting(name: String(localized: "程序设计基础"), weekday: .wednesday, weeks: weeks, sections: [5, 6],
+                          teacher: String(localized: "王老师"), location: String(localized: "实验中心 405")),
+            CourseMeeting(name: String(localized: "线性代数"), weekday: .wednesday, weeks: weeks, sections: [9, 10], location: String(localized: "教四楼 206")),
+            CourseMeeting(name: String(localized: "高等数学"), weekday: .thursday, weeks: weeks, sections: [3, 4], location: String(localized: "教三楼 302")),
+            CourseMeeting(name: String(localized: "大学英语"), weekday: .thursday, weeks: weeks, sections: [7, 8], location: String(localized: "教四楼 204")),
+            CourseMeeting(name: String(localized: "体育"), weekday: .friday, weeks: weeks, sections: [3, 4], location: String(localized: "南区田径场")),
+            CourseMeeting(name: String(localized: "程序设计基础"), weekday: .friday, weeks: weeks, sections: [5, 6], location: String(localized: "实验中心 405")),
+            CourseMeeting(name: String(localized: "大学物理"), weekday: .saturday, weeks: weeks, sections: [1, 2], location: String(localized: "教三楼 201")),
             // 只占第 12 节，用来确认会填满 20:30 那一整格
-            CourseMeeting(name: "跟我学摄影", weekday: .sunday, weeks: weeks, sections: [12], location: "线上"),
+            CourseMeeting(name: String(localized: "跟我学摄影"), weekday: .sunday, weeks: weeks, sections: [12], location: String(localized: "线上")),
             // 双周才有，翻周时能看到卡片淡出、浮现
-            CourseMeeting(name: "形势与政策", weekday: .tuesday, weeks: [2, 4, 6, 8, 10, 12, 14, 16],
-                          sections: [7, 8], location: "教三楼 106")
+            CourseMeeting(name: String(localized: "形势与政策"), weekday: .tuesday, weeks: [2, 4, 6, 8, 10, 12, 14, 16],
+                          sections: [7, 8], location: String(localized: "教三楼 106"))
         ]
         return TimetableModel(
             fetchTerms: { AcademicTermList(terms: [term, previous], selectedTermID: term.id) },

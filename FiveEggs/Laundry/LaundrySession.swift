@@ -17,7 +17,7 @@ final class LaundrySession {
     private(set) var trackedOrderIDs: Set<String> = []
     enum WasherCheckout {
         case awaitingOrder
-        case created(String)
+        case created(String, status: Int? = nil)
     }
 
     private var washerCheckouts: [String: [String: WasherCheckout]] = [:]
@@ -174,7 +174,7 @@ final class LaundrySession {
         }
     }
 
-    private func refreshTrackedOrders() async {
+    func refreshTrackedOrders() async {
         guard let credential, !checkingOrders else { return }
         checkingOrders = true
         defer { checkingOrders = false }
@@ -190,7 +190,11 @@ final class LaundrySession {
                     if snapshot.order.isRunningWasher { running?[index] = snapshot }
                     else { running?.remove(at: index) }
                 }
-                await LaundryLiveActivities.reconcile(snapshot.order.isRunningWasher ? [snapshot] : [], only: id)
+                if snapshot.order.isRunningWasher {
+                    await LaundryLiveActivities.reconcile([snapshot], only: id)
+                } else if snapshot.order.orderStatus == 3 {
+                    await LaundryLiveActivities.reconcile([], only: id)
+                }
             } catch {
                 continue
             }
@@ -237,13 +241,13 @@ extension LaundrySession {
         }
     }
 
-    func finishWasherCheckout(orderID: String) {
+    func recordWasherPayment(orderID: String, status: Int) {
         guard let userID = credential?.userID,
               let entry = washerCheckouts[userID]?.first(where: {
-                  if case .created(let id) = $0.value { return id == orderID }
+                  if case .created(let id, let previous) = $0.value { return id == orderID && previous != 3 }
                   return false
               }) else { return }
-        washerCheckouts[userID]?[entry.key] = nil
+        washerCheckouts[userID]?[entry.key] = .created(orderID, status: status)
     }
 
     func scanDevice(_ code: LaundryQRCode) async throws -> LaundryScanDevice {
@@ -254,6 +258,12 @@ extension LaundrySession {
                   self.credential?.userID == credential.userID else { throw CancellationError() }
             return options
         }
-        return LaundryScanDevice(options: options)
+        let device = LaundryScanDevice(options: options)
+        // Keep the paid receipt visible until a fresh scan of this washer.
+        if device.isWasher, let goodsID = device.goodsID, let userID = credential?.userID,
+           case .created(_, 3) = washerCheckout(for: goodsID) {
+            washerCheckouts[userID]?[goodsID] = nil
+        }
+        return device
     }
 }

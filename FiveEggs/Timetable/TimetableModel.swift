@@ -351,6 +351,9 @@ final class TimetableModel {
                     }
                     guard requestID == id, selectionVersion == version, !Task.isCancelled else { return }
                 } catch WUSTLoginClientError.notAuthenticated {
+                    #if DEBUG
+                    LoginDiagnostics.record("timetable terms require sign-in")
+                    #endif
                     throw WUSTLoginClientError.notAuthenticated
                 } catch is SecondaryVerificationRequired {
                     return
@@ -369,7 +372,15 @@ final class TimetableModel {
                 requestID == id && selectionVersion == version && selectedTerm?.id == term.id && !Task.isCancelled
             }
             let weekBeforeFetch = week
-            let result = try await fetchTimetable(term)
+            let result: Timetable
+            do {
+                result = try await fetchTimetable(term)
+            } catch WUSTLoginClientError.notAuthenticated {
+                #if DEBUG
+                LoginDiagnostics.record("timetable schedule requires sign-in")
+                #endif
+                throw WUSTLoginClientError.notAuthenticated
+            }
             guard stillSelected() else { return }
             guard result.term.id == term.id else { throw CocoaError(.fileReadCorruptFile) }
 
@@ -380,6 +391,9 @@ final class TimetableModel {
                 do {
                     updatedCalendar = try await fetchCalendar()
                 } catch WUSTLoginClientError.notAuthenticated {
+                    #if DEBUG
+                    LoginDiagnostics.record("timetable calendar requires sign-in")
+                    #endif
                     refreshProblem = .signInRequired
                 } catch is SecondaryVerificationRequired {
                     // Keep the cached calendar until the user refreshes.
@@ -419,6 +433,9 @@ final class TimetableModel {
             return
         } catch {
             guard requestID == id, !Task.isCancelled, !(error is CancellationError) else { return }
+            #if DEBUG
+            LoginDiagnostics.record("timetable load failed manual=\(refresh) \(LoginDiagnostics.failure(error))")
+            #endif
             if case WUSTLoginClientError.notAuthenticated = error {
                 problem = .signInRequired
             } else if case WUSTLoginClientError.teachingSessionUnavailable = error {

@@ -376,6 +376,7 @@ struct LaundryScanView: View {
 
     @ViewBuilder
     private func deviceSections(_ device: LaundryScanDevice) -> some View {
+        let checkout = device.goodsID.flatMap { session?.washerCheckout(for: $0) }
         Section {
             HStack(spacing: 15) {
                 Image(systemName: device.symbolName)
@@ -385,9 +386,9 @@ struct LaundryScanView: View {
                     .background(.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(device.name).font(.headline)
+                    deviceText(device.name).font(.headline)
                     if let location = device.location, !location.isEmpty {
-                        Text(location).font(.subheadline).foregroundStyle(.secondary)
+                        deviceText(location).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -410,7 +411,7 @@ struct LaundryScanView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(unlockTaskID != nil || unlockAttempted || createsWasherOrder)
+                        .disabled(unlockTaskID != nil || unlockAttempted || createsWasherOrder || (device.isWasher && checkout != nil))
                         .accessibilityAddTraits(selectedMode == mode.id ? .isSelected : [])
                     } else {
                         modeRow(mode, selectable: false)
@@ -492,18 +493,18 @@ struct LaundryScanView: View {
                     NavigationLink(ordersTitle) { LaundryOrders(session: session) }
                 }
             }
-        } else if !isExample, device.isWasher, let session, let goodsID = device.goodsID {
-            if case .created(let orderID) = session.washerCheckout(for: goodsID) {
-                ShowerSettlementView(session: session, orderID: orderID, initialStatus: nil,
+        } else if !isExample, device.isWasher, let session, device.goodsID != nil {
+            if case .created(let orderID, let status) = checkout {
+                ShowerSettlementView(session: session, orderID: orderID, initialStatus: status,
                                      title: "洗衣付款", isWasherOrder: true)
                     .id(orderID)
             } else {
                 Section("洗衣付款") {
-                    LabeledContent("支付方式", value: "校园一卡通")
+                    LabeledContent("支付方式", value: String(localized: "校园一卡通"))
                     if createsWasherOrder {
                         ProgressView("正在创建洗衣订单")
                             .frame(maxWidth: .infinity)
-                    } else if session.washerCheckout(for: goodsID) != nil {
+                    } else if checkout != nil {
                         Text("请先在订单记录确认本次下单结果。")
                             .foregroundStyle(.secondary)
                     } else {
@@ -605,15 +606,20 @@ struct LaundryScanView: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(mode.name)
+                deviceText(mode.name)
                 if let feature = mode.feature, !feature.isEmpty, feature != mode.name {
-                    Text(feature).font(.caption).foregroundStyle(.secondary)
+                    deviceText(feature).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
             Text("¥\(mode.price)").monospacedDigit()
         }
         .foregroundStyle(.primary)
+    }
+
+    // Localize only bundled examples. Device names from the service are also used for classification.
+    private func deviceText(_ value: String) -> Text {
+        isExample ? Text(LocalizedStringKey(value)) : Text(verbatim: value)
     }
 
     private func unlockWaterDevice(taskID: UUID) async {

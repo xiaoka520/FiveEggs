@@ -1,7 +1,7 @@
 # FiveEggs Terms of Service
 
-**Last updated:** November 29, 2026  
-**Effective date:** November 29, 2026
+**Last updated:** December 15, 2026
+**Effective date:** December 15, 2026
 
 Welcome to FiveEggs (the “App”). These Terms are an agreement between you and the independent developer Enming Cao (the “Developer”). They govern your use of campus support services through the App. Please read these Terms carefully before using the App, especially the provisions on third-party services, data accuracy, and limitations of liability.
 
@@ -22,6 +22,8 @@ Accepting, declining, changing, or terminating these Terms does not revoke softw
 **FiveEggs is an independently developed third-party campus support app. It is not an official Wuhan University of Science and Technology app and does not represent the university or its affiliated institutions.** The App does not provide services on behalf of the university or claim its recognition, authorization, or endorsement.
 
 Depending on the version released, the App may provide access to student profiles, course timetables, exam schedules, and grades, along with personal scheduling and cross-device sync features. The App does not offer separate FiveEggs account registration.
+
+You can connect Chaoxing, Zhihuishu and WE Learn to view course tasks. FiveEggs is independent of these platforms. Use only accounts you own or are authorized to access, and follow each provider’s terms and verification requirements. The App does not complete or submit assignments or exams for you. Lists may be incomplete or cached. Confirm deadlines, submission status and exam details on the original platform.
 
 ## 3. Campus Accounts and Acceptable Use
 
@@ -49,6 +51,8 @@ Some App features may use Apple iCloud to sync App data. Sync depends on device 
 You can manage sync through the applicable settings. Keep your Apple Account and devices secure. Sync does not serve as a backup. Deletions may sync to other devices, and turning off sync or uninstalling the App may leave existing cloud data in place.
 
 The [iCloud Terms and Conditions](https://www.apple.com/legal/internet-services/icloud/) and applicable regional rules also apply to iCloud services.
+
+Learning platform sync is off by default. If you enable it, iCloud Keychain can provide platform sessions and passwords, including the campus password used for Chaoxing, to your other devices. Enable it only on trusted devices. Turning it off does not delete existing records. You can delete them separately in iCloud Sync settings.
 
 ## 6. Privacy
 

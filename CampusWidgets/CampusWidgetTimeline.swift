@@ -151,13 +151,13 @@ struct CampusWidgetProvider: TimelineProvider {
         let end = start.addingTimeInterval(95 * 60)
         let events: [CampusWidgetEvent] = switch kind {
         case .timetable:
-            [.init(name: "高等数学", location: "教一楼 305", start: start, end: end),
-             .init(name: "大学英语", location: "教二楼 408", start: end.addingTimeInterval(1200), end: nil),
-             .init(name: "大学物理", location: "教一楼 204", start: end.addingTimeInterval(8100), end: nil)]
+            [.init(name: String(localized: "高等数学"), location: String(localized: "教一楼 305"), start: start, end: end),
+             .init(name: String(localized: "大学英语"), location: String(localized: "教二楼 408"), start: end.addingTimeInterval(1200), end: nil),
+             .init(name: String(localized: "大学物理"), location: String(localized: "教一楼 204"), start: end.addingTimeInterval(8100), end: nil)]
         case .exams:
-            [.init(name: "大学物理", location: "黄家湖 · 教一楼 204", start: start, end: end)]
+            [.init(name: String(localized: "大学物理"), location: String(localized: "黄家湖 · 教一楼 204"), start: start, end: end)]
         case .laundry:
-            [.init(name: "07 号洗衣机", location: "北苑洗衣房", start: nil, end: start)]
+            [.init(name: String(localized: "07 号洗衣机"), location: String(localized: "北苑洗衣房"), start: nil, end: start)]
         }
         return CampusWidgetEntry(date: now, kind: kind, events: events,
                                  todayCourses: kind == .timetable ? events : [], hasData: true, relevance: nil)

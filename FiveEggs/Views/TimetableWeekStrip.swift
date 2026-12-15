@@ -184,14 +184,14 @@ struct TimetableWeekStrip: View, Equatable {
     }
 
     private func accessibilityLabel(for page: Page, isCurrent: Bool) -> String {
-        var parts = ["第 \(page.number) 周"]
+        var parts = [String(localized: "第 \(page.number) 周")]
         if let start = weekStarts[page.number] {
-            parts.append("\(start.month)月\(start.day)日起")
+            parts.append(String(localized: "\(start.month)月\(start.day)日起"))
         }
         if isCurrent {
-            parts.append("本周")
+            parts.append(String(localized: "本周"))
         }
-        return parts.joined(separator: "，")
+        return parts.joined(separator: String(localized: "，"))
     }
 
     private func jump(to week: Int, with proxy: ScrollViewProxy) {

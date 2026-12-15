@@ -16,55 +16,55 @@ struct CampusToolsView: View {
     let laundry: LaundrySession
     var isDemo = false
     @Binding var destination: Destination?
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var selection = ToolSelection()
+    @Namespace private var toolTransition
 
     var body: some View {
+        #if os(iOS)
+        GeometryReader { container in
+            toolsStack(topInset: container.safeAreaInsets.top)
+        }
+        #else
+        toolsStack(topInset: 0)
+        #endif
+    }
+
+    private func toolsStack(topInset: CGFloat) -> some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if campus != nil || isDemo {
-                        toolSection("教务") {
-                            tool("课程成绩", icon: "chart.bar.doc.horizontal", group: .academic) { GradesTool(campus: campus) }
-                            tool("考试安排", icon: "calendar.badge.clock", group: .academic) { ExamsTool(campus: campus) }
-                            tool("学分进度", icon: "chart.pie", group: .academic) { CreditsTool(campus: campus) }
-                            tool("培养方案", icon: "list.bullet.rectangle", group: .academic) { TrainingPlanTool(campus: campus) }
-                            tool("第二课堂", icon: "star.bubble", group: .academic) { SecondClassTool(campus: campus) }
-                        }
-
-                        toolSection("校园服务") {
-                        if CampusFeatures.campusShuttle {
-                            tool("校车时刻", icon: "bus", group: .services) { ShuttleTool(campus: campus) }
-                        }
-                        tool("图书馆", icon: "books.vertical", group: .services) { LibraryTool(campus: campus) }
-                        }
-                    } else {
-                        signInCard
-                    }
-
-                    toolSection("校园生活") {
-                        if CampusFeatures.schoolNotices {
-                            tool("学校通知", icon: "newspaper", group: .life) { NoticesTool() }
-                        }
-                        tool("饮水洗衣", icon: "washer", group: .life) { if isDemo { demoLaundry } else { LaundryTool(session: laundry) } }
-                    }
+            CampusToolsHome(
+                toolTransition: toolTransition,
+                tools: CampusTool.available(signedIn: campus != nil, demo: isDemo),
+                showsSignIn: campus == nil && !isDemo,
+                onSignIn: onReauthenticate,
+                onSelect: { tool in
+                    guard destination == nil else { return }
+                    selection.select(tool)
                 }
-                #if os(macOS)
-                .frame(maxWidth: 1080, alignment: .leading)
-                .padding(.horizontal, 24)
-                .padding(.top, 20)
-                #else
-                .frame(maxWidth: 850, alignment: .leading)
-                .padding(.horizontal)
-                .padding(.top, 4)
-                #endif
-                .padding(.bottom, 24)
-                .frame(maxWidth: .infinity)
+            )
+            #if os(iOS)
+            .background(ToolAppearanceObserver(willReturn: {
+                selection.beginReturn()
+            }, changed: { visible in
+                if visible { selection.finishReturn() }
+                else { selection.cancelReturn() }
+            }))
+            // Keep a single bar through the zoom transition, but reserve only the
+            // outer safe area above the grid, not the empty navigation bar.
+            .padding(.top, topInset)
+            .ignoresSafeArea(.container, edges: .top)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            #elseif !os(macOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
+            .navigationDestination(item: $selection.selected) { tool in
+                page(for: tool)
+                    #if os(iOS)
+                    .modifier(ToolTransitionInteraction())
+                    .navigationTransition(.zoom(sourceID: tool, in: toolTransition))
+                    #endif
             }
-            .background(AppPaletteBackground())
-            .navigationTitle("工具")
             .navigationDestination(item: $destination) { destination in
                 switch destination {
                 case .exams:
@@ -82,158 +82,134 @@ struct CampusToolsView: View {
                 }
             }
         }
+        #if os(iOS)
+        .onChange(of: destination) { _, _ in selection.cancelReturn() }
+        .task(id: selection.next) {
+            guard !Task.isCancelled, destination == nil else { return }
+            selection.openNext(available: CampusTool.available(signedIn: campus != nil, demo: isDemo))
+        }
+        #endif
         .environment(\.toolReauthenticate, onReauthenticate)
         .environment(\.libraryCampus, campus)
         .environment(\.campusCache, campus?.cache)
     }
 
+    @ViewBuilder
+    private func page(for tool: CampusTool) -> some View {
+        switch tool {
+        case .chaoxing:
+            if isDemo { ReviewLearningTool(tool: tool) }
+            else if let campus { ChaoxingCourseTasksTool(campus: campus).id(ObjectIdentifier(campus)) }
+        case .zhihuishu:
+            if isDemo { ReviewLearningTool(tool: tool) }
+            else if let campus { ZhihuishuTool(campus: campus).id(ObjectIdentifier(campus)) }
+        case .weLearn:
+            if isDemo { ReviewLearningTool(tool: tool) }
+            else if let campus { WeLearnTool(session: campus.weLearn).id(ObjectIdentifier(campus)) }
+        case .grades: GradesTool(campus: campus)
+        case .exams: ExamsTool(campus: campus)
+        case .credits: CreditsTool(campus: campus)
+        case .training: TrainingPlanTool(campus: campus)
+        case .secondClass: SecondClassTool(campus: campus)
+        case .library: LibraryTool(campus: campus)
+        case .shuttle: ShuttleTool(campus: campus)
+        case .notices: NoticesTool()
+        case .laundry:
+            if isDemo { demoLaundry } else { LaundryTool(session: laundry) }
+        }
+    }
+
     private var demoLaundry: some View {
         ReviewLaundryView()
     }
+}
 
-    /// 手机两列，iPad 三列；字号调到辅助功能大小时改成一列
-    private var columns: [GridItem] {
-        #if os(macOS)
-        return [GridItem(.adaptive(minimum: 170), spacing: 12)]
-        #else
-        let count = dynamicTypeSize.isAccessibilitySize ? 1 : (horizontalSizeClass == .regular ? 3 : 2)
-        return Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
-        #endif
-    }
+/// The grid can reappear before SwiftUI clears the old destination, or vice versa.
+struct ToolSelection {
+    var selected: CampusTool?
+    private var origin: CampusTool?
+    private enum Phase { case idle, returning, gridVisible }
+    private var phase = Phase.idle
+    private var pending: CampusTool?
 
-    private func toolSection<Tiles: View>(
-        _ title: LocalizedStringKey, @ViewBuilder tiles: () -> Tiles
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 4)
-                .accessibilityAddTraits(.isHeader)
+    var next: CampusTool? { phase == .gridVisible && selected == nil ? pending : nil }
 
-            LazyVGrid(columns: columns, spacing: 10) {
-                tiles()
-            }
+    mutating func select(_ tool: CampusTool) {
+        if phase == .returning || (phase == .gridVisible && (selected != nil || pending != nil)) {
+            if tool != origin { pending = tool }
+        } else if selected == nil {
+            phase = .idle
+            origin = tool
+            selected = tool
         }
     }
 
-    private func tool<Destination: View>(
-        _ title: LocalizedStringKey, icon: String, group: ToolGroup,
-        @ViewBuilder destination: () -> Destination
-    ) -> some View {
-        NavigationLink(destination: destination) {
-            ToolTile(title: title, icon: icon, group: group)
-        }
-        .buttonStyle(ToolTilePressStyle())
+    mutating func beginReturn() { phase = .returning }
+    mutating func finishReturn() { phase = .gridVisible }
+
+    mutating func cancelReturn() {
+        phase = .idle
+        pending = nil
     }
 
-    /// 没有学校会话时，教务和校园服务的位置换成登录提示
-    private var signInCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "person.crop.circle.badge.exclamationmark")
-                    .font(.title3.weight(.semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(ToolGroup.academic.symbol(colorScheme))
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("教务和校园服务需要学校账号")
-                        .font(.subheadline.weight(.semibold))
-                    Text("登录后可以查成绩、考试安排和图书馆。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Button("登录学校账号", action: onReauthenticate)
-                .buttonStyle(.borderedProminent)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.fiveEggsSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    mutating func openNext(available: [CampusTool]) {
+        guard let tool = next else { return }
+        pending = nil
+        if available.contains(tool) { select(tool) }
     }
 }
 
-// MARK: - 工具格子
+#if os(iOS)
+/// Only the settled page should accept a tap. In particular, a List row must
+/// not queue a push while its parent is zooming back into the tools grid.
+private struct ToolTransitionInteraction: ViewModifier {
+    @State private var ready = false
 
-/// 每组工具一个色相，用课表卡片那套“浅底深字”：一眼能看出哪些是教务、哪些是生活
-private enum ToolGroup {
-    case academic, services, life
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(ready)
+            .background(ToolAppearanceObserver { ready = $0 })
+    }
+}
 
-    private var hue: Double {
-        switch self {
-        case .academic: 0.45
-        case .services: 0.58
-        case .life: 0.04
+private struct ToolAppearanceObserver: UIViewControllerRepresentable {
+    var willReturn: (() -> Void)? = nil
+    let changed: (Bool) -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.isUserInteractionEnabled = false
+        controller.willReturn = willReturn
+        controller.changed = changed
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.willReturn = willReturn
+        controller.changed = changed
+    }
+
+    final class Controller: UIViewController {
+        var willReturn: (() -> Void)?
+        var changed: ((Bool) -> Void)?
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            if transitionCoordinator?.initiallyInteractive == true { willReturn?() }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            changed?(true)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            changed?(false)
         }
     }
-
-    func fill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(hue: hue, saturation: 0.40, brightness: 0.30)
-            : Color(hue: hue, saturation: 0.16, brightness: 0.97)
-    }
-
-    func symbol(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(hue: hue, saturation: 0.18, brightness: 0.97)
-            : Color(hue: hue, saturation: 0.80, brightness: 0.40)
-    }
 }
-
-private struct ToolTile: View {
-    let title: LocalizedStringKey
-    let icon: String
-    let group: ToolGroup
-
-    @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 38
-    #if os(macOS)
-    @State private var hovering = false
-    #endif
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(group.symbol(colorScheme))
-                .frame(width: iconSize, height: iconSize)
-                .background(
-                    group.fill(colorScheme),
-                    in: RoundedRectangle(cornerRadius: iconSize * 0.3, style: .continuous)
-                )
-                .accessibilityHidden(true)
-
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.primary)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-        .background(Color.fiveEggsSecondarySystemGroupedBackground, in: shape)
-        .overlay { shape.strokeBorder(Color.primary.opacity(0.06)) }
-        #if os(macOS)
-        .overlay { shape.fill(group.symbol(colorScheme).opacity(hovering ? 0.07 : 0)) }
-        .onHover { hovering = $0 }
-        #endif
-        .contentShape(shape)
-    }
-}
-
-private struct ToolTilePressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
-    }
-}
+#endif
 
 // MARK: - 各工具页共用
 
@@ -400,7 +376,7 @@ private struct ToolIssueView: View {
         switch error {
         case let verification as SecondaryVerificationRequired:
             issue("需要完成学校验证", icon: "person.badge.key",
-                  detail: LocalizedStringKey(verification.automaticRecoveryFailure?.localizedDescription ?? (verification.isAutomaticOTPFailure
+                  detail: LocalizedStringKey(verification.automaticRecoveryFailure?.displayMessage ?? (verification.isAutomaticOTPFailure
                     ? "安全令牌自动验证未通过，请选择验证方式后继续。"
                     : "学校要求二次验证，完成后会继续获取数据。"))) {
                 Button("继续验证", action: retry)
@@ -441,6 +417,20 @@ private struct ToolIssueView: View {
             issue("学校账号已冻结或锁定", icon: "lock.fill", detail: "已暂停自动登录。请按学校统一认证页面的提示处理，解冻后再重新登录。") {
                 Button("返回登录页", action: reauthenticate)
             }
+        case let failure as ChaoxingInboxError:
+            let detail: LocalizedStringKey = switch failure {
+            case .loginForm: "超星登录未完成，请稍后重试。"
+            case .authenticationRequired: "超星未确认登录状态，请稍后重试。"
+            case .unexpectedStatusCode(let status): "超星请求失败（HTTP \(status)）。"
+            case .invalidResponse, .response: "无法识别超星返回的数据。"
+            case .rejected: "超星拒绝了本次查询。"
+            }
+            issue("超星刷新失败", icon: "list.clipboard", detail: detail) {
+                Button("重试", action: retry)
+                if failure == .loginForm {
+                    Button("重新认证", action: reauthenticate)
+                }
+            }
         case let failure as SecondClassError:
             let detail: LocalizedStringKey = switch failure {
             case .loginForm, .authenticationRequired: "学工系统未确认登录，暂时无法读取第二课堂成绩。"
@@ -473,6 +463,17 @@ private struct ToolIssueView: View {
             }
         case LibraryError.unexpectedRedirect:
             issue("图书馆验证未完成", icon: "books.vertical", detail: "图书馆登录跳转未完成，请关闭后重试。") {
+                Button("重试", action: retry)
+            }
+        case LibraryError.payloadFailure(let reason):
+            issue("图书馆查询失败", icon: "books.vertical", detail: LocalizedStringKey(campusErrorMessage(reason))) {
+                Button("重试", action: retry)
+            }
+        case GradeError.responseTooLarge, ExamError.responseTooLarge, PersonalCenterError.responseTooLarge,
+             is StudentInfoParserError, is AuthServerPasskeyError, AuthServerLoginError.responseFailure,
+             WUSTLoginClientError.staleVerification, WUSTLoginClientError.verificationMethodMismatch,
+             is ChaoxingCourseError, LaundryQueryError.responseFailure:
+            issue("没能获取数据", icon: "exclamationmark.triangle", detail: LocalizedStringKey(campusErrorMessage(error))) {
                 Button("重试", action: retry)
             }
         case is LibraryError:
@@ -521,6 +522,10 @@ private struct ToolIssueView: View {
     @ViewBuilder
     private func networkIssue(_ code: URLError.Code) -> some View {
         switch code {
+        case .badURL, .unsupportedURL, .httpTooManyRedirects:
+            issue("无法访问服务地址", icon: "network.slash", detail: "连接服务或打开跳转页面时出错，请稍后重试。") {
+                Button("重试", action: retry)
+            }
         case .timedOut:
             issue("请求超时", icon: "clock.badge.exclamationmark", detail: "服务未能及时响应。") {
                 Button("重试", action: retry)
@@ -660,21 +665,21 @@ struct ToolPageLinks: View {
 
 enum ReviewSamples {
     private static let term = "2026-2027-1"
-    private static let termName = "2026–2027 第一学期"
+    private static let termName = String(localized: "2026–2027 第一学期")
 
     static let gradeOptions = GradeQueryOptions(
         terms: [.init(id: term, name: termName)],
-        courseNatures: [.init(id: "required", name: "必修")],
+        courseNatures: [.init(id: "required", name: String(localized: "必修"))],
         displayModes: []
     )
 
     static func grades(_ query: GradeQuery) -> GradeReport {
         let columns = ["开课学期", "课程名称", "成绩", "学分", "课程性质"]
-        let courses = [("高等数学", "92", "5"), ("程序设计基础", "86", "3")]
+        let courses = [(String(localized: "高等数学"), "92", "5"), (String(localized: "程序设计基础"), "86", "3")]
         let records = courses.filter {
             query.courseName.isEmpty || $0.0.localizedCaseInsensitiveContains(query.courseName)
         }.map { name, score, credits in
-            GradeRecord(fields: zip(columns, [term, name, score, credits, "必修"]).map {
+            GradeRecord(fields: zip(columns, [term, name, score, credits, String(localized: "必修")]).map {
                 GradeField(name: $0.0, value: $0.1)
             })
         }
@@ -690,10 +695,10 @@ enum ReviewSamples {
 
     static func exams(_ query: ExamQuery) -> ExamSchedule {
         let fields = [
-            ExamField(name: "课程名称", value: "高等数学"),
+            ExamField(name: "课程名称", value: String(localized: "高等数学")),
             ExamField(name: "时间", value: "2027-01-08 09:00–11:00"),
-            ExamField(name: "校区", value: "黄家湖"),
-            ExamField(name: "场地", value: "教三楼 302"),
+            ExamField(name: "校区", value: String(localized: "黄家湖")),
+            ExamField(name: "场地", value: String(localized: "教三楼 302")),
             ExamField(name: "座位号", value: "16")
         ]
         return ExamSchedule(query: query, lists: [
@@ -722,11 +727,11 @@ enum ReviewSamples {
         """)
     }
 
-    static let trainingPlan = TrainingPlan(title: "计算机科学与技术 · 示例培养方案", blocks: [
-        .paragraph(text: "培养目标"),
-        .paragraph(text: "掌握计算机科学基础、程序设计和软件工程方法。"),
-        .paragraph(text: "主要课程"),
-        .paragraph(text: "程序设计基础、数据结构、计算机网络、操作系统。")
+    static let trainingPlan = TrainingPlan(title: String(localized: "计算机科学与技术 · 示例培养方案"), blocks: [
+        .paragraph(text: String(localized: "培养目标")),
+        .paragraph(text: String(localized: "掌握计算机科学基础、程序设计和软件工程方法。")),
+        .paragraph(text: String(localized: "主要课程")),
+        .paragraph(text: String(localized: "程序设计基础、数据结构、计算机网络、操作系统。"))
     ])
 
     static func shuttle() throws -> CampusShuttleSchedule {
@@ -765,7 +770,19 @@ enum ReviewSamples {
     }
 
     private static func decode<Value: Decodable>(_ json: String) throws -> Value {
-        try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+        // Localize sample values only. Field names and status codes drive parsing and filtering.
+        func translated(_ value: Any) -> Any {
+            switch value {
+            case let text as String where text.unicodeScalars.contains(where: { $0.properties.isIdeographic }) && text != "已获得学分":
+                return Bundle.main.localizedString(forKey: text, value: nil, table: nil)
+            case let list as [Any]: return list.map(translated)
+            case let object as [String: Any]: return object.mapValues(translated)
+            default: return value
+            }
+        }
+        let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        let data = try JSONSerialization.data(withJSONObject: translated(object))
+        return try JSONDecoder().decode(Value.self, from: data)
     }
 }
 

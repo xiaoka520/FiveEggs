@@ -154,7 +154,7 @@ struct TimetableWeekGrid: View {
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(day.dayOfMonth.map { "\(day.title) \($0)日" } ?? day.title)
+                .accessibilityLabel(day.dayOfMonth.map { String(localized: "\(day.title) \($0)日") } ?? day.title)
                 .accessibilityAddTraits(day.isToday ? .isSelected : [])
             }
         }
@@ -308,7 +308,7 @@ struct TimetableWeekGrid: View {
         let meeting = item.meeting
         let time = campus.classTime(sections: item.sections, location: meeting.location)
             .map(TimetableCampus.timeLabel)
-            ?? "第 \(item.sections.lowerBound)–\(item.sections.upperBound) 节"
+            ?? String(localized: "第 \(item.sections.lowerBound)–\(item.sections.upperBound) 节")
 
         return [day, time, meeting.name, meeting.location]
             .compactMap { $0 }

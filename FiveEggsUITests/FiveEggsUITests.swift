@@ -190,6 +190,188 @@ final class FiveEggsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 10))
     }
 
+    #if os(iOS)
+    @MainActor
+    func testLibraryReturnKeepsServicesInLibrary() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        enterReviewPassword(in: app)
+        app.buttons["工具"].tap()
+
+        let library = app.buttons["tools.library"]
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        library.doubleTap()
+        let bar = app.navigationBars["图书馆"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.45))
+        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5)),
+                    withVelocity: .slow, thenHoldForDuration: 0.6)
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        for title in ["即将到期", "预约与请求"] {
+            let row = app.staticTexts[title].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            let child = app.navigationBars[title]
+            XCTAssertTrue(child.waitForExistence(timeout: 5))
+            child.buttons.firstMatch.tap()
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        }
+        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.6)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
+        app.buttons["tools.exams"].tap()
+        let examsBar = app.navigationBars["考试安排"]
+        XCTAssertTrue(examsBar.waitForExistence(timeout: 5))
+        examsBar.buttons.firstMatch.tap()
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        XCTAssertTrue(library.isHittable)
+        XCTAssertFalse(app.navigationBars["预约与请求"].exists)
+        XCTAssertFalse(app.navigationBars["即将到期"].exists)
+    }
+
+    @MainActor
+    func testCancelledToolReturnKeepsNavigationBar() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        enterReviewPassword(in: app)
+        app.buttons["工具"].tap()
+
+        let exams = app.buttons["tools.exams"]
+        XCTAssertTrue(exams.waitForExistence(timeout: 5))
+        exams.doubleTap()
+        let bar = app.navigationBars["考试安排"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let ticket = app.buttons["exams.ticket"].firstMatch
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        XCTAssertTrue(ticket.isHittable)
+        ticket.tap()
+        XCTAssertTrue(app.navigationBars["高等数学"].waitForExistence(timeout: 5))
+        app.navigationBars["高等数学"].buttons.firstMatch.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.45))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.21, dy: 0.53))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.6)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "取消返回后的考试安排"
+        capture.lifetime = .keepAlways
+        add(capture)
+        let back = bar.buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(exams.waitForExistence(timeout: 5))
+        XCTAssertFalse(bar.exists)
+
+        exams.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.6)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(exams.waitForExistence(timeout: 5))
+        XCTAssertFalse(bar.exists)
+    }
+
+    @MainActor
+    func testReviewLearningPlatforms() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        enterReviewPassword(in: app)
+        app.buttons["工具"].tap()
+        for (id, title) in [("chaoxing", "超星任务"), ("zhihuishu", "智慧树"), ("weLearn", "WE Learn")] {
+            let link = app.buttons["tools." + id]
+            XCTAssertTrue(link.waitForExistence(timeout: 5))
+            if !link.isHittable { app.buttons["tools.zhihuishu"].swipeLeft() }
+            link.tap()
+            let bar = app.navigationBars[title]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.secureTextFields.allElementsBoundByIndex.contains { $0.isHittable })
+            XCTAssertTrue(app.staticTexts[id == "weLearn" ? "Unit 3 · Listening" : "期中测验"].waitForExistence(timeout: 5))
+            app.buttons["刷新任务"].tap()
+            XCTAssertTrue(app.staticTexts["示例任务已刷新"].waitForExistence(timeout: 5))
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = title
+            shot.lifetime = .keepAlways
+            add(shot)
+            app.buttons["更多"].tap()
+            app.buttons["退出示例账号"].tap()
+            app.buttons["使用示例账号登录"].tap()
+            bar.buttons.firstMatch.tap()
+        }
+        app.buttons["我"].tap()
+        app.buttons["设置"].tap()
+        let cloud = app.buttons["iCloud 同步"]
+        for _ in 0..<3 where !cloud.isHittable { app.swipeUp() }
+        cloud.tap()
+        let learning = app.switches["review.learningSync"]
+        XCTAssertTrue(learning.waitForExistence(timeout: 5))
+        if !learning.isHittable { app.swipeUp() }
+        XCTAssertEqual(learning.value as? String, "0")
+        learning.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertEqual(learning.value as? String, "1")
+    }
+
+    @MainActor
+    func testGroupedToolsExcludeToken() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        enterReviewPassword(in: app)
+        app.buttons["工具"].tap()
+
+        let token = app.buttons["tools.token"]
+        XCTAssertFalse(app.buttons["tools.filter"].exists)
+        XCTAssertFalse(app.buttons["tools.settings"].exists)
+        XCTAssertFalse(app.searchFields["tools.search"].exists)
+        XCTAssertTrue(app.staticTexts["教务"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["校园服务"].exists)
+        XCTAssertTrue(app.staticTexts["校园生活"].exists)
+        XCTAssertFalse(token.exists)
+        XCTAssertFalse(app.buttons["登录学校账号"].exists)
+        XCTAssertTrue(app.buttons["tools.chaoxing"].exists)
+        XCTAssertTrue(app.buttons["tools.laundry"].exists)
+        let grades = app.buttons["tools.grades"]
+        let exams = app.buttons["tools.exams"]
+        XCTAssertTrue(grades.waitForExistence(timeout: 5))
+        let initial = grades.frame
+        let target = exams.frame
+        grades.press(forDuration: 1.3, thenDragTo: exams)
+        let done = app.buttons["tools.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 3))
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Tools after reordering"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(grades.wait(for: \.frame, toEqual: target, timeout: 4))
+        grades.press(forDuration: 0.8, thenDragTo: exams)
+        XCTAssertTrue(grades.wait(for: \.frame, toEqual: initial, timeout: 4))
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 3))
+        // The card should stop rotating, even if the grid stays on screen.
+        let restingCard = grades.screenshot().pngRepresentation
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(restingCard == grades.screenshot().pngRepresentation)
+        grades.tap()
+        XCTAssertTrue(app.navigationBars["课程成绩"].waitForExistence(timeout: 5))
+    }
+    #endif
+
     @MainActor
     func testCloudSyncSettingsAreAvailableBeforeCampusLogin() throws {
         let app = XCUIApplication()

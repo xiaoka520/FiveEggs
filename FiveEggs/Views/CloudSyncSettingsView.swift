@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 import WUSTFoundation
 
@@ -7,6 +8,10 @@ struct CloudSyncSettingsView: View {
     @AppStorage(CloudSync.enabledKey) private var enabled = true
     @AppStorage(CampusNetworkPreference.otpICloudSyncKey) private var otpSyncEnabled = true
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.modelContext) private var modelContext
+    @State private var learningEnabled = false
+    @State private var learningFailed = false
+    @State private var removeLearning = false
     @State private var otpSyncFailed = false
     @State private var passkeySyncEnabled = true
     @State private var passkeySyncFailed = false
@@ -85,13 +90,42 @@ struct CloudSyncSettingsView: View {
             } footer: {
                 Text("通行密钥和安全令牌由各自开关单独控制，不受上方同步开关影响。关闭通行密钥同步后，当前账号的密钥仅在本机保存，仍可静默登录；同步记录会被移除，其他设备可能需要重新登记。旧版本登记的本机密钥需重新登记后才能同步。")
             }
+            if let studentID {
+                Section {
+                    Toggle("同步学习平台登录状态和账密", isOn: Binding(
+                        get: { learningEnabled },
+                        set: { value in
+                            do {
+                                let password = value ? try WUSTAccount.savedPassword(studentID: studentID, in: modelContext) : nil
+                                try LearningSync(studentID: studentID).setEnabled(value, campusPassword: password)
+                                learningEnabled = value
+                            } catch { learningFailed = true }
+                        }
+                    ))
+                    if !learningEnabled {
+                        Button("删除已同步的学习平台凭据", role: .destructive) { removeLearning = true }
+                    }
+                } header: {
+                    Text("学习任务")
+                } footer: {
+                    Text("在每台设备上为同一学号开启。同步超星、智慧树和 WE Learn 的登录状态与账密。超星使用校园密码。Apple 登录仅同步 WE Learn 会话。此开关独立于 CloudKit，关闭后保留云端记录。")
+                }
+                .confirmationDialog("删除当前学号在 iCloud 钥匙串中的三个学习平台会话和密码？", isPresented: $removeLearning, titleVisibility: .visible) {
+                    Button("删除", role: .destructive) {
+                        do { try LearningSync(studentID: studentID).removeCloudItems() }
+                        catch { learningFailed = true }
+                    }
+                }
+            }
         }
+        .alert("学习平台钥匙串操作失败，请重试。", isPresented: $learningFailed) {}
         .alert("无法更改安全令牌同步", isPresented: $otpSyncFailed) {}
         .alert("无法更改通行密钥同步", isPresented: $passkeySyncFailed) {
         } message: {
             Text("尚未更改同步设置，请稍后重试。")
         }
         .task(id: studentID) {
+            learningEnabled = studentID.map { LearningSync(studentID: $0).enabled } ?? false
             if let studentID { passkeySyncEnabled = SchoolPasskey.synchronizationEnabled(studentID: studentID) }
         }
         .fiveEggsSettingsForm()

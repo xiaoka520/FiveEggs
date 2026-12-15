@@ -379,7 +379,7 @@ final class SecondaryVerificationModel: Identifiable {
             let secret = try await self.client.importOTP(.qrImage(image))
             self.candidate = secret
             self.bindingQRCode = image
-            self.importedTokenLabel = "学校安全令牌"
+            self.importedTokenLabel = String(localized: "学校安全令牌")
             self.error = nil
         }
     }
@@ -393,7 +393,7 @@ final class SecondaryVerificationModel: Identifiable {
             try Task.checkCancellation()
             self.candidate = secret
             self.bindingQRCode = nil
-            self.importedTokenLabel = secret.issuer ?? secret.accountLabel ?? "已导入令牌"
+            self.importedTokenLabel = secret.issuer ?? secret.accountLabel ?? String(localized: "已导入令牌")
             self.stage = .bindToken
         }
     }
@@ -574,6 +574,9 @@ final class SecondaryVerificationModel: Identifiable {
     }
 
     private func report(_ error: Error, operation: String, sendFailure: LocalizedStringKey? = nil) {
+        #if DEBUG
+        LoginDiagnostics.record("\(operation) failed \(LoginDiagnostics.failure(error))")
+        #endif
         let errorType = String(reflecting: type(of: error))
         let code = (error as NSError).code
         logger.error("\(operation, privacy: .public)失败，类型 \(errorType, privacy: .public)，错误码 \(code, privacy: .public)")
@@ -590,6 +593,8 @@ final class SecondaryVerificationModel: Identifiable {
             self.error = "学校要求完成 aTrust 验证，请使用官方网页登录。"
         case let error as WUSTLoginClient.OTPVerificationError:
             self.error = Self.message(for: error, fallback: "动态口令未通过，请重试或改用短信。")
+        case WUSTLoginClient.OTPConfirmationError.unsupportedDigits(let digits):
+            self.error = "学校只接受 6 位动态口令，该令牌为 \(digits) 位，无法导入。"
         case let error as WUSTLoginClient.OTPConfirmationError:
             self.error = Self.message(for: error, fallback: "输入的动态口令与令牌不一致。")
         case let error as AuthServerReAuthService.OTPBindingError:
@@ -602,6 +607,9 @@ final class SecondaryVerificationModel: Identifiable {
             self.error = "本次二次验证已失效，请重新登录。"
         case WUSTLoginClientError.notAuthenticated, AuthServerLoginError.loginNotCompleted:
             self.error = sendFailure ?? "学校认证未完成，请重新登录。"
+        case WUSTLoginClientError.staleVerification, WUSTLoginClientError.verificationMethodMismatch,
+             AuthServerLoginError.responseFailure:
+            self.error = LocalizedStringKey(campusErrorMessage(error))
         case let error as WUSTNetworkError:
             self.error = Self.message(for: error, fallback: "无法连接学校服务，请稍后重试。")
         case let networkError as URLError:

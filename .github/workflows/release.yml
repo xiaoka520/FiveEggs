@@ -18,7 +18,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Find changed app versions
+      - name: Select previous app versions for release
         id: versions
         env:
           BEFORE: ${{ github.event.before }}

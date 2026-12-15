@@ -26,6 +26,9 @@ final class ReviewDemoState {
     var biometricEnabled = false
     var tokenConfigured = false
     var cacheDate: Date? = .now
+    let learningDate = Date.now
+    var disconnectedPlatforms: Set<CampusTool> = []
+    var cloudLearning = false
     var cloudEnabled = false
     var cloudSynced = false
     var cloudTimetable = true
@@ -71,5 +74,5 @@ final class ReviewDemoState {
 
 private enum ReviewVerificationError: LocalizedError {
     case wrongCode
-    var errorDescription: String? { "演示验证码为 123456，请检查后重试。" }
+    var errorDescription: String? { String(localized: "演示验证码为 123456，请检查后重试。") }
 }

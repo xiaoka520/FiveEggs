@@ -661,7 +661,7 @@ private extension LoginView {
                 return
             }
             guard try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                                                   localizedReason: "验证身份以登录学校账号") else { return }
+                                                   localizedReason: String(localized: "验证身份以登录学校账号")) else { return }
             try Task.checkCancellation()
             let step = try await coordinator.passkeyLogin(studentID: account, binding: binding)
             await advance(step)
@@ -765,11 +765,12 @@ private extension LoginView {
     }
 
     private func finish(_ attempt: LoginCoordinator.Attempt) async {
-        switch await coordinator.finish(attempt, context: modelContext) {
+        let (outcome, client) = await coordinator.finish(attempt, context: modelContext)
+        switch outcome {
         case .success(let profile, let avatar):
             webLogin = nil
             recordAgreementAcceptance()
-            onAuthenticated(attempt.client, profile, avatar)
+            onAuthenticated(client, profile, avatar)
         case .retry:
             webLogin = nil
             loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
@@ -815,6 +816,9 @@ private extension LoginView {
     }
 
     func report(_ error: Error, operation: String, fallback: LocalizedStringKey) {
+        #if DEBUG
+        LoginDiagnostics.record("\(operation) failed \(LoginDiagnostics.failure(error))")
+        #endif
         let errorType = String(reflecting: type(of: error))
         let code = (error as NSError).code
         logger.error("\(operation, privacy: .public)失败，类型 \(errorType, privacy: .public)，错误码 \(code, privacy: .public)")
@@ -832,8 +836,9 @@ private extension LoginView {
             loginError = "学校认证未完成，请重新登录。"
         case WUSTLoginClientError.verificationNotPending:
             loginError = "请重新获取短信验证码。"
-        case let error as AuthServerLoginError:
-            loginError = error.errorDescription.map { LocalizedStringKey($0) } ?? fallback
+        case is AuthServerLoginError, is AuthServerPasskeyError, is WUSTLoginClientError,
+             is StudentInfoServiceError, is StudentInfoParserError:
+            loginError = LocalizedStringKey(campusErrorMessage(error))
         case let error as UndergraduateAuthServiceError:
             loginError = error.errorDescription.map { LocalizedStringKey($0) } ?? fallback
         case let error as WUSTNetworkError:

@@ -194,7 +194,7 @@ struct SettingView: View {
             Section {
                 Picker("默认作息校区", selection: syncedPreference($campus, field: .campus)) {
                     ForEach(TimetableCampus.allCases) { campus in
-                        Text("\(campus.title)校区").tag(campus)
+                        Text("\(String(localized: String.LocalizationValue(campus.title)))校区").tag(campus)
                     }
                 }
                 .pickerStyle(.menu)
@@ -402,8 +402,7 @@ struct CacheSettingsView: View {
                     }
                 }
             } footer: {
-                Text("清理缓存只删除本机缓存，已同步到 iCloud 的内容仍然保留；之后不会自动下载回来，需要时可以手动恢复。"
-                     + "清理所有同步缓存会提交删除请求。iCloud 确认后，其他设备会在下次同步时清除旧缓存。")
+                Text("清理缓存只删除本机缓存，已同步到 iCloud 的内容仍然保留；之后不会自动下载回来，需要时可以手动恢复。清理所有同步缓存会提交删除请求。iCloud 确认后，其他设备会在下次同步时清除旧缓存。")
             }
         }
         .alert(cacheClearResult ?? "", isPresented: Binding(

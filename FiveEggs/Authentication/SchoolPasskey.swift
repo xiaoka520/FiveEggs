@@ -244,7 +244,14 @@ enum SchoolPasskey {
                              client: WUSTLoginClient, mode: Mode = .system,
                              destination: SchoolLoginDestination = .teaching) async throws {
         let result = try await client.loginWithPasskey(binding: binding, applicationName: "FiveEggs", destination: destination, authenticate: { request in
-            try await assertion(request, binding: binding, studentID: studentID, mode: mode)
+            #if DEBUG
+            await LoginDiagnostics.record("\(destination) passkey challenge received")
+            #endif
+            let signed = try await assertion(request, binding: binding, studentID: studentID, mode: mode)
+            #if DEBUG
+            await LoginDiagnostics.record("\(destination) passkey assertion ready")
+            #endif
+            return signed
         })
         guard result.isSignedIn else { throw WUSTLoginClientError.notAuthenticated }
     }

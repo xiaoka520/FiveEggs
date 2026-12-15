@@ -137,7 +137,7 @@ struct PasskeyRegistrationVerificationView: View {
                 Image(systemName: "checkmark.shield")
                     .font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(demoPurpose.map { "验证身份：" + $0 } ?? (removing ? "验证身份以移除密钥" : "验证身份以继续登记")).font(.headline)
+                    Text(demoPurpose.map { String(localized: "验证身份：\($0)") } ?? (removing ? String(localized: "验证身份以移除密钥") : String(localized: "验证身份以继续登记"))).font(.headline)
                     Text(demoPurpose == nil ? (removing ? "选择验证方式，完成后 App 会撤销当前学校密钥。" : "选择验证方式，完成后 App 会继续登记密钥。") : "选择验证方式，完成后继续本次演示操作。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -218,8 +218,8 @@ struct PasskeyRegistrationVerificationView: View {
 
     private var destination: String {
         switch method {
-        case .phone: challenge.maskedPhone ?? "学校预留手机号"
-        case .email: challenge.maskedEmail ?? "学校预留邮箱"
+        case .phone: challenge.maskedPhone ?? String(localized: "学校预留手机号")
+        case .email: challenge.maskedEmail ?? String(localized: "学校预留邮箱")
         case .otp: "安全令牌"
         case .password: "学校统一认证密码"
         }
@@ -251,7 +251,7 @@ struct PasskeyRegistrationVerificationView: View {
             try Task.checkCancellation()
             captcha = data
         } catch is CancellationError {}
-        catch { issue = error.localizedDescription }
+        catch { issue = campusErrorMessage(error) }
     }
 
     private func send() {
@@ -268,7 +268,7 @@ struct PasskeyRegistrationVerificationView: View {
                 now = .now
                 deadlines[requestedMethod] = now.addingTimeInterval(TimeInterval(max(1, receipt ?? 60)))
             } catch is CancellationError {}
-            catch { issue = error.localizedDescription }
+            catch { issue = campusErrorMessage(error) }
         }
     }
 
@@ -285,7 +285,7 @@ struct PasskeyRegistrationVerificationView: View {
             do { try await submit(requestedMethod, verificationCode, password) }
             catch is CancellationError {}
             catch {
-                issue = error.localizedDescription
+                issue = campusErrorMessage(error)
                 if requestedMethod == .password { await refreshCaptcha() }
             }
         }

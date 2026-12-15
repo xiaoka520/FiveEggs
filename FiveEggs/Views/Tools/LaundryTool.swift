@@ -243,6 +243,8 @@ enum LaundryDiagnostics {
     static func failure(_ step: String, _ error: Error) {
         #if DEBUG
         switch error {
+        case LaundryQueryError.responseFailure(let reason), LaundryAuthError.responseFailure(let reason):
+            record("\(step) failed: \(reason)")
         case LaundryQueryError.rejected(let code):
             record("\(step) failed: service code \(code)")
         case LaundryQueryError.unexpectedStatusCode(let code):
@@ -262,7 +264,7 @@ private struct LaundryDiagnosticsView: View {
 
     var body: some View {
         ScrollView {
-            Text(entries.isEmpty ? "还没有用机日志。扫码后可回到这里查看。" : entries.joined(separator: "\n"))
+            Text(entries.isEmpty ? String(localized: "还没有用机日志。扫码后可回到这里查看。") : entries.joined(separator: "\n"))
                 .font(.footnote.monospaced())
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -472,7 +474,7 @@ private struct LaundryMachineSections: View {
     var body: some View {
         // The API only reports idle machines. Keep known machines in their original slots.
         let unavailable = preferences.knownMachines.filter { !idleIDs.contains($0.id) }
-        let groups = LaundryMachineGroup.make((idle + unavailable).sorted(by: LaundryMachineLabel.precedes))
+        let groups = LaundryMachineGroup.make((idle + unavailable).sorted { LaundryMachineLabel.precedes($0, $1) })
         if groups.isEmpty {
             Section("空闲设备") {
                 Text("暂时没有空闲设备，稍后下拉刷新看看。")
@@ -549,7 +551,7 @@ private struct LaundryMachineTile: View {
         .sensoryFeedback(.selection, trigger: followed)
         #endif
         .accessibilityLabel(machine.name)
-        .accessibilityValue((followed ? "已关注" : "未关注") + (isIdle ? "" : "，暂不可用"))
+        .accessibilityValue((followed ? String(localized: "已关注") : String(localized: "未关注")) + (isIdle ? "" : String(localized: "，暂不可用")))
         .accessibilityHint("轻点以关注或取消关注")
     }
 }
@@ -891,7 +893,7 @@ private struct LaundryRunningCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.order.machineName ?? "洗衣机")
+                    Text(snapshot.order.machineName ?? String(localized: "洗衣机"))
                         .font(.headline)
                     if let shop = snapshot.order.shopName {
                         Text(shop)
@@ -958,12 +960,12 @@ private struct LaundryRunningCard: View {
         Task {
             do {
                 guard LaundryLiveActivities.enabled else {
-                    report("当前设备未开启实时活动")
+                    report(String(localized: "当前设备未开启实时活动"))
                     return
                 }
                 try await session.startActivity(snapshot)
             } catch {
-                report("无法启动实时活动")
+                report(String(localized: "无法启动实时活动"))
             }
         }
     }
@@ -971,7 +973,7 @@ private struct LaundryRunningCard: View {
 }
 
 private struct LaundryChip: View {
-    let title: String
+    let title: LocalizedStringKey
     let systemImage: String
     let tint: Color
 
@@ -1014,7 +1016,7 @@ private struct LaundrySignInSheet: View {
                             .textContentType(.telephoneNumber)
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             let wait = resendWait(at: context.date)
-                            let title: String = wait > 0 ? "\(wait) 秒后重发" : (smsSentAt == nil ? "获取验证码" : "重新发送")
+                            let title: LocalizedStringKey = wait > 0 ? "\(wait) 秒后可重发" : (smsSentAt == nil ? "获取验证码" : "重新发送")
                             Button(title) { sendSMS() }
                                 .disabled(busy || wait > 0 || trimmedPhone.isEmpty)
                         }
@@ -1095,8 +1097,10 @@ private struct LaundrySignInSheet: View {
                 }
             } catch LaundryAuthError.captchaRequired {
                 showsWebLogin = true
+            } catch LaundryAuthError.responseFailure(let reason) {
+                message = campusErrorMessage(reason)
             } catch {
-                message = "验证码发送失败，请检查手机号或改用物联网设备账户网页登录"
+                message = String(localized: "验证码发送失败，请检查手机号或改用物联网设备账户网页登录")
             }
         }
     }
@@ -1114,8 +1118,10 @@ private struct LaundrySignInSheet: View {
                 smsSentAt = nil
             } catch LaundryAuthError.captchaRequired {
                 showsWebLogin = true
+            } catch LaundryAuthError.responseFailure(let reason) {
+                message = campusErrorMessage(reason)
             } catch {
-                message = "登录失败，请检查验证码或改用物联网设备账户网页登录"
+                message = String(localized: "登录失败，请检查验证码或改用物联网设备账户网页登录")
             }
         }
     }
@@ -1247,24 +1253,8 @@ struct LaundryOrders: View {
                             ToolQuery(query: order.id, load: { id in try await session.authorized {
                                 try await LaundryOrderService().fetchOrderDetail(orderID: id, credential: $0)
                             } }) { snapshot in
-                                Section {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(snapshot.order.machineName ?? "洗衣机")
-                                            .font(.title3.weight(.semibold))
-                                        if let shop = snapshot.order.shopName {
-                                            Text(shop)
-                                                .font(.subheadline)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .padding(.vertical, 4)
-                                }
-                                Section {
-                                    LabeledContent("功能", value: snapshot.order.machineFunctionName ?? "—")
-                                    if let time = snapshot.estimatedCompletionTime {
-                                        LabeledContent("预计完成", value: time.formatted(date: .abbreviated, time: .shortened))
-                                    }
-                                }
+                                LaundryOrderInfo(order: snapshot.order, listCreatedAt: order.createdAt,
+                                                 estimatedCompletionTime: snapshot.estimatedCompletionTime)
                                 if snapshot.order.orderType == 1,
                                    snapshot.order.parentTypeId == "c9892cb4-bd78-40f6-83c2-ba73383b090a",
                                    ShowerSettlementView.isPayable(status: snapshot.order.orderStatus, isWasherOrder: true) {
@@ -1286,12 +1276,7 @@ struct LaundryOrders: View {
                         .navigationTitle("订单详情")
                         .fiveEggsInlineTitle()
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(order.machineName ?? order.machineFunctionName ?? "洗衣订单")
-                                .font(.body.weight(.medium))
-                            LaundryMetaRow(items: [order.machineName == nil ? nil : order.machineFunctionName, order.shopName].compactMap { $0 })
-                        }
-                        .padding(.vertical, 2)
+                        LaundryOrderRow(order: order)
                     }
                 }
                 ToolPageLinks(previous: page > 1 ? { page -= 1 } : nil,
@@ -1300,6 +1285,66 @@ struct LaundryOrders: View {
         }
         .fiveEggsGroupedList()
         .navigationTitle("历史订单")
+    }
+}
+
+private func laundryCreationTime(_ date: Date, time: Date.FormatStyle.TimeStyle) -> String {
+    date.formatted(Date.FormatStyle(
+        date: .abbreviated, time: time, timeZone: TimeZone(identifier: "Asia/Shanghai")!
+    ))
+}
+
+private extension LaundryOrder {
+    var displayTitle: String {
+        machineName ?? machineFunctionName ?? String(localized: "设备订单")
+    }
+}
+
+private struct LaundryOrderRow: View {
+    let order: LaundryOrder
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(order.displayTitle)
+                .font(.body.weight(.medium))
+            LaundryMetaRow(items: [order.machineName == nil ? nil : order.machineFunctionName, order.shopName].compactMap { $0 })
+            if let createdAt = order.createdAt {
+                Text(laundryCreationTime(createdAt, time: .shortened))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct LaundryOrderInfo: View {
+    let order: LaundryOrder
+    let listCreatedAt: Date?
+    let estimatedCompletionTime: Date?
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(order.displayTitle)
+                    .font(.title3.weight(.semibold))
+                if let shop = order.shopName {
+                    Text(shop)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        Section {
+            LabeledContent("功能", value: order.machineFunctionName ?? "—")
+            if let createdAt = order.createdAt ?? listCreatedAt {
+                LabeledContent("下单时间", value: laundryCreationTime(createdAt, time: .standard))
+            }
+            if let time = estimatedCompletionTime {
+                LabeledContent("预计完成", value: time.formatted(date: .abbreviated, time: .shortened))
+            }
+        }
     }
 }
 
@@ -1320,6 +1365,55 @@ private struct LaundryMetaRow: View {
 }
 
 #if DEBUG
+private enum LaundryOrderSamples {
+    static let orders: [LaundryOrder] = [
+        sample("wash", "洗衣机 08", "标准洗", "学生公寓洗衣房", "2026-11-30 21:39:25"),
+        sample("shower", "热水淋浴 06", "淋浴", "学生公寓浴室", "2026-11-29 19:08:03"),
+        sample("water", "直饮水机 03", "饮水", "教学楼", "2026-11-28 08:05:42"),
+        sample("unknown", "洗衣机 02", "快速洗", "学生公寓洗衣房", nil)
+    ]
+
+    static func sample(_ id: String, _ name: String.LocalizationValue, _ mode: String.LocalizationValue,
+                       _ shop: String.LocalizationValue, _ time: String?) -> LaundryOrder {
+        var fields: [String: Any] = [
+            "id": id, "orderType": id == "water" || id == "shower" ? 3 : 1, "orderStatus": 3,
+            "machineName": String(localized: name), "machineFunctionName": String(localized: mode),
+            "shopName": String(localized: shop)
+        ]
+        fields["createTime"] = time
+        return try! JSONDecoder().decode(LaundryOrder.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    static func detail(_ order: LaundryOrder) -> some View {
+        // 淋浴样例模拟详情缺少时间，使用列表时间。
+        let detail = order.id == "shower" ? sample("shower", "热水淋浴 06", "淋浴", "学生公寓浴室", nil) : order
+        return List {
+            LaundryOrderInfo(order: detail, listCreatedAt: order.createdAt,
+                             estimatedCompletionTime: order.id == "wash" ? order.createdAt?.addingTimeInterval(1800) : nil)
+        }
+        .navigationTitle("订单详情")
+        .fiveEggsInlineTitle()
+    }
+
+    static var history: some View {
+        NavigationStack {
+            List(orders) { order in
+                NavigationLink { detail(order) } label: { LaundryOrderRow(order: order) }
+            }
+            .fiveEggsGroupedList()
+            .navigationTitle("历史订单")
+        }
+    }
+}
+
+#Preview("历史订单") {
+    LaundryOrderSamples.history
+}
+
+#Preview("订单详情") {
+    NavigationStack { LaundryOrderSamples.detail(LaundryOrderSamples.orders[0]) }
+}
+
 #Preview("物联网设备") {
     NavigationStack {
         LaundryTool(session: LaundrySession(), previewDevice: .example)

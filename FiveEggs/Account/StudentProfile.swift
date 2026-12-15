@@ -34,11 +34,11 @@ nonisolated struct StudentProfile: Codable, Sendable {
     }
 
     static let demo = StudentProfile(StudentInfo(
-        name: "演示同学",
+        name: String(localized: "演示同学"),
         studentID: "2026000000",
-        college: "计算机科学与技术学院",
-        major: "计算机科学与技术",
-        className: "计算机 2601 班",
+        college: String(localized: "计算机科学与技术学院"),
+        major: String(localized: "计算机科学与技术"),
+        className: String(localized: "计算机 2601 班"),
         birthday: "",
         sex: "",
         nationality: "",

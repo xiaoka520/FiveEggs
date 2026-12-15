@@ -20,7 +20,7 @@ struct SecondClassTool: View {
                             required: category.requiredCredits,
                             requirements: category.requirements.map { requirement in
                                 SecondClassRequirement(
-                                    title: requirement.kind == .required ? "必修" : "选修",
+                                    title: requirement.kind == .required ? String(localized: "必修") : String(localized: "选修"),
                                     earned: requirement.earnedCredits,
                                     required: requirement.requiredCredits
                                 )
@@ -64,9 +64,9 @@ private struct SecondClassCategory {
     var isDone: Bool { AcademicCredit.completed(earned, required) }
 
     var statusText: String {
-        if isDone { return "已达标" }
-        if let remaining = AcademicCredit.remaining(earned, required) { return "还差 \(credit(remaining)) 学分" }
-        return "暂无要求学分"
+        if isDone { return String(localized: "已达标") }
+        if let remaining = AcademicCredit.remaining(earned, required) { return String(localized: "还差 \(credit(remaining)) 学分") }
+        return String(localized: "暂无要求学分")
     }
 
     /// 按分类名里的关键词挑一个图标，认不出时用星星

@@ -111,7 +111,7 @@ private struct WatchTimetable: View {
                         dayButton(-1, icon: "chevron.left", title: "前一天").disabled(day <= firstDay)
                         Spacer(minLength: 1)
                         VStack(spacing: 1) {
-                            Text(dayOffset == 0 ? "今天" : dayOffset == 1 ? "明天" : day.formatted(campusDate(.dateTime.weekday(.wide))))
+                            Text(dayOffset == 0 ? String(localized: "今天") : dayOffset == 1 ? String(localized: "明天") : day.formatted(campusDate(.dateTime.weekday(.wide))))
                                 .font(.footnote.weight(.semibold))
                             Text(day.formatted(campusDate(.dateTime.month().day())))
                                 .font(.caption2).foregroundStyle(.secondary)
@@ -305,12 +305,12 @@ private struct WatchExams: View {
         ForEach(Array(exams.enumerated()), id: \.offset) { _, exam in
             VStack(alignment: .leading, spacing: 3) {
                 Text(exam.name).font(.headline)
-                Text(exam.time ?? exam.start?.formatted(campusDate(.dateTime.month().day().hour().minute())) ?? "时间待定")
+                Text(exam.time ?? exam.start?.formatted(campusDate(.dateTime.month().day().hour().minute())) ?? String(localized: "时间待定"))
                     .font(.caption2).foregroundStyle(.orange)
                 if let location = exam.location {
                     Label(location, systemImage: "mappin").font(.caption2).foregroundStyle(.secondary)
                 }
-                let details = [exam.campus, exam.seat.map { "座位 \($0)" }].compactMap { $0 }
+                let details = [exam.campus, exam.seat.map { String(localized: "座位 \($0)") }].compactMap { $0 }
                 if !details.isEmpty {
                     Text(details.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
                 }

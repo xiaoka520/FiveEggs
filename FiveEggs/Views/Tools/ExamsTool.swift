@@ -91,7 +91,7 @@ private struct ExamEntry {
         self.time = time
         self.campus = campus
         self.location = location
-        self.seat = seat
+        self.seat = seat.flatMap { ["—", "-", "--"].contains($0) ? nil : $0 }
         self.fields = fields
         self.timing = ExamTiming(time)
     }
@@ -347,6 +347,7 @@ private struct ExamTicket: View {
                 .accessibilityElement(children: .combine)
         }
         .buttonStyle(AcademicPressableStyle())
+        .accessibilityIdentifier("exams.ticket")
     }
 }
 
@@ -360,12 +361,17 @@ private struct ExamTicketFace: View {
         let isFinished = exam.timing?.phase(at: now) == .finished
         VStack(spacing: 0) {
             ExamTicketHead(exam: exam, now: now, prominent: prominent)
-                .padding(prominent ? 18 : 16)
-            ExamPerforation()
-            ExamTicketStub(exam: exam, prominent: prominent)
-                .padding(.horizontal, prominent ? 18 : 16)
-                .padding(.vertical, 14)
-                .background(prominent ? palette.buttonFill : Color.clear)
+                .padding(18)
+            if exam.campus != nil || exam.location != nil || exam.seat != nil {
+                ExamTicketStub(exam: exam, prominent: prominent)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
+                    .background(prominent ? palette.buttonFill : Color.clear)
+                    .overlay(alignment: .top) {
+                        // Center both notches on the color boundary without reserving a row.
+                        ExamPerforation(prominent: prominent).frame(height: 0)
+                    }
+            }
         }
         .background(Color.fiveEggsSecondarySystemGroupedBackground)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -431,6 +437,7 @@ private struct ExamTicketHead: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
+                    .layoutPriority(1)
                 } else {
                     let badge = timing.badge(at: now)
                     AcademicTag(badge.text, tone: badge.tone)
@@ -447,21 +454,27 @@ private struct ExamTicketStub: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ExamStubField(label: "校区", value: exam.campus, prominent: prominent)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            ExamStubField(label: "考场", value: exam.location, prominent: prominent)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
-            ExamStubField(label: "座位", value: exam.seat, prominent: prominent, isSeat: true)
-                .frame(minWidth: 44, alignment: .trailing)
-                .fixedSize(horizontal: true, vertical: false)
+            if let campus = exam.campus {
+                ExamStubField(label: "校区", value: campus, prominent: prominent)
+            }
+            if let location = exam.location {
+                ExamStubField(label: "考场", value: location, prominent: prominent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if exam.seat != nil {
+                Spacer(minLength: 0)
+            }
+            if let seat = exam.seat {
+                ExamStubField(label: "座位", value: seat, prominent: prominent, isSeat: true)
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 private struct ExamStubField: View {
-    let label: String
-    let value: String?
+    let label: LocalizedStringKey
+    let value: String
     let prominent: Bool
     var isSeat = false
 
@@ -470,7 +483,7 @@ private struct ExamStubField: View {
             Text(label)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(prominent ? Color.white.opacity(0.75) : Color.secondary)
-            Text(value ?? "—")
+            Text(value)
                 .font(isSeat ? Font.system(.title2, design: .rounded).weight(.heavy) : Font.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(prominent ? Color.white : (isSeat ? Color.accentColor : Color.primary))
@@ -483,6 +496,7 @@ private struct ExamStubField: View {
 
 /// 虚线 + 两端半圆缺口
 private struct ExamPerforation: View {
+    let prominent: Bool
     private let notch: CGFloat = 10
 
     var body: some View {
@@ -493,7 +507,8 @@ private struct ExamPerforation: View {
                 .offset(x: -notch)
                 .blendMode(.destinationOut)
             ExamDashedLine()
-                .stroke(Color.fiveEggsSeparator, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .stroke(prominent ? Color.white.opacity(0.55) : Color.fiveEggsSeparator,
+                        style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                 .frame(height: 1)
             Circle()
                 .fill(Color.black)

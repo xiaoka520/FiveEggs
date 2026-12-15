@@ -46,6 +46,11 @@ struct FiveEggsApp: App {
 
     var body: some Scene {
         mainWindow
+        #if os(iOS)
+            .backgroundTask(.appRefresh(LaundryLiveActivities.refreshID)) {
+                await FiveEggsRuntime.shared.refreshLaundryInBackground()
+            }
+        #endif
         #if os(macOS)
         Settings {
             NavigationStack {
@@ -124,6 +129,8 @@ struct FiveEggsApp: App {
                 guard let session = accountRuntime.session,
                       notification.object as? String == session.student.studentID,
                       let state = notification.userInfo?["state"] as? CampusCache.State else { return }
+                session.campus.zhihuishu.clearTasks()
+                session.campus.weLearn.clearTasks()
                 Task {
                     await session.timetable.reloadClearedCache(expected: state)
                     await accountRuntime.republishCompanionData()
@@ -260,6 +267,17 @@ final class FiveEggsRuntime {
         }
     }()
 
+    #if os(iOS)
+    func refreshLaundryInBackground() async {
+        guard !LaundryLiveActivities.trackedOrderIDs.isEmpty else { return }
+        defer { LaundryLiveActivities.scheduleRefresh(afterCheck: true) }
+        loadSavedAccount()
+        guard let laundry = session?.laundry else { return }
+        laundry.restore()
+        await laundry.refreshTrackedOrders()
+    }
+    #endif
+
     func loadSavedAccount() {
         guard !didLoadAccount else { return }
         let shouldRestore = UserDefaults.standard.object(forKey: Self.restoreKey) as? Bool ?? true
@@ -296,6 +314,10 @@ final class FiveEggsRuntime {
 
     func openSession(student: StudentProfile, avatar: Data?, client: WUSTLoginClient? = nil) {
         let context = accountContainer.mainContext
+        if let session {
+            let sameAccount = session.student.studentID == student.studentID
+            session.campus.close(preservingZhihuishuConsent: sameAccount, preservingLearningSessions: sameAccount)
+        }
         let campus = CampusSession(studentID: student.studentID, context: context, client: client)
         let timetable = TimetableModel(session: campus) { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
@@ -347,15 +369,22 @@ final class FiveEggsRuntime {
         guard let session else { return }
         do {
             try WUSTAccount.clearSignIn(studentID: session.student.studentID, in: accountContainer.mainContext)
-            returnToLogin()
+            endSession(preservingZhihuishuConsent: false)
         } catch {
             signOutFailed = true
         }
     }
 
     func returnToLogin() {
+        #if DEBUG
+        LoginDiagnostics.record("campus reauthentication requested")
+        #endif
+        endSession(preservingZhihuishuConsent: true)
+    }
+
+    private func endSession(preservingZhihuishuConsent: Bool) {
         UserDefaults.standard.set(false, forKey: Self.restoreKey)
-        session?.campus.close()
+        session?.campus.close(preservingZhihuishuConsent: preservingZhihuishuConsent)
         session = nil
         widgets.setSource(nil)
         #if os(iOS)
@@ -545,6 +574,7 @@ struct StudentTabs: View {
         .task(id: ActivityTaskID(phase: scenePhase, orders: laundry.trackedOrderIDs)) {
             guard !isDemo else { return }
             laundry.restore()
+            if scenePhase == .background { LaundryLiveActivities.scheduleRefresh() }
             if scenePhase == .active { await laundry.maintainActivities() }
         }
         #else

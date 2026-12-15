@@ -292,7 +292,7 @@ private struct CampusWidgetView: View {
             if end <= entry.date { return Text("预计到时") }
             return Text(timerInterval: entry.date...end, countsDown: true)
         }
-        guard let start = event.start else { return Text(event.detail ?? "待定") }
+        guard let start = event.start else { return Text(event.detail ?? String(localized: "待定")) }
         var format = Date.FormatStyle(date: .omitted, time: .shortened)
         format.timeZone = WatchSnapshot.calendar.timeZone
         let time = start.formatted(format)

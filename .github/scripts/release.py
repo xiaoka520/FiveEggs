@@ -36,20 +36,23 @@ def version_at(commit):
 
 
 def plan(before, head):
-    if not before or set(before) == {"0"}:
+    if not before:
         # A manual run builds the current version without creating a release.
         return [{"commit": head, "version": version_at(head)}]
+    if set(before) == {"0"}:
+        # A newly created branch has no previous version to release.
+        return []
 
     commits = git("rev-list", "--first-parent", "--reverse", f"{before}..{head}").splitlines()
-    previous_version = version_at(before)
-    releases = []
+    # Keep the last commit of each version, including fixes before a bump.
+    last_commit = {version_at(before): before}
     for commit in commits:
-        version = version_at(commit)
-        if version == previous_version:
-            continue
-        releases.append({"version": version, "commit": commit})
-        previous_version = version
-    return releases
+        last_commit[version_at(commit)] = commit
+    last_commit.pop(version_at(head), None)
+    return [
+        {"version": version, "commit": commit}
+        for version, commit in last_commit.items()
+    ]
 
 
 if __name__ == "__main__":

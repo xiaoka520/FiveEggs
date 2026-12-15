@@ -22,7 +22,7 @@ struct ReviewCloudSettingsView: View {
             Section {
                 Toggle("打开 iCloud 同步", isOn: $review.cloudEnabled)
                 if review.cloudEnabled {
-                    LabeledContent("同步状态", value: review.cloudSynced ? "演示同步完成" : "尚未演示同步")
+                    LabeledContent("同步状态", value: review.cloudSynced ? String(localized: "演示同步完成") : String(localized: "尚未演示同步"))
                     Button("立即同步") { review.cloudSynced = true }
                 }
             } footer: { Text("此处模拟同步状态，不访问 CloudKit 或 iCloud 钥匙串。") }
@@ -41,6 +41,11 @@ struct ReviewCloudSettingsView: View {
                 Toggle("通行密钥", isOn: $review.cloudPasskey)
                 Toggle("安全令牌（OTP）", isOn: $review.cloudOTP)
             }
+            Section {
+                Toggle("同步学习平台登录状态和账密", isOn: $review.cloudLearning)
+                    .accessibilityIdentifier("review.learningSync")
+            } header: { Text("学习平台 · iCloud 钥匙串") }
+              footer: { Text("此处模拟同步状态，不访问 CloudKit 或 iCloud 钥匙串。") }
         }
         .fiveEggsSettingsForm()
         .navigationTitle("iCloud 同步")
@@ -84,7 +89,7 @@ struct ReviewVerificationLauncher: View {
         .fiveEggsSettingsForm()
         .navigationTitle("二次验证体验")
         .sheet(isPresented: $showingVerification) {
-            ReviewSecurityVerificationView(review: review, purpose: "登录二次验证") { verified = true }
+            ReviewSecurityVerificationView(review: review, purpose: String(localized: "登录二次验证")) { verified = true }
         }
     }
 }
@@ -102,6 +107,7 @@ struct ReviewGuideView: View {
         NavigationStack {
             List {
                 Section("数据与设备") {
+                    Text("工具 → 超星任务、智慧树或 WE Learn：查看示例待办、刷新任务，在更多菜单退出并重新登录示例账号。学习平台同步开关仅作演示。")
                     Text("课表及教务、图书馆页面使用虚构示例数据，可切换筛选条件和查看详情。校园身份二维码仅作界面演示，不能用于通行。")
                     Text("工具 → 饮水洗衣：选择示例洗衣机、饮水机或淋浴设备，体验模拟启动和结算，不会付款或操作真实设备。")
                     #if os(iOS)

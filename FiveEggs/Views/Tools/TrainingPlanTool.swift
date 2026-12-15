@@ -137,7 +137,7 @@ nonisolated struct PlanTableModel: Sendable {
             if let trimmed = table.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
                 return trimmed
             }
-            return "培养方案表格"
+            return String(localized: "培养方案表格")
         }()
         self.rowCount = max(0, table.rowCount)
         self.columnCount = max(0, table.columnCount)
@@ -339,8 +339,8 @@ private struct PlanTitlePage: View {
 
 private struct PlanTitleFact: View {
     let value: Int
-    let unit: String
-    var prefix: String? = nil
+    let unit: LocalizedStringKey
+    var prefix: LocalizedStringKey? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -367,7 +367,7 @@ private struct PlanContentsCard: View {
 
     var body: some View {
         let visible = expanded ? outline : collapsed
-        let toggleTitle: String = expanded ? "收起" : "展开全部 \(outline.count) 项"
+        let toggleTitle: LocalizedStringKey = expanded ? "收起" : "展开全部 \(outline.count) 项"
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("目录")
@@ -575,9 +575,9 @@ private enum PlanTableDensity: CaseIterable, Hashable {
 
     var title: String {
         switch self {
-        case .compact: return "紧凑"
-        case .regular: return "标准"
-        case .relaxed: return "宽松"
+        case .compact: return String(localized: "紧凑")
+        case .regular: return String(localized: "标准")
+        case .relaxed: return String(localized: "宽松")
         }
     }
 

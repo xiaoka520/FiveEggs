@@ -1,5 +1,6 @@
 #if os(iOS)
 import ActivityKit
+import BackgroundTasks
 import Foundation
 import WUSTFoundation
 
@@ -22,6 +23,29 @@ enum LaundryLiveActivities {
     private static let completionDisplayDuration: TimeInterval = 120
     private static var completionDismissals: [String: Task<Void, Never>] = [:]
 
+    nonisolated static let refreshID = "top.listfx.FiveEggs.laundry.refresh"
+
+    static func scheduleRefresh(afterCheck: Bool = false) {
+        let ids = trackedOrderIDs
+        let now = Date.now
+        let dates = ongoing.filter { ids.contains($0.attributes.orderID) }.map {
+            let end = $0.content.state.estimatedEnd
+            let earlyCheck = end.addingTimeInterval(-60)
+            if earlyCheck > now { return earlyCheck }
+            // Entering the background in the final minute needs an immediate request.
+            // Once checked, wait for the estimate instead of resubmitting immediately.
+            if !afterCheck { return now }
+            return end > now ? end : now.addingTimeInterval(60)
+        }
+        guard let earliest = dates.min() else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: refreshID)
+            return
+        }
+        let request = BGAppRefreshTaskRequest(identifier: refreshID)
+        request.earliestBeginDate = earliest
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
     static var trackedOrderIDs: Set<String> {
         Set(ongoing.filter {
             $0.attributes.orderID != reviewOrderID && !$0.content.state.confirmedFinished
@@ -36,7 +60,7 @@ enum LaundryLiveActivities {
             await existing.update(content)
         } else {
             _ = try LaundryActivity.request(
-                attributes: .init(orderID: reviewOrderID, washer: "示例 · 洗衣机 08", shop: "演示洗衣房"),
+                attributes: .init(orderID: reviewOrderID, washer: String(localized: "示例 · 洗衣机 08"), shop: String(localized: "演示洗衣房")),
                 content: content, pushType: nil
             )
         }
@@ -63,8 +87,8 @@ enum LaundryLiveActivities {
         } else {
             _ = try LaundryActivity.request(
                 attributes: LaundryActivityAttributes(orderID: snapshot.order.id,
-                                                       washer: snapshot.order.machineName ?? "洗衣机",
-                                                       shop: snapshot.order.shopName ?? "物联网设备"),
+                                                       washer: snapshot.order.machineName ?? String(localized: "洗衣机"),
+                                                       shop: snapshot.order.shopName ?? String(localized: "物联网设备")),
                 content: content, pushType: nil
             )
         }
@@ -72,23 +96,33 @@ enum LaundryLiveActivities {
 
     static func reconcile(_ snapshots: [LaundryOrderSnapshot], only id: String? = nil) async {
         for activity in ongoing where activity.attributes.orderID != reviewOrderID
-            && !activity.content.state.confirmedFinished
+            && !activity.content.state.confirmedFinished && completionDismissals[activity.id] == nil
             && (id == nil || activity.attributes.orderID == id) {
             if let snapshot = snapshots.first(where: { $0.order.id == activity.attributes.orderID }) {
-                if let end = snapshot.estimatedEnd {
+                if snapshot.remainingSeconds == 0 {
+                    // A fresh device query still reports running after the estimate.
+                    let state = LaundryActivityAttributes.ContentState(
+                        estimatedEnd: snapshot.observedAt, confirmedFinished: false, stillRunning: true
+                    )
+                    await activity.update(ActivityContent(state: state, staleDate: snapshot.observedAt.addingTimeInterval(45)))
+                } else if let end = snapshot.estimatedEnd {
                     let next = ActivityContent(state: LaundryActivityAttributes.ContentState(
                         estimatedEnd: end, confirmedFinished: false
                     ), staleDate: end)
-                    if abs(next.state.estimatedEnd.timeIntervalSince(activity.content.state.estimatedEnd)) >= 2 {
+                    if activity.content.state.stillRunning == true || abs(next.state.estimatedEnd.timeIntervalSince(activity.content.state.estimatedEnd)) >= 2 {
                         await activity.update(next)
                     }
                 }
-            } else {
+            } else if id != nil {
+                // A missing list entry alone cannot confirm completion.
                 let completion = ActivityContent(state: LaundryActivityAttributes.ContentState(
                     estimatedEnd: .now, confirmedFinished: true
                 ), staleDate: nil)
-                await activity.update(completion)
+                // Reserve this completion before yielding to a concurrent order refresh.
                 scheduleCompletionDismissal(for: activity, completedAt: completion.state.estimatedEnd)
+                await activity.update(completion, alertConfiguration: AlertConfiguration(
+                    title: "洗衣完成", body: "请及时取衣。", sound: .default
+                ))
             }
         }
     }

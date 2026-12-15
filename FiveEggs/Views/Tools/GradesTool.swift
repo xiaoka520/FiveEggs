@@ -104,7 +104,7 @@ private struct GradeEntry {
 
     /// 学分、课程性质（字段不存在时自动省略）
     var metaItems: [String] {
-        [creditText.map { "\($0) 学分" }, nature].compactMap { $0 }
+        [creditText.map { String(localized: "\($0) 学分") }, nature].compactMap { $0 }
     }
 
     /// 详情页额外带上学期
@@ -167,7 +167,10 @@ private enum ScoreBand: Int, CaseIterable, Identifiable {
 
     /// 绩点段的范围文案（不及格段用“0”，避免出现“0–0.9”这种歧义）
     var range: String { ["0", "1.0–2.3", "2.7–3.0", "3.3–3.7", "4.0"][rawValue] }
-    var title: String { ["不及格", "及格", "中等", "良好", "优秀"][rawValue] }
+    var title: String {
+        [String(localized: "不及格"), String(localized: "及格"), String(localized: "中等"),
+         String(localized: "良好"), String(localized: "优秀")][rawValue]
+    }
     var representativeProgress: Double { [0.4, 0.65, 0.75, 0.85, 0.95][rawValue] }
 
     var color: Color {
@@ -245,7 +248,7 @@ private struct GradeTermGroup: Identifiable {
             buckets[key, default: []].append(entry)
         }
         return order.map { key in
-            GradeTermGroup(id: key, title: academicTermName(key) ?? "未标注学期", entries: buckets[key] ?? [])
+            GradeTermGroup(id: key, title: academicTermName(key) ?? String(localized: "未标注学期"), entries: buckets[key] ?? [])
         }
     }
 }
@@ -363,7 +366,7 @@ private struct GradeOverview: View {
 
 private struct GradeOverviewFact: View {
     let value: String
-    let label: String
+    let label: LocalizedStringKey
     var tint: Color = .primary
 
     var body: some View {
@@ -537,7 +540,7 @@ private struct GradeDetail: View {
                     if let band = entry.band {
                         AcademicTag(band.title, color: band.color)
                     }
-                    AcademicTag("成绩 \(entry.score)", color: .secondary)
+                    AcademicTag(String(localized: "成绩 \(entry.score)"), color: .secondary)
                 }
                 AcademicMetaRow(items: entry.detailMetaItems)
             }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import WUSTFoundation
 
 @Model
 final class WUSTAccount {
@@ -65,6 +66,10 @@ final class WUSTAccount {
         return try JSONDecoder().decode([CampusCookie].self, from: plaintext)
     }
 
+    static func hasSavedPassword(studentID: String, in context: ModelContext) throws -> Bool {
+        try find(studentID: studentID, in: context)?.encryptedPassword?.isEmpty == false
+    }
+
     static func savedPassword(studentID: String, in context: ModelContext) throws -> String? {
         guard let data = try find(studentID: studentID, in: context)?.encryptedPassword else { return nil }
         return try AccountPasswordVault.decrypt(data, studentID: studentID)
@@ -72,7 +77,6 @@ final class WUSTAccount {
 
     static func clearSignIn(studentID: String, in context: ModelContext) throws {
         guard let account = try find(studentID: studentID, in: context) else { return }
-        account.encryptedPassword = nil
         account.encryptedSession = nil
         try save(in: context)
     }
@@ -109,12 +113,28 @@ final class WUSTAccount {
             try? AccountDataVault.open($0, authenticating: avatarIdentity(studentID))
         }
 
+        // Demo mode bypasses recordLogin. Commit the password change with the real login
+        // so a failed account switch rolls back both changes.
+        let others = FetchDescriptor<WUSTAccount>(predicate: #Predicate { $0.studentID != studentID })
+        let previousAccounts = try context.fetch(others)
+        for previous in previousAccounts where previous.encryptedPassword != nil {
+            previous.encryptedPassword = nil
+        }
         if let passwordToSave { account.encryptedPassword = passwordToSave }
         account.encryptedSession = nil
         account.encryptedProfile = encryptedProfile
         account.lastLoginAt = .now
         if existingAccount == nil { context.insert(account) }
         try save(in: context)
+        // Only a committed real account switch invalidates local WE Learn sessions.
+        // Synced items belong to the other account across all its devices.
+        for previous in previousAccounts {
+            let store = LearningSessionStore<WeLearnSessionSnapshot>(service: "welearn", studentID: previous.studentID)
+            if !store.sync.enabled { _ = store.deleteSnapshot() }
+        }
+        if let password {
+            try? LearningSync(studentID: studentID).save(.chaoxing, account: studentID, password: password)
+        }
         return avatar
     }
 

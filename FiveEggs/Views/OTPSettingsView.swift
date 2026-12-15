@@ -15,44 +15,14 @@ struct OTPSettingsView: View {
     @State private var issue: LocalizedStringKey?
 
     var body: some View {
-        Form {
-            Section {
-                if let status {
-                    switch status {
-                    case .configured:
-                        Label("本机已保存安全令牌", systemImage: "checkmark.shield")
-                        TwoTapConfirmationButton("删除本机令牌", confirmation: "再次点击确认删除", role: .destructive,
-                                                 message: "仅删除本机令牌，学校绑定不受影响。") {
-                            Task { await deleteToken() }
-                        }
-                    case .notConfigured:
-                        Label("本机没有该账号的安全令牌", systemImage: "key.slash")
-                        if needsPassword {
-                            SecureField("学校统一认证密码", text: $password)
-                                .textContentType(.password)
-                                .privacySensitive()
-                        }
-                        Button("配置安全令牌") { isConfiguring = true }
-                            .disabled(isConfiguring || (needsPassword && password.isEmpty))
-                        if isConfiguring { ProgressView("正在连接学校统一认证") }
-                    }
-                } else if issue == nil {
-                    ProgressView()
-                } else {
-                    Button("重试") { Task { await loadStatus() } }
-                }
-            } footer: {
-                Text("短信登录用户也可以在这里配置。令牌通过学校验证后保存到本机钥匙串。")
-            }
-
-            if let issue {
-                Section {
-                    Text(issue).foregroundStyle(.secondary)
-                }
+        Group {
+            if case .configured = status {
+                OTPViewer(source: .school(studentID), delete: deleteToken)
+            } else {
+                setupForm
             }
         }
-        .fiveEggsSettingsForm()
-        .navigationTitle("安全令牌（OTP）")
+        .navigationTitle("安全令牌")
         .fiveEggsInlineTitle()
         .sheet(item: $setup, onDismiss: {
             Task { await loadStatus() }
@@ -65,12 +35,49 @@ struct OTPSettingsView: View {
         }
     }
 
+    private var setupForm: some View {
+        EggTokenPanel(open: false) {
+            if case .notConfigured = status {
+                Text("本机没有该账号的安全令牌")
+                    .font(.headline).multilineTextAlignment(.center)
+                Text("短信登录用户也可以在这里配置。令牌通过学校验证后保存到本机钥匙串。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if needsPassword {
+                    SecureField("学校统一认证密码", text: $password)
+                        .textContentType(.password)
+                        .textFieldStyle(.roundedBorder)
+                        .privacySensitive()
+                }
+                Button { isConfiguring = true } label: {
+                    if isConfiguring {
+                        ProgressView("正在连接学校统一认证").tint(.white)
+                    } else {
+                        Text("配置安全令牌")
+                    }
+                }
+                .buttonStyle(TokenButtonStyle())
+                .disabled(isConfiguring || (needsPassword && password.isEmpty))
+            } else if issue == nil {
+                ProgressView()
+            } else {
+                Button("重试") { Task { await loadStatus() } }
+                    .buttonStyle(TokenButtonStyle())
+            }
+
+            if let issue {
+                Text(issue).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func loadStatus() async {
         do {
             let client = try client ?? makeCampusLoginClient(username: studentID)
             self.client = client
             status = await client.otpStatus()
-            needsPassword = (try? WUSTAccount.savedPassword(studentID: studentID, in: modelContext)) == nil
+            if case .notConfigured = status {
+                needsPassword = (try? WUSTAccount.savedPassword(studentID: studentID, in: modelContext)) == nil
+            }
             issue = nil
         } catch {
             issue = "暂时无法读取安全令牌，请重试。"
@@ -124,13 +131,9 @@ struct OTPSettingsView: View {
         }
     }
 
-    private func deleteToken() async {
+    private func deleteToken() async throws {
         guard let client else { return }
-        do {
-            try await client.deleteOTPSecret()
-            await loadStatus()
-        } catch {
-            issue = "暂时无法删除安全令牌，请重试。"
-        }
+        try await client.deleteOTPSecret()
+        await loadStatus()
     }
 }

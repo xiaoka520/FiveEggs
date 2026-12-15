@@ -1,5 +1,11 @@
 "待确认" = "Pending";
 "结束" = "Ended";
 "订单已结束" = "Order Ended";
+"洗衣完成，请及时取衣" = "Wash complete. Please collect your laundry.";
 "预计剩余时间" = "Estimated Time Remaining";
-"预计时间已到" = "Estimated Time Elapsed";
+"预计时间已到" = "Estimated Time Reached";
+"洗涤中" = "Washing";
+"待更新" = "Needs Update";
+"点按查看洗衣状态" = "Tap to check washer status";
+"南楼 9-1" = "South Hall 9-1";
+"武汉科技大学黄家湖洗衣机" = "WUST Huangjiahu Laundry";

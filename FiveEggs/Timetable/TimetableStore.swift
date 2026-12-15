@@ -17,7 +17,7 @@ enum WatchScheduleBuilder {
             return WatchSnapshot.Course(
                 name: meeting.name, location: academicText(meeting.location),
                 weekday: meeting.weekday.rawValue, weeks: meeting.weeks,
-                sections: sections.isEmpty ? "" : "第 " + sections.map(String.init).joined(separator: "、") + " 节",
+                sections: sections.isEmpty ? "" : String(localized: "第 \(sections.map(String.init).joined(separator: String(localized: "、"))) 节"),
                 startMinute: time?.lowerBound, time: time.map(TimetableCampus.timeLabel), endMinute: time?.upperBound
             )
         }

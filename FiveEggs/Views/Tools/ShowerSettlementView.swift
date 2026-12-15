@@ -63,7 +63,7 @@ struct ShowerSettlementView: View {
                 }
             } else {
                 if Self.isPayable(status: status, isWasherOrder: isWasherOrder) || (isWasherOrder && status == nil) {
-                    LabeledContent("支付方式", value: "校园一卡通")
+                    LabeledContent("支付方式", value: String(localized: "校园一卡通"))
                     if isWasherOrder {
                         Text("洗衣订单已创建，请关好洗衣机门。")
                         Button("已关门，继续付款") { action = .pay }
@@ -150,8 +150,8 @@ struct ShowerSettlementView: View {
 
                 orderStatus = snapshot.order.orderStatus
                 LaundryDiagnostics.record("payment status: \(snapshot.order.orderStatus)")
-                if status == 3 {
-                    session.finishWasherCheckout(orderID: orderID)
+                if isWasherOrder, let status, status == 2 || status == 3 {
+                    session.recordWasherPayment(orderID: orderID, status: status)
                 }
                 #if os(iOS)
                 if LaundryLiveActivities.autoStart, snapshot.order.isRunningWasher,

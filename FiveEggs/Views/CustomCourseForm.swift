@@ -911,9 +911,9 @@ fileprivate extension View {
 #Preview("添加课程") {
     @Previewable @State var hasInput = false
     let existing = [
-        CourseMeeting(name: "线性代数", weekday: .wednesday, weeks: Array(1...16), sections: [3, 4], location: "教四楼 206"),
+        CourseMeeting(name: String(localized: "线性代数"), weekday: .wednesday, weeks: Array(1...16), sections: [3, 4], location: String(localized: "教四楼 206")),
         // 改成“每周”能看到撞课提醒只列出撞上的那几周
-        CourseMeeting(name: "形势与政策", weekday: .wednesday, weeks: [2, 4, 6, 8], sections: [5, 6], location: "教三楼 106"),
+        CourseMeeting(name: String(localized: "形势与政策"), weekday: .wednesday, weeks: [2, 4, 6, 8], sections: [5, 6], location: String(localized: "教三楼 106")),
     ]
 
     ScrollView {

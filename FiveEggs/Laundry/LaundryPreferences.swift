@@ -182,14 +182,15 @@ struct LaundryMachineLabel {
             self.building = building
             self.number = number
             groupKey = "\(area)-\(building)"
-            groupTitle = "\(area)区 \(building) 栋"
+            groupTitle = area == "南" ? String(localized: "南区 \(building) 栋")
+                : String(localized: "北区 \(building) 栋")
             shortTitle = String(number)
         } else {
             areaRank = name.hasPrefix("南") ? 0 : (name.hasPrefix("北") ? 1 : 2)
             building = nil
             number = nil
             groupKey = "other"
-            groupTitle = "其他设备"
+            groupTitle = String(localized: "其他设备")
             shortTitle = name
         }
     }

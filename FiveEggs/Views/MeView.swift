@@ -128,7 +128,7 @@ struct MeView: View {
                                              systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         onSignOut()
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .buttonStyle(.bordered)
                     .controlSize(.large)
                     .tint(.red)
@@ -513,15 +513,9 @@ private struct CampusIdentityCodeView: View {
                 try await Task.sleep(for: .seconds(max(0, prefetch.timeIntervalSinceNow)))
                 try Task.checkCancellation()
 
-                let next: CampusIdentityCode
-                do {
-                    next = try await campus.loadIdentityCode(refreshing: current)
-                } catch let error as URLError where [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
-                    // One bounded retry for a transient connection failure, never a login rejection.
-                    try Task.checkCancellation()
-                    try await Task.sleep(for: .seconds(0.5))
-                    next = try await campus.loadIdentityCode(refreshing: current)
-                }
+                // A transport error can follow a successful issuance. Only WF can
+                // distinguish preparation from issuance, so don't replay here.
+                let next = try await campus.loadIdentityCode(refreshing: current)
                 try Task.checkCancellation()
                 // Leave time for the UI to render before expiry. A late response is used immediately.
                 let swap = min(current.expiresAt.addingTimeInterval(-0.75),
@@ -818,7 +812,7 @@ private struct CampusIdentityCodePreview: View {
         filter.setValue(Data("FiveEggs preview".utf8), forKey: "inputMessage")
         let scaled = filter.outputImage!.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
         let image = CIContext().createCGImage(scaled, from: scaled.extent)!
-        return CampusIdentityCode(image: image, sceneName: "图书馆门禁",
+        return CampusIdentityCode(image: image, sceneName: String(localized: "图书馆门禁"),
                                   fetchedAt: .now, expiresAt: .now.addingTimeInterval(15))
     }
 }

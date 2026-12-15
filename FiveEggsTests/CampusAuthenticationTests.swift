@@ -6,6 +6,74 @@ import Testing
 
 @MainActor
 struct CampusAuthenticationTests {
+    @Test func foregroundRejectionRunsRecoveryBeforeReportingSignInRequired() async throws {
+        let client = try makeClient(protocolClass: AlignmentProtocol.self)
+        let container = try ModelContainer(for: WUSTAccount.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let campus = CampusSession(studentID: "test-account", context: container.mainContext, client: client)
+        // No cookies or credentials. The foreground check must attempt a restore once.
+        #if DEBUG
+        let id = UUID().uuidString
+        await LoginDiagnostics.$requestID.withValue(id) {
+            await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+                try await campus.checkForegroundSession()
+            }
+        }
+        let events = UserDefaults.standard.stringArray(forKey: "campus.login.diagnostics") ?? []
+        #expect(events.filter { $0.contains("[\(id)] teaching recovery started") }.count == 1)
+        #else
+        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+            try await campus.checkForegroundSession()
+        }
+        #endif
+        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+            _ = try await campus.loadIdentityCode()
+        }
+    }
+
+    @Test func missingPersonalCenterClientTriesSchoolRecovery() async throws {
+        let container = try ModelContainer(for: WUSTAccount.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let campus = CampusSession(studentID: UUID().uuidString, context: container.mainContext)
+        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+            _ = try await campus.loadIdentityCode()
+        }
+    }
+
+    @Test func timetableLoginFormTriggersRecoveryButParserErrorsKeepClient() async throws {
+        let client = try makeClient(protocolClass: AlignmentProtocol.self)
+        let container = try ModelContainer(for: WUSTAccount.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        let campus = CampusSession(studentID: "test-account", context: container.mainContext, client: client)
+        await #expect(throws: TimetableError.tableNotFound) {
+            try await campus.request(replay: .readOnly) { _ in throw TimetableError.tableNotFound }
+        }
+        let retained = try await campus.request { $0 }
+        #expect(retained === client)
+        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+            try await campus.request(replay: .readOnly) { _ in throw TimetableError.authenticationRequired }
+        }
+    }
+
+    @Test func renewalOnlyRequestsLoginForCredentialFailures() {
+        func mapped(_ error: Error) -> Error {
+            CampusSession.siteRenewalError(error, destination: .personalCenter)
+        }
+        #expect(mapped(WUSTLoginClientError.notAuthenticated) as? PersonalCenterError == .authenticationRequired)
+        #expect(mapped(StudentInfoParserError.tableNotFound) as? StudentInfoParserError == .tableNotFound)
+        #expect(mapped(AuthServerLoginError.responseFailure(.invalidEncoding)) as? AuthServerLoginError == .responseFailure(.invalidEncoding))
+        #expect(mapped(AuthServerPasskeyError.invalidRelyingParty) as? AuthServerPasskeyError == .invalidRelyingParty)
+        #expect(mapped(WUSTLoginClientError.staleVerification) as? WUSTLoginClientError == .staleVerification)
+        #expect(!campusErrorMessage(StudentInfoParserError.fieldNotFound("private")).contains("private"))
+    }
+
+    #if DEBUG
+    @Test func loginDiagnosticsDescribeFailuresWithoutFieldValues() {
+        #expect(LoginDiagnostics.failure(AuthServerLoginError.responseFailure(.unexpectedHost)) == "AuthServerLoginError.responseFailure.unexpectedHost")
+        #expect(LoginDiagnostics.failure(WUSTLoginClientError.verificationMethodMismatch) == "WUSTLoginClientError.verificationMethodMismatch")
+        #expect(LoginDiagnostics.failure(AuthServerPasskeyError.invalidChallenge) == "AuthServerPasskeyError.invalidChallenge")
+        #expect(LoginDiagnostics.failure(StudentInfoParserError.fieldNotFound("private")) == "StudentInfoParserError.fieldNotFound")
+        #expect(LoginDiagnostics.failure(TimetableError.unexpectedStatusCode(401)) == "TimetableError.unexpectedStatusCode HTTP=401")
+    }
+    #endif
+
     @Test func teachingMaintenanceDoesNotDiscardConfirmedSchoolSignIn() async throws {
         let client = try makeClient(protocolClass: MaintenanceAlignmentProtocol.self)
         let result = try await client.adoptUndergraduateWebSession(cookies())
@@ -103,7 +171,7 @@ struct CampusAuthenticationTests {
         let original = try makeClient(protocolClass: AlignmentProtocol.self)
         _ = try await original.adoptUndergraduateWebSession(cookies() + [reader])
         let first = CampusSession(studentID: id, context: context, client: original)
-        let stats = try await first.request(replay: .library) { try await $0.ensureLibrarySession() }
+        let stats = try await first.libraryRequest { try await $0.ensureLibrarySession() }
         #expect(stats.loanCount == 2)
 
         let renewed = try makeClient(protocolClass: AlignmentProtocol.self)
@@ -111,7 +179,7 @@ struct CampusAuthenticationTests {
         let reopened = CampusSession(studentID: id, context: ModelContext(container), client: renewed)
         #expect(reopened.offerLibraryLoginOnce())
         #expect(!reopened.offerLibraryLoginOnce())
-        let restored = try await reopened.request(replay: .library) { try await $0.ensureLibrarySession() }
+        let restored = try await reopened.libraryRequest { try await $0.ensureLibrarySession() }
         #expect(restored.loanCount == 2)
         reopened.close()
         #expect(try WUSTAccount.cachedSession(studentID: id, in: ModelContext(container)).isEmpty)

@@ -43,33 +43,33 @@ struct LibraryTool: View {
             NavigationLink {
                 LibraryLoansPage(campus: campus, kind: .current)
             } label: {
-                LibraryServiceRow(title: "当前借阅", systemImage: "books.vertical", value: libraryCount(stats.loanCount))
+                LibraryServiceRow(title: String(localized: "当前借阅"), systemImage: "books.vertical", value: libraryCount(stats.loanCount))
             }
             NavigationLink {
                 LibraryLoansPage(campus: campus, kind: .dueSoon)
             } label: {
-                LibraryServiceRow(title: "即将到期", systemImage: "clock", value: libraryCount(stats.expireCount),
+                LibraryServiceRow(title: String(localized: "即将到期"), systemImage: "clock", value: libraryCount(stats.expireCount),
                                   valueTone: (stats.expireCount ?? 0) > 0 ? .orange : .secondary)
             }
             NavigationLink {
-                LibraryPages(title: "预约与请求", emptyTitle: "没有预约或请求", emptySymbol: "bookmark", cacheKey: "library.requests", load: { page in
-                    try await campus?.libraryRequest { try await $0.fetchLibraryRequests(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("计算机网络")]])
-                }) { LibraryRecordRow(record: $0, fallbackTitle: "预约记录") }
+                LibraryPages(title: String(localized: "预约与请求"), emptyTitle: String(localized: "没有预约或请求"), emptySymbol: "bookmark", cacheKey: "library.requests", load: { page in
+                    try await campus?.libraryRequest { try await $0.fetchLibraryRequests(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string(String(localized: "计算机网络"))]])
+                }) { LibraryRecordRow(record: $0, fallbackTitle: String(localized: "预约记录")) }
             } label: {
-                LibraryServiceRow(title: "预约与请求", systemImage: "bookmark", value: libraryCount(stats.requestCount))
+                LibraryServiceRow(title: String(localized: "预约与请求"), systemImage: "bookmark", value: libraryCount(stats.requestCount))
             }
             NavigationLink {
-                LibraryPages(title: "欠费与违章", emptyTitle: "没有欠费或违章记录", emptySymbol: "checkmark.seal", cacheKey: "library.fines", load: { page in
+                LibraryPages(title: String(localized: "欠费与违章"), emptyTitle: String(localized: "没有欠费或违章记录"), emptySymbol: "checkmark.seal", cacheKey: "library.fines", load: { page in
                     try await campus?.libraryRequest { try await $0.fetchLibraryFines(page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [])
-                }) { LibraryRecordRow(record: $0, fallbackTitle: "欠费记录") }
+                }) { LibraryRecordRow(record: $0, fallbackTitle: String(localized: "欠费记录")) }
             } label: {
-                LibraryServiceRow(title: "欠费与违章", systemImage: "yensign", value: libraryMoney(stats.fineSum),
+                LibraryServiceRow(title: String(localized: "欠费与违章"), systemImage: "yensign", value: libraryMoney(stats.fineSum),
                                   valueTone: (stats.fineSum ?? 0) > 0 ? .red : .secondary)
             }
             NavigationLink {
                 LibraryBooklists(campus: campus)
             } label: {
-                LibraryServiceRow(title: "我的书单", systemImage: "list.bullet.rectangle", value: libraryCount(stats.booklistCount))
+                LibraryServiceRow(title: String(localized: "我的书单"), systemImage: "list.bullet.rectangle", value: libraryCount(stats.booklistCount))
             }
         }
     }
@@ -188,8 +188,8 @@ private struct LibraryLoansPage: View {
 
     var body: some View {
         LibraryPages(
-            title: kind == .current ? "当前借阅" : "即将到期",
-            emptyTitle: kind == .current ? "没有在借的书" : "近期没有要还的书",
+            title: kind == .current ? String(localized: "当前借阅") : String(localized: "即将到期"),
+            emptyTitle: kind == .current ? String(localized: "没有在借的书") : String(localized: "近期没有要还的书"),
             emptySymbol: kind == .current ? "books.vertical" : "checkmark.circle",
             cacheKey: kind == .current ? "library.loans" : "library.due-soon",
             load: { page in
@@ -216,7 +216,7 @@ private struct LibraryLoanInfo: Identifiable {
     init(id: Int = 0, title: String?, author: String?, location: String?, due: String?) {
         let dueText = libraryText(due)
         self.id = id
-        self.title = libraryText(title) ?? "未命名图书"
+        self.title = libraryText(title) ?? String(localized: "未命名图书")
         self.author = libraryText(author)
         self.location = libraryText(location)
         self.dueText = dueText
@@ -341,22 +341,22 @@ private struct LibraryBooklists: View {
                         ToolRows(items: lists) { list in
                             if let id = list.id {
                                 NavigationLink {
-                                    LibraryPages(title: libraryText(list.name) ?? "书单", emptyTitle: "书单里还没有书", emptySymbol: "book.closed", cacheKey: "library.booklist-books", booklistID: id, load: { page in
-                                        try await campus?.libraryRequest { try await $0.fetchLibraryBooklistBooks(id: id, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string("算法导论")]])
-                                    }, row: { LibraryRecordRow(record: $0, fallbackTitle: "图书") }) {
+                                    LibraryPages(title: libraryText(list.name) ?? String(localized: "书单"), emptyTitle: String(localized: "书单里还没有书"), emptySymbol: "book.closed", cacheKey: "library.booklist-books", booklistID: id, load: { page in
+                                        try await campus?.libraryRequest { try await $0.fetchLibraryBooklistBooks(id: id, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string(String(localized: "算法导论"))]])
+                                    }, row: { LibraryRecordRow(record: $0, fallbackTitle: String(localized: "图书")) }) {
                                         Section {
                                             CachedToolQuery(key: "library.booklist-info", query: id, load: { id in
                                                 try await campus?.libraryRequest { try await $0.fetchLibraryBooklistInfo(id: id) } ?? ReviewSamples.booklist()
                                             }) { info in
-                                                LibraryBooklistHeader(name: libraryText(info.name) ?? "书单", description: libraryText(info.description))
+                                                LibraryBooklistHeader(name: libraryText(info.name) ?? String(localized: "书单"), description: libraryText(info.description))
                                             }
                                         }
                                     }
                                 } label: {
-                                    LibraryBooklistRow(name: libraryText(list.name) ?? "未命名书单", description: libraryText(list.description))
+                                    LibraryBooklistRow(name: libraryText(list.name) ?? String(localized: "未命名书单"), description: libraryText(list.description))
                                 }
                             } else {
-                                LibraryBooklistRow(name: libraryText(list.name) ?? "未命名书单", description: libraryText(list.description))
+                                LibraryBooklistRow(name: libraryText(list.name) ?? String(localized: "未命名书单"), description: libraryText(list.description))
                             }
                         }
                     }
@@ -415,7 +415,7 @@ private struct LibraryBooklistHeader: View {
 
 private struct LibraryRecordRow: View {
     let record: LibraryRecord
-    var fallbackTitle = "记录"
+    var fallbackTitle = String(localized: "记录")
 
     var body: some View {
         let summary = LibraryRecordSummary(record, fallbackTitle: fallbackTitle)
@@ -637,25 +637,25 @@ private struct LibraryRecordSummary {
 /// 对不上的字段会原样出现在“其他字段”里，不会丢失
 private enum LibraryFieldCatalog {
     private static let table: [(label: String, highlight: Bool, keys: [String])] = [
-        ("题名", false, ["title", "bookname", "booktitle", "titleproper", "itemtitle", "docname"]),
-        ("著者", false, ["author", "authors", "responsibility", "creator", "bookauthor"]),
-        ("应还日期", true, ["duedate", "normreturndate", "shouldreturndate", "duetime"]),
-        ("状态", true, ["status", "statusname", "statusdesc", "state", "processstatus", "requeststatus", "requestflagstatus"]),
-        ("金额", true, ["finesum", "fine", "fineamount", "amount", "money", "fee", "owe", "owemoney"]),
-        ("类型", true, ["finetype", "violationtype", "violationname", "reason", "type", "typename"]),
-        ("截止日期", true, ["expiredate", "expiretime", "expirydate", "pickupdeadline", "holdenddate", "deadline"]),
-        ("申请时间", true, ["requestdate", "requesttime", "createtime", "createdate", "createdat", "applytime", "applydate"]),
-        ("借出日期", true, ["loandate", "loantime", "borrowdate", "borrowtime"]),
-        ("归还日期", true, ["returndate", "returntime"]),
-        ("地点", true, ["location", "locationname", "libname", "library", "campus", "pickuplocation", "pickuplocationname", "pickuplibrary"]),
-        ("索书号", false, ["callno", "callnumber", "searchcode", "indexno"]),
-        ("条码号", false, ["barcode", "itembarcode"]),
+        (String(localized: "题名"), false, ["title", "bookname", "booktitle", "titleproper", "itemtitle", "docname"]),
+        (String(localized: "著者"), false, ["author", "authors", "responsibility", "creator", "bookauthor"]),
+        (String(localized: "应还日期"), true, ["duedate", "normreturndate", "shouldreturndate", "duetime"]),
+        (String(localized: "状态"), true, ["status", "statusname", "statusdesc", "state", "processstatus", "requeststatus", "requestflagstatus"]),
+        (String(localized: "金额"), true, ["finesum", "fine", "fineamount", "amount", "money", "fee", "owe", "owemoney"]),
+        (String(localized: "类型"), true, ["finetype", "violationtype", "violationname", "reason", "type", "typename"]),
+        (String(localized: "截止日期"), true, ["expiredate", "expiretime", "expirydate", "pickupdeadline", "holdenddate", "deadline"]),
+        (String(localized: "申请时间"), true, ["requestdate", "requesttime", "createtime", "createdate", "createdat", "applytime", "applydate"]),
+        (String(localized: "借出日期"), true, ["loandate", "loantime", "borrowdate", "borrowtime"]),
+        (String(localized: "归还日期"), true, ["returndate", "returntime"]),
+        (String(localized: "地点"), true, ["location", "locationname", "libname", "library", "campus", "pickuplocation", "pickuplocationname", "pickuplibrary"]),
+        (String(localized: "索书号"), false, ["callno", "callnumber", "searchcode", "indexno"]),
+        (String(localized: "条码号"), false, ["barcode", "itembarcode"]),
         ("ISBN", false, ["isbn"]),
-        ("出版社", false, ["publisher", "press", "pubname"]),
-        ("出版年", false, ["pubyear", "publishyear", "pubdate", "publishdate"]),
-        ("名称", false, ["name"]),
-        ("定价", false, ["price"]),
-        ("备注", false, ["remark", "remarks", "note", "notes", "memo", "comment", "description"]),
+        (String(localized: "出版社"), false, ["publisher", "press", "pubname"]),
+        (String(localized: "出版年"), false, ["pubyear", "publishyear", "pubdate", "publishdate"]),
+        (String(localized: "名称"), false, ["name"]),
+        (String(localized: "定价"), false, ["price"]),
+        (String(localized: "备注"), false, ["remark", "remarks", "note", "notes", "memo", "comment", "description"]),
     ]
 
     private static let index: [String: (rank: Int, label: String, highlight: Bool)] = {
@@ -732,11 +732,11 @@ private enum LibraryDates {
 
     static func countdown(_ days: Int) -> (text: String, tone: Color) {
         switch days {
-        case ..<0: return ("已超期 \(-days) 天", .red)
-        case 0: return ("今天到期", .red)
-        case 1...3: return ("还剩 \(days) 天", .red)
-        case 4...7: return ("还剩 \(days) 天", .orange)
-        default: return ("还剩 \(days) 天", .secondary)
+        case ..<0: return (String(localized: "已超期 \(-days) 天"), .red)
+        case 0: return (String(localized: "今天到期"), .red)
+        case 1...3: return (String(localized: "还剩 \(days) 天"), .red)
+        case 4...7: return (String(localized: "还剩 \(days) 天"), .orange)
+        default: return (String(localized: "还剩 \(days) 天"), .secondary)
         }
     }
 

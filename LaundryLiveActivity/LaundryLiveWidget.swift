@@ -25,7 +25,12 @@ struct LaundryLiveWidget: Widget {
                         .offset(y: expandedSideContentOffset)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.attributes.shop).font(.caption).foregroundStyle(.secondary)
+                    VStack(spacing: 2) {
+                        if context.state.confirmedFinished {
+                            Text("洗衣完成，请及时取衣").font(.subheadline.weight(.semibold))
+                        }
+                        Text(context.attributes.shop).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             } compactLeading: {
                 Image(systemName: "washer.fill")
@@ -78,8 +83,10 @@ struct LaundryLiveWidget: Widget {
     private func countdown(_ context: ActivityViewContext<LaundryActivityAttributes>, compact: Bool) -> some View {
         if context.state.confirmedFinished {
             Text(compact ? "结束" : "订单已结束")
+        } else if context.state.stillRunning == true && !context.isStale {
+            Text("洗涤中")
         } else if context.isStale || context.state.estimatedEnd <= .now {
-            Text(compact ? "待确认" : "预计时间已到")
+            Text(compact ? "待更新" : "点按查看洗衣状态")
         } else {
             Text(timerInterval: Date.now...max(.now, context.state.estimatedEnd), countsDown: true, showsHours: false)
                 .multilineTextAlignment(.trailing)
@@ -91,8 +98,8 @@ struct LaundryLiveWidget: Widget {
 #if DEBUG
 private let previewLaundry = LaundryActivityAttributes(
     orderID: "preview",
-    washer: "南楼 9-1",
-    shop: "武汉科技大学黄家湖洗衣机"
+    washer: String(localized: "南楼 9-1"),
+    shop: String(localized: "武汉科技大学黄家湖洗衣机")
 )
 
 #Preview("灵动岛 · 紧凑", as: .dynamicIsland(.compact), using: previewLaundry) {

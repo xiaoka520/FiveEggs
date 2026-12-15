@@ -56,7 +56,21 @@ final class IdentityCodeService {
         let task = Task {
             defer { request = nil }
             let started = now()
+            #if DEBUG
+            let result = try await LoginDiagnostics.$requestID.withValue(String(UUID().uuidString.prefix(8))) {
+                LoginDiagnostics.record("identity.fetch refreshing=\(previous != nil)")
+                do {
+                    let value = try await fetch()
+                    LoginDiagnostics.record("identity.decoded remainingSeconds=\(Int(value.expiresAt.timeIntervalSince(now())))")
+                    return value
+                } catch {
+                    LoginDiagnostics.record("identity.failed \(LoginDiagnostics.failure(error))")
+                    throw error
+                }
+            }
+            #else
             let result = try await fetch()
+            #endif
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
             let received = now()

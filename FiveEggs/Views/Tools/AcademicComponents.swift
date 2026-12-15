@@ -32,8 +32,8 @@ func academicTermName(_ id: String?) -> String? {
           parts[1].count == 4, Int(parts[1]) != nil,
           let index = Int(parts[2]), (1...3).contains(index)
     else { return id }
-    let ordinal = ["一", "二", "三"][index - 1]
-    return "\(parts[0])–\(parts[1].suffix(2)) 第\(ordinal)学期"
+    let term = [String(localized: "第一学期"), String(localized: "第二学期"), String(localized: "第三学期")][index - 1]
+    return "\(parts[0])–\(parts[1].suffix(2)) \(term)"
 }
 
 enum AcademicCredit {
@@ -576,7 +576,7 @@ struct AcademicDetailPage<Header: View>: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 if !fields.isEmpty {
-                    AcademicSectionHeader(title: "详细信息", detail: "\(fields.count) 项")
+                    AcademicSectionHeader(title: "详细信息", detail: String(localized: "\(fields.count) 项"))
                     AcademicFieldSheet(fields: fields)
                 }
             }
@@ -623,7 +623,7 @@ private struct AcademicFieldTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(field.name)
+            Text(LocalizedStringKey(field.name))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

@@ -39,9 +39,9 @@ enum LoginBiometrics {
     }
     static var title: String {
         switch type {
-        case .faceID: "使用 Face ID 登录"
-        case .touchID: "使用 Touch ID 登录"
-        default: "使用通行密钥登录"
+        case .faceID: String(localized: "使用 Face ID 登录")
+        case .touchID: String(localized: "使用 Touch ID 登录")
+        default: String(localized: "使用通行密钥登录")
         }
     }
 }

@@ -40,16 +40,24 @@ struct FiveEggsTests {
 
     @Test func libraryRejectionDoesNotReplayOrDiscardTheTeachingSession() async throws {
         let (campus, client) = try makeCampusSession()
-        var attempts = 0
-        await #expect(throws: LibraryError.authenticationRequired) {
-            try await campus.request(replay: .library) { _ in
-                attempts += 1
-                throw LibraryError.authenticationRequired
+        _ = await confirmation("Only the initial library read") { attempted in
+            await #expect(throws: LibraryError.authenticationRequired) {
+                try await campus.libraryRequest { _ in
+                    attempted()
+                    throw LibraryError.authenticationRequired
+                }
             }
         }
-        #expect(attempts == 1)
         let retained = try await campus.request { $0 }
         #expect(retained === client)
+    }
+
+    @Test func libraryRejectsAnotherAccountsClientBeforeReading() async throws {
+        let other = try WUSTLoginClient(username: UUID().uuidString, allowsIPv6: true)
+        let campus = CampusSession(studentID: UUID().uuidString, context: container.mainContext, client: other)
+        await #expect(throws: WUSTLoginClientError.studentIDMismatch) {
+            try await campus.libraryRequest { _ in Issue.record("Cross-account library read") }
+        }
     }
 
     @Test func frozenAccountBlocksFurtherRequestsEvenAfterRetry() async throws {
@@ -59,7 +67,7 @@ struct FiveEggsTests {
         }
         campus.retryFailedRecovery()
         await #expect(throws: AuthServerCredentialError.accountFrozen) {
-            try await campus.request(replay: .library) { _ in Issue.record("Unexpected request after freeze") }
+            try await campus.libraryRequest { _ in Issue.record("Unexpected request after freeze") }
         }
     }
 
@@ -75,13 +83,52 @@ struct FiveEggsTests {
         #expect(attempts == 1)
     }
 
-    @Test func explicitSignOutClearsTheSavedPassword() throws {
+    @Test func weLearnSurvivesCampusLogoutUntilAnotherRealLoginCommits() throws {
+        let context = container.mainContext
+        let student = StudentProfile(studentID: UUID().uuidString)
+        let other = StudentProfile(studentID: UUID().uuidString)
+        let store = LearningSessionStore<String>(service: "welearn", studentID: student.studentID)
+        defer { _ = store.deleteSnapshot() }
+        _ = try WUSTAccount.recordLogin(profile: student, password: nil, allowPasswordless: true, in: context)
+        try store.save("local")
+        try WUSTAccount.clearSignIn(studentID: student.studentID, in: context)
+        CampusSession(studentID: student.studentID, context: context).close()
+        #expect(try store.snapshot() == "local")
+        _ = try WUSTAccount.recordLogin(profile: student, password: nil, allowPasswordless: true, in: context)
+        #expect(try store.snapshot() == "local")
+        #expect(throws: WUSTAccount.LoginError.passwordRequired) {
+            _ = try WUSTAccount.recordLogin(profile: other, password: nil, in: context)
+        }
+        #expect(try store.snapshot() == "local")
+        _ = try WUSTAccount.recordLogin(profile: other, password: nil, allowPasswordless: true, in: context)
+        #expect(try store.snapshot() == nil)
+    }
+
+    @Test func passwordSurvivesSignOutUntilAnotherAccountSignsIn() throws {
         let student = StudentProfile(studentID: UUID().uuidString)
         let context = container.mainContext
+        _ = try WUSTAccount.recordLogin(profile: student, password: nil, allowPasswordless: true, in: context)
+        #expect(try !WUSTAccount.hasSavedPassword(studentID: student.studentID, in: context))
         _ = try WUSTAccount.recordLogin(profile: student, password: "test-password", in: context)
+        #expect(try WUSTAccount.hasSavedPassword(studentID: student.studentID, in: context))
         #expect(try WUSTAccount.savedPassword(studentID: student.studentID, in: context) == "test-password")
+        let cookie = try #require(HTTPCookie(properties: [
+            .name: "test", .value: "sample", .domain: "auth.wust.edu.cn", .path: "/"
+        ]).flatMap(CampusCookie.init))
+        try WUSTAccount.cacheSession([cookie], studentID: student.studentID, in: context)
         try WUSTAccount.clearSignIn(studentID: student.studentID, in: context)
-        #expect(try WUSTAccount.savedPassword(studentID: student.studentID, in: context) == nil)
+        #expect(try WUSTAccount.cachedSession(studentID: student.studentID, in: context).isEmpty)
+        #expect(try WUSTAccount.savedPassword(studentID: student.studentID, in: context) == "test-password")
+
+        _ = try WUSTAccount.recordLogin(profile: student, password: nil, allowPasswordless: true, in: context)
+        let other = StudentProfile(studentID: UUID().uuidString)
+        #expect(throws: WUSTAccount.LoginError.passwordRequired) {
+            _ = try WUSTAccount.recordLogin(profile: other, password: nil, in: context)
+        }
+        #expect(try WUSTAccount.savedPassword(studentID: student.studentID, in: context) == "test-password")
+        _ = try WUSTAccount.recordLogin(profile: other, password: "other-password", in: context)
+        #expect(try !WUSTAccount.hasSavedPassword(studentID: student.studentID, in: context))
+        #expect(try WUSTAccount.savedPassword(studentID: other.studentID, in: context) == "other-password")
     }
 
     @Test func nicknameCachePersistsPerAccountAndRestoresWithSession() throws {

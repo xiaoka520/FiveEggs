@@ -22,11 +22,13 @@ struct CreditsTool: View {
                     )
                 }
                 let courses: [CreditCourse] = progress.courses.map { course in
-                    CreditCourse(
+                    let status = academicText(course.status)
+                    return CreditCourse(
                         name: course.courseName,
                         term: academicText(course.termID),
                         nature: academicText(course.courseNature),
-                        status: academicText(course.status),
+                        status: campus == nil ? status.map { Bundle.main.localizedString(forKey: $0, value: nil, table: nil) } : status,
+                        tone: status.map { AcademicTone(status: $0) } ?? .muted,
                         credits: course.credits
                     )
                 }
@@ -73,8 +75,8 @@ private struct CreditGoal {
     }
 
     var remainingText: String? {
-        if isDone { return "已达标" }
-        return AcademicCredit.remaining(earned, required).map { "还差 \(credit($0)) 学分" }
+        if isDone { return String(localized: "已达标") }
+        return AcademicCredit.remaining(earned, required).map { String(localized: "还差 \(credit($0)) 学分") }
     }
 }
 
@@ -83,9 +85,8 @@ private struct CreditCourse {
     let term: String?
     let nature: String?
     let status: String?
+    let tone: AcademicTone
     let credits: Decimal?
-
-    var tone: AcademicTone { status.map { AcademicTone(status: $0) } ?? .muted }
 }
 
 private enum CreditCourseFilter: CaseIterable, Hashable {
@@ -93,11 +94,11 @@ private enum CreditCourseFilter: CaseIterable, Hashable {
 
     var title: String {
         switch self {
-        case .all: return "全部"
-        case .passed: return "已通过"
-        case .inProgress: return "在修"
-        case .failed: return "未通过"
-        case .other: return "其他"
+        case .all: return String(localized: "全部")
+        case .passed: return String(localized: "已通过")
+        case .inProgress: return String(localized: "在修")
+        case .failed: return String(localized: "未通过")
+        case .other: return String(localized: "其他")
         }
     }
 
@@ -126,7 +127,7 @@ private struct CreditsBoard: View {
 
             if !categories.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    AcademicSectionHeader(title: "课程分类", detail: "\(categories.count) 类")
+                    AcademicSectionHeader(title: "课程分类", detail: String(localized: "\(categories.count) 类"))
                     AcademicTwoColumnGrid(categories) { goal in
                         CreditGoalTile(goal: goal)
                     }
@@ -164,7 +165,7 @@ private struct CreditsOverview: View {
         let measurable = categories.filter { $0.ratio != nil }
         let done = measurable.filter { $0.isDone }.count
         let allDone = !measurable.isEmpty && done == measurable.count
-        let pendingText = allDone ? "所有分类都已达标" : "还有 \(measurable.count - done) 个分类未达标"
+        let pendingText = allDone ? String(localized: "所有分类都已达标") : String(localized: "还有 \(measurable.count - done) 个分类未达标")
         if stats != nil || !measurable.isEmpty {
             HStack(alignment: .center, spacing: 20) {
                 if !measurable.isEmpty {
@@ -219,7 +220,7 @@ private struct CreditsOverview: View {
 
 private struct CreditsFact: View {
     let value: String
-    let label: String
+    let label: LocalizedStringKey
     var tint: Color = .primary
 
     var body: some View {
@@ -298,7 +299,7 @@ private struct CreditCourseSection: View {
         let visible = courses.filter { active.includes($0.tone) }
 
         VStack(alignment: .leading, spacing: 12) {
-            AcademicSectionHeader(title: "课程明细", detail: "\(courses.count) 门")
+            AcademicSectionHeader(title: "课程明细", detail: String(localized: "\(courses.count) 门"))
             if courses.isEmpty {
                 AcademicEmptyState(title: "还没有课程记录", systemImage: "books.vertical")
                     .academicCard(padding: 0)

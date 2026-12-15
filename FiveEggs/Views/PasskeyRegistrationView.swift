@@ -93,7 +93,7 @@ struct PasskeyRegistrationView: View {
         }
         .sheet(item: $loginVerification) { SecondaryVerificationView(model: $0) }
         .sheet(item: $registrationPrompt, onDismiss: {
-            if stage != .completed, !busy, issue == nil { issue = "已取消密钥身份验证，可重试。" }
+            if stage != .completed, !busy, issue == nil { issue = String(localized: "已取消密钥身份验证，可重试。") }
         }) { prompt in
             PasskeyRegistrationVerificationView(challenge: prompt.challenge, savedPassword: credential, removing: removing,
                 sendCode: { method in
@@ -178,7 +178,7 @@ struct PasskeyRegistrationView: View {
                         }
                     } onCancelled: {
                         loginVerification = nil
-                        issue = "已取消学校登录验证，可重试。"
+                        issue = String(localized: "已取消学校登录验证，可重试。")
                     }
                 } else { throw error }
             }
@@ -186,7 +186,7 @@ struct PasskeyRegistrationView: View {
         catch AuthServerCredentialError.invalidCredentials {
             credential = nil
             needsPassword = true
-            issue = "保存的密码未通过学校验证，请输入当前密码后重试。"
+            issue = String(localized: "保存的密码未通过学校验证，请输入当前密码后重试。")
         } catch { record(error) }
     }
 
@@ -303,7 +303,7 @@ struct PasskeyRegistrationView: View {
 
     private func record(_ error: Error) {
         guard active else { return }
-        issue = error.localizedDescription
+        issue = campusErrorMessage(error)
         if let error = error as? PasskeyRegistrationError {
             switch error {
             case .completionUncertain:

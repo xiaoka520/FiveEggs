@@ -38,7 +38,7 @@ struct SecondaryVerificationView: View {
                 VStack(spacing: 20) {
                     header
                     if let failure = model.automaticRecoveryFailure {
-                        Text(failure.localizedDescription)
+                        Text(failure.displayMessage)
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,12 +287,12 @@ struct SecondaryVerificationView: View {
     private var hint: String {
         if model.cooldown(for: model.method) > 0 || model.readiness(for: model.method) == .sent {
             return model.method == .sms
-                ? (model.destinationHint.map { "短信已发送到 \($0)" } ?? "短信已发送到学校预留的手机号")
-                : "验证码已发送到学校企业微信"
+                ? (model.destinationHint.map { String(localized: "短信已发送到 \($0)") } ?? String(localized: "短信已发送到学校预留的手机号"))
+                : String(localized: "验证码已发送到学校企业微信")
         }
         return model.method == .sms
-            ? (model.destinationHint.map { "短信将发送到 \($0)" } ?? "短信将发送到学校预留的手机号")
-            : "验证码将发送到学校企业微信"
+            ? (model.destinationHint.map { String(localized: "短信将发送到 \($0)") } ?? String(localized: "短信将发送到学校预留的手机号"))
+            : String(localized: "验证码将发送到学校企业微信")
     }
 
     /// SMS / WeCom codes may only be submitted after that method's send was confirmed.
@@ -426,7 +426,7 @@ struct SecondaryVerificationView: View {
                     }
                 ))
                 .disabled(model.isBusy)
-                Text(model.bindingChannel == .email ? options.maskedEmail ?? "学校预留邮箱" : options.maskedPhone ?? "学校预留手机号")
+                Text(model.bindingChannel == .email ? options.maskedEmail ?? String(localized: "学校预留邮箱") : options.maskedPhone ?? String(localized: "学校预留手机号"))
                     .font(.footnote).foregroundStyle(.secondary).privacySensitive()
             }
             VerificationCodeEntry(title: "绑定验证码", code: bindingCodeBinding) {

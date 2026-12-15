@@ -135,16 +135,22 @@ final class LoginCoordinator {
     private var completing = false
     private var completed = false
 
-    func finish(_ attempt: Attempt, context: ModelContext) async -> LoginCompletion.Outcome {
+    func finish(_ attempt: Attempt, context: ModelContext) async -> (LoginCompletion.Outcome, WUSTLoginClient) {
+        var client = attempt.client
         let operation = LoginCompletion(fetch: {
-            StudentProfile(try await attempt.client.fetchStudentInfo())
+            let profile = StudentProfile(try await attempt.client.fetchStudentInfo())
+            if attempt.studentID == nil {
+                client = try await CampusSession.bindSMSClient(attempt.client, studentID: profile.studentID)
+            }
+            return profile
         }, cached: {
             try WUSTAccount.cachedProfile(studentID: $0, in: context)
         }, save: {
             try WUSTAccount.recordLogin(profile: $0, password: attempt.password,
                                         allowPasswordless: attempt.allowPasswordless, in: context)
         })
-        return await finish(attempt, operation: operation)
+        let result = await finish(attempt, operation: operation)
+        return (result, client)
     }
 
     func finish(_ attempt: Attempt, operation: LoginCompletion) async -> LoginCompletion.Outcome {

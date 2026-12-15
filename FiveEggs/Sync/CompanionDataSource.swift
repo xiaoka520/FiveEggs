@@ -36,7 +36,7 @@ final class CompanionDataSource {
     var content: WatchSnapshot.Content {
         guard campus != nil else { return demoContent }
         let washers = laundry.running?.filter { $0.order.isRunningWasher }.map {
-            WatchSnapshot.Washer(name: $0.order.machineName ?? "洗衣机", location: $0.order.shopName,
+            WatchSnapshot.Washer(name: $0.order.machineName ?? String(localized: "洗衣机"), location: $0.order.shopName,
                                  estimatedEnd: $0.estimatedEnd)
         } ?? fallbackWashers
         return WatchSnapshot.Content(
@@ -60,24 +60,24 @@ final class CompanionDataSource {
         let weekday = (calendar.component(.weekday, from: today) + 5) % 7
         let monday = calendar.date(byAdding: .day, value: -weekday, to: today) ?? today
         let courses = (1...7).map { day in
-            WatchSnapshot.Course(name: "示例 · 高等数学", location: "教三楼 302", weekday: day,
-                                 weeks: Array(1...4), sections: "第 1、2 节",
+            WatchSnapshot.Course(name: String(localized: "示例 · 高等数学"), location: String(localized: "教三楼 302"), weekday: day,
+                                 weeks: Array(1...4), sections: String(localized: "第 1、2 节"),
                                  startMinute: 480, time: "08:00–09:35", endMinute: 575)
         }
         let examDate = calendar.date(byAdding: .day, value: 3, to: today) ?? today
         let examStart = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: examDate) ?? examDate
-        let exams = [WatchSnapshot.Exam(name: "示例 · 高等数学", time: nil, start: examStart,
-                                        end: examStart.addingTimeInterval(7_200), location: "教三楼 302",
-                                        campus: "黄家湖", seat: "16")]
+        let exams = [WatchSnapshot.Exam(name: String(localized: "示例 · 高等数学"), time: nil, start: examStart,
+                                        end: examStart.addingTimeInterval(7_200), location: String(localized: "教三楼 302"),
+                                        campus: String(localized: "黄家湖"), seat: "16")]
         return WatchSnapshot.Content(
             campusStatus: .ready,
             schedule: .init(firstMonday: monday, totalWeeks: 4, courses: courses),
             exams: exams,
             laundrySignedIn: true,
             washers: demoWasherEnd.map {
-                [WatchSnapshot.Washer(name: "示例 · 洗衣机 08", location: "演示洗衣房", estimatedEnd: $0)]
+                [WatchSnapshot.Washer(name: String(localized: "示例 · 洗衣机 08"), location: String(localized: "演示洗衣房"), estimatedEnd: $0)]
             } ?? [],
-            idleMachines: .init(shopName: "演示洗衣房", machines: [.init(name: "洗衣机 09", isIdle: true)], idleCount: 1)
+            idleMachines: .init(shopName: String(localized: "演示洗衣房"), machines: [.init(name: String(localized: "洗衣机 09"), isIdle: true)], idleCount: 1)
         )
     }
 

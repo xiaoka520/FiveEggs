@@ -77,6 +77,10 @@ nonisolated func makeCampusLoginClient(username: String) throws -> WUSTLoginClie
     #if DEBUG
     let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
     return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusOTPSecretStore(), sessionDiagnostics: { event in
+        if event.stage == .authenticationResponse || event.stage == .authenticationRedirect {
+            let line = "\(event.stage.rawValue) HTTP=\(event.statusCode.map(String.init) ?? "-") host=\(event.host ?? "-") redirect=\(event.redirectHost ?? "-")"
+            Task { @MainActor in LoginDiagnostics.record(line) }
+        }
         if let status = event.statusCode, (300..<400).contains(status),
            event.stage == .authenticationResponse || event.stage == .authenticationRedirect {
             // Preserve only endpoints: query strings can contain CAS tickets or tokens.
@@ -136,6 +140,84 @@ nonisolated func makeCampusLoginClient(username: String) throws -> WUSTLoginClie
     return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusOTPSecretStore())
     #endif
 }
+
+#if DEBUG
+/// Separate from the high-volume teaching cookie trace. Never persist raw errors,
+/// associated strings, challenge data, URLs, or student identifiers.
+@MainActor
+enum LoginDiagnostics {
+    private static let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
+    private static let key = "campus.login.diagnostics"
+    @TaskLocal static var requestID: String?
+
+    static func record(_ event: String) {
+        let stamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .colon))
+        let line = "\(stamp) [\(requestID ?? "-")] \(event)"
+        logger.debug("\(line, privacy: .public)")
+        let defaults = UserDefaults.standard
+        let entries = defaults.stringArray(forKey: key) ?? []
+        defaults.set(Array((entries + [line]).suffix(200)), forKey: key)
+    }
+
+    static func failure(_ error: Error) -> String {
+        let reason: String
+        switch error {
+        case AuthServerLoginError.unexpectedStatusCode(let status),
+             PersonalCenterError.unexpectedStatusCode(let status),
+             TimetableError.unexpectedStatusCode(let status),
+             UndergraduateAuthServiceError.unexpectedStatusCode(let status),
+             StudentInfoServiceError.unexpectedStatusCode(let status):
+            reason = "unexpectedStatusCode HTTP=\(status)"
+        case AuthServerCredentialError.invalidCredentials: reason = "invalidCredentials"
+        case AuthServerCredentialError.accountFrozen: reason = "accountFrozen"
+        case AuthServerLoginError.responseFailure(let failure): reason = "responseFailure.\(failure)"
+        case WUSTLoginClientError.staleVerification: reason = "staleVerification"
+        case WUSTLoginClientError.verificationMethodMismatch: reason = "verificationMethodMismatch"
+        case WUSTLoginClientError.verificationNotPending: reason = "verificationNotPending"
+        case AuthServerPasskeyError.invalidChallenge: reason = "invalidChallenge"
+        case AuthServerPasskeyError.invalidRelyingParty: reason = "invalidRelyingParty"
+        case AuthServerPasskeyError.invalidCredentialList: reason = "invalidCredentialList"
+        case AuthServerPasskeyError.unexpectedRedirect: reason = "unexpectedRedirect"
+        case AuthServerPasskeyError.responseTooLarge, PersonalCenterError.responseTooLarge,
+             TimetableError.responseTooLarge, GradeError.responseTooLarge, ExamError.responseTooLarge:
+            reason = "responseTooLarge"
+        case LibraryError.payloadFailure(let failure): reason = "payloadFailure.\(failure)"
+        case AuthServerLoginError.invalidInput: reason = "invalidInput"
+        case AuthServerLoginError.invalidForm: reason = "invalidForm"
+        case AuthServerLoginError.invalidResponse, PersonalCenterError.invalidResponse,
+             AuthServerPasskeyError.invalidResponse: reason = "invalidResponse"
+        case AuthServerLoginError.loginNotCompleted: reason = "loginNotCompleted"
+        case AuthServerLoginError.teachingSessionNotEstablished: reason = "teachingSessionNotEstablished"
+        case AuthServerLoginError.gatewayVerificationRequired: reason = "gatewayVerificationRequired"
+        case AuthServerLoginError.smsCodeRejected: reason = "smsCodeRejected"
+        case AuthServerLoginError.reAuthRequired: reason = "reAuthRequired"
+        case AuthServerPasskeyError.invalidBinding: reason = "invalidBinding"
+        case AuthServerPasskeyError.invalidAssertion: reason = "invalidAssertion"
+        case AuthServerPasskeyError.unavailable, PersonalCenterError.unavailable: reason = "unavailable"
+        case PersonalCenterError.authenticationRequired: reason = "authenticationRequired"
+        case PersonalCenterError.invalidScene: reason = "invalidScene"
+        case PersonalCenterError.invalidImage: reason = "invalidImage"
+        case PersonalCenterError.rejected: reason = "rejected"
+        case UndergraduateAuthServiceError.cookieMissing: reason = "cookieMissing"
+        case UndergraduateAuthServiceError.cookieLostDuringValidation: reason = "cookieLostDuringValidation"
+        case UndergraduateAuthServiceError.invalidSession: reason = "invalidSession"
+        case UndergraduateAuthServiceError.sessionRedirected: reason = "sessionRedirected"
+        case StudentInfoParserError.tableNotFound: reason = "tableNotFound"
+        case StudentInfoParserError.fieldNotFound: reason = "fieldNotFound"
+        case StudentInfoServiceError.authenticationRequired, ExamError.authenticationRequired,
+             GradeError.authenticationRequired, CreditProgressError.authenticationRequired,
+             TrainingPlanError.authenticationRequired, TimetableError.authenticationRequired: reason = "authenticationRequired"
+        case TimetableError.unexpectedRedirect: reason = "unexpectedRedirect"
+        case WUSTLoginClientError.studentIDMismatch: reason = "studentIDMismatch"
+        case WUSTLoginClientError.teachingSessionUnavailable: reason = "teachingSessionUnavailable"
+        case WUSTLoginClientError.notAuthenticated: reason = "notAuthenticated"
+        case WUSTLoginClientError.operationInProgress: reason = "operationInProgress"
+        default: reason = "code=\((error as NSError).code)"
+        }
+        return "\(type(of: error)).\(reason)"
+    }
+}
+#endif
 
 @MainActor
 enum ShuttleDiagnostics {
@@ -223,6 +305,8 @@ final class CampusSession {
     }
 
     @ObservationIgnored let cache: CampusCache
+    @ObservationIgnored let zhihuishu: ZhihuishuSession
+    @ObservationIgnored let weLearn: WeLearnSession
     @ObservationIgnored private let studentID: String
     @ObservationIgnored private let context: ModelContext
     private var session: AuthenticatedSession?
@@ -242,20 +326,23 @@ final class CampusSession {
     private let profile: CampusProfileService
     var nickname: String? { profile.nickname }
     @ObservationIgnored private var nextRefreshAt = Date.now.addingTimeInterval(refreshInterval)
-    @ObservationIgnored private var lastRecoveryError: Error?
+    @ObservationIgnored private var lastRecoveryError: (error: Error, until: Date)?
     // Only a new login session may resume automatic authentication after a confirmed lock.
     @ObservationIgnored private var accountFrozen = false
-    @ObservationIgnored private var libraryClient: WUSTLoginClient?
+    // A new campus login creates a new session. Until then, never resubmit a
+    // rejected password, even when a manual refresh clears the recovery delay.
+    @ObservationIgnored private var savedPasswordRejected = false
+    @ObservationIgnored private let sites: SchoolSiteSessions
     @ObservationIgnored private var offeredLibraryLogin = false
-    @ObservationIgnored private var secondClassClient: WUSTLoginClient?
-    @ObservationIgnored private var personalClient: WUSTLoginClient?
-    @ObservationIgnored private var siteRenewal: (destination: SchoolLoginDestination, task: Task<AuthenticatedSession, Error>)?
-    @ObservationIgnored private var attemptedSiteRenewals: Set<SchoolLoginDestination> = []
+    @ObservationIgnored private var verificationSite: SchoolLoginDestination = .teaching
     @ObservationIgnored private var closed = false
 
     init(studentID: String, context: ModelContext, client: WUSTLoginClient? = nil) {
         self.studentID = studentID
+        sites = SchoolSiteSessions(username: studentID)
         cache = CampusCache(studentID: studentID)
+        zhihuishu = ZhihuishuSession(studentID: studentID)
+        weLearn = WeLearnSession(studentID: studentID)
         self.context = context
         profile = CampusProfileService(cached: try? WUSTAccount.cachedNickname(studentID: studentID, in: context)) {
             try WUSTAccount.cacheNickname($0, studentID: studentID, in: context)
@@ -273,28 +360,38 @@ final class CampusSession {
         #endif
     }
 
-    /// The three personal-center reads share a client and a single renewal budget.
-    /// WF decides which phase can be retried, especially for identity-code issuance.
-    private func personalRead<Value: Sendable>(
-        _ read: (WUSTLoginClient, WUSTLoginClient.PersonalCenterRenewal) async throws -> Value
+    private func withSiteClient<Value: Sendable>(
+        _ site: SchoolLoginDestination,
+        perform body: (WUSTLoginClient) async throws -> Value
     ) async throws -> Value {
         try checkOpen()
         guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
         let current: WUSTLoginClient
-        if let pendingVerification {
-            current = try await resolveVerification(pendingVerification).client
-        } else if let client = personalClient ?? session?.client {
+        if let client = sites.client(for: site) {
             current = client
+        } else if let pendingVerification {
+            // Don't spend a site's attempt or present another site's challenge.
+            guard verificationSite == site || verificationSite == .teaching else {
+                throw WUSTLoginClientError.operationInProgress
+            }
+            current = try await resolveVerification(pendingVerification).client
         } else if let recovery {
             current = try await awaitRecovery(recovery).client
+        } else if let client = session?.client {
+            current = client
+        } else if site != .personalCenter {
+            // WF can probe these sites without first initiating a teaching login.
+            current = try makeCampusLoginClient(username: studentID)
         } else {
-            throw PersonalCenterError.authenticationRequired
+            // Restore before preparing an identity code. Never replay issuance.
+            #if DEBUG
+            LoginDiagnostics.record("personalCenter missing client, restoring shared session")
+            #endif
+            current = try await readySession().client
         }
         try checkOpen()
         do {
-            let value = try await read(current) { destination in
-                try await self.renewSiteSession(replacing: current, destination: destination)
-            }
+            let value = try await body(current)
             try checkOpen()
             return value
         } catch AuthServerCredentialError.accountFrozen {
@@ -303,13 +400,22 @@ final class CampusSession {
         }
     }
 
+    private func siteRead<Value: Sendable>(
+        _ site: SchoolLoginDestination,
+        _ query: @Sendable (WUSTLoginClient) async throws -> Value
+    ) async throws -> Value {
+        try await withSiteClient(site) { current in
+            try await sites.read(site, using: current, authenticate: authenticateSite, perform: query)
+        }
+    }
+
     func fetchStudentAvatar() async throws -> Data? {
-        try await personalRead { try await $0.fetchStudentAvatar(renewSession: $1) }
+        try await siteRead(.personalCenter) { try await $0.fetchStudentAvatar() }
     }
 
     func refreshNickname() async throws {
         try await profile.refresh {
-            try await personalRead { try await $0.fetchStudentNickname(renewSession: $1) }
+            try await siteRead(.personalCenter) { try await $0.fetchStudentNickname() }
         }
     }
 
@@ -322,7 +428,27 @@ final class CampusSession {
     func loadIdentityCode(refreshing previous: CampusIdentityCode? = nil) async throws -> CampusIdentityCode {
         try checkOpen()
         return try await identityCodes.load(refreshing: previous) { [self] in
-            let result = try await personalRead { try await $0.fetchIdentityQRCode(renewSession: $1) }
+            // WF retries preparation only. Never replay the code issuance.
+            let result = try await withSiteClient(.personalCenter) { current in
+                #if DEBUG
+                LoginDiagnostics.record("identity.prepare source=\(sites.client(for: .personalCenter) === current ? "personalCenter" : "shared")")
+                #endif
+                return try await current.fetchIdentityQRCode { destination in
+                    #if DEBUG
+                    await LoginDiagnostics.record("identity.prepare authenticationRequired, requesting renewal")
+                    #endif
+                    let renewed = try await self.sites.renew(destination, replacing: current) {
+                        try await self.authenticateSite(destination)
+                    }
+                    #if DEBUG
+                    await LoginDiagnostics.record("identity.renew returned, retrying preparation")
+                    #endif
+                    return renewed
+                }
+            }
+            #if DEBUG
+            LoginDiagnostics.record("identity.issued decoding image")
+            #endif
             let decodingOptions = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
             guard let source = CGImageSourceCreateWithData(result.imageData as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, decodingOptions) else {
@@ -336,65 +462,41 @@ final class CampusSession {
     enum ReplayPolicy {
         case never
         case readOnly
-        /// Only WF may request a library-specific renewal. Never replay as a teaching login.
-        case library
     }
 
     func request<Value>(
         replay: ReplayPolicy = .never, _ operation: (WUSTLoginClient) async throws -> Value
     ) async throws -> Value {
-        var current = try await readySession(allowRecovery: replay != .library)
-        if replay == .library {
-            try await restoreLibraryIfNeeded(using: current.client)
-        }
+        var current = try await readySession()
         var renewals = 0
         while true {
             try checkOpen()
             do {
                 let value = try await operation(current.client)
-                if replay == .library {
-                    await updateLibrarySession(using: current.client)
-                }
                 try checkOpen()
                 return value
             } catch AuthServerCredentialError.accountFrozen {
                 accountFrozen = true
                 throw AuthServerCredentialError.accountFrozen
-            } catch let error as LibraryError {
-                try checkOpen()
-                switch error {
-                case .authenticationRequired, .unexpectedStatusCode(401), .ssoFailed(.loginForm),
-                     .ssoFailed(.missingLibrarySession), .ssoFailed(.statisticsRejected),
-                     .ssoFailed(.queryRejected), .ssoFailed(.httpStatus(401)):
-                    if replay == .library, (libraryClient ?? session?.client) === current.client {
-                        libraryClient = nil
-                        saveLibraryCookies([])
-                    }
-                default: break
-                }
-                if error == .unexpectedStatusCode(401) { throw LibraryError.authenticationRequired }
-                throw error
             } catch WUSTLoginClientError.teachingSessionUnavailable {
                 // WF already confirmed school SSO: teaching alone is down. Keep the session and
                 // let the caller keep its cache; a renewal would only repeat the school check.
                 try checkOpen()
                 throw WUSTLoginClientError.teachingSessionUnavailable
-            } catch where Self.isAuthenticationRejection(error) {
+            } catch where Self.isTeachingSessionRejection(error) {
                 try checkOpen()
-                let teachingRejected = Self.isTeachingSessionRejection(error)
+                #if DEBUG
+                LoginDiagnostics.record("teaching rejected replay=\(replay) renewals=\(renewals) \(LoginDiagnostics.failure(error))")
+                #endif
                 if replay != .readOnly || renewals == 2 || (renewals > 0 && current.renewedWithCredential) {
-                    if teachingRejected {
-                        if session?.client === current.client {
-                            session = nil
-                            lastRecoveryError = WUSTLoginClientError.notAuthenticated
-                        }
-                        throw WUSTLoginClientError.notAuthenticated
+                    if session?.client === current.client {
+                        session = nil
+                        // A rejected write cannot be replayed, but the next read can still recover.
+                        if renewals > 0 { rememberRecoveryFailure(WUSTLoginClientError.notAuthenticated) }
                     }
-                    throw error
+                    throw WUSTLoginClientError.notAuthenticated
                 }
-                current = try await readySession(
-                    replacing: current.client, teachingRejected: teachingRejected, forceCredential: renewals > 0
-                )
+                current = try await readySession(replacing: current.client, forceCredential: renewals > 0)
                 renewals += 1
             }
         }
@@ -403,152 +505,120 @@ final class CampusSession {
     func libraryRequest<Value: Sendable>(
         _ query: @Sendable (WUSTLoginClient) async throws -> Value
     ) async throws -> Value {
-        try await request(replay: .library) { current in
-            try await current.withLibrarySession(renewSession: { destination in
-                try await self.renewSiteSession(replacing: current, destination: destination)
-            }) { client in
+        try await siteRead(.library) { client in
+            // WF has checked the account. Always snapshot or invalidate the actual
+            // reader, which may have changed between the first read and the retry.
+            try await self.restoreLibraryIfNeeded(using: client)
+            do {
                 let value = try await query(client)
-                if client !== current { await self.updateLibrarySession(using: client) }
+                await self.updateLibrarySession(using: client)
                 return value
+            } catch let error as LibraryError {
+                await self.rejectLibrarySessionIfNeeded(client, error: error)
+                if error == .unexpectedStatusCode(401) { throw LibraryError.authenticationRequired }
+                throw error
             }
+        }
+    }
+
+    private func rejectLibrarySessionIfNeeded(_ client: WUSTLoginClient, error: LibraryError) {
+        guard !closed, (sites.client(for: .library) ?? session?.client) === client else { return }
+        switch error {
+        case .authenticationRequired, .unexpectedStatusCode(401), .ssoFailed(.loginForm),
+             .ssoFailed(.missingLibrarySession), .ssoFailed(.statisticsRejected),
+             .ssoFailed(.queryRejected), .ssoFailed(.httpStatus(401)):
+            sites.invalidate(.library)
+            saveLibraryCookies([])
+        default: break
+        }
+    }
+
+    func fetchChaoxingCourseTasks() async throws -> ChaoxingCourseTasks {
+        let store = LearningSessionStore<[ChaoxingCookie]>(service: "chaoxing", studentID: studentID)
+        return try await withSiteClient(.chaoxing) { current in
+            let original = store.sync.enabled ? try? store.snapshot() : nil
+            if let saved = original, !saved.isEmpty {
+                try? await current.withSchoolSession { transport in
+                    guard let jar = transport.configuration.httpCookieStorage,
+                          !(jar.cookies ?? []).contains(where: { ChaoxingCookie($0) != nil }) else { return }
+                    for entry in saved {
+                        if let cookie = entry.restore(at: .now) { jar.setCookie(cookie) }
+                    }
+                }
+                try checkOpen()
+            }
+            let result = try await sites.read(.chaoxing, using: current, authenticate: authenticateSite) {
+                try await $0.fetchChaoxingCourseTasks()
+            }
+            try checkOpen()
+            let verified = sites.client(for: .chaoxing) ?? current
+            if store.sync.enabled, let cookies = try? await verified.withSchoolSession(perform: { transport in
+                (transport.configuration.httpCookieStorage?.cookies ?? []).compactMap(ChaoxingCookie.init)
+            }), !cookies.isEmpty {
+                try checkOpen()
+                if store.sync.enabled, original != cookies, (try? store.snapshot()) == original {
+                    try? store.save(cookies)
+                }
+            }
+            return result
         }
     }
 
     func fetchSecondClassTranscript() async throws -> SecondClassTranscript {
-        try checkOpen()
-        guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
-        let current: WUSTLoginClient
-        if let pendingVerification {
-            current = try await resolveVerification(pendingVerification).client
-        } else if let client = secondClassClient ?? session?.client {
-            current = client
-        } else if let recovery {
-            current = try await awaitRecovery(recovery).client
-        } else {
-            throw SecondClassError.authenticationRequired
-        }
-        try checkOpen()
-        do {
-            let value = try await current.fetchSecondClassTranscript { destination in
-                try await self.renewSiteSession(replacing: current, destination: destination)
-            }
-            try checkOpen()
-            ShuttleDiagnostics.record("secondClass transcript loaded")
-            return value
-        } catch let failure as SecondClassError {
-            // Business rejection strings can contain server data. Never persist them.
-            if case .rejected = failure {
-                ShuttleDiagnostics.record("secondClass transcript rejected")
-            } else {
-                ShuttleDiagnostics.record("secondClass transcript failed: \(failure)")
-            }
-            throw failure
-        } catch AuthServerCredentialError.accountFrozen {
-            accountFrozen = true
-            throw AuthServerCredentialError.accountFrozen
-        }
-    }
-
-    private func renewSiteSession(
-        replacing rejected: WUSTLoginClient, destination: SchoolLoginDestination
-    ) async throws -> WUSTLoginClient {
-        try checkOpen()
-        guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
-        let existing: WUSTLoginClient?
-        let loginRequired: any Error
-        switch destination {
-        case .library:
-            existing = libraryClient
-            loginRequired = LibraryError.ssoFailed(.loginForm)
-        case .secondClass:
-            existing = secondClassClient
-            loginRequired = SecondClassError.loginForm
-        case .personalCenter:
-            existing = personalClient
-            loginRequired = PersonalCenterError.authenticationRequired
-        default:
-            throw WUSTLoginClientError.notAuthenticated
-        }
-        if let existing, existing !== rejected { return existing }
-        if let siteRenewal {
-            if siteRenewal.destination == destination {
-                return try await awaitRecovery(siteRenewal.task).client
-            }
-            // Wait for the other site without adopting its client or replaying its login.
-            _ = await siteRenewal.task.result
-            try checkOpen()
-            guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
-            guard self.siteRenewal == nil else { throw loginRequired }
-        }
-        if let pendingVerification { return try await resolveVerification(pendingVerification).client }
-        if let recovery { return try await awaitRecovery(recovery).client }
-        guard attemptedSiteRenewals.insert(destination).inserted else { throw loginRequired }
-        if destination == .library {
-            libraryClient = nil
-            saveLibraryCookies([])
-        } else if destination == .secondClass {
-            secondClassClient = nil
-        } else {
-            personalClient = nil
-        }
-        // Keep the main session intact. Multiple rows share one renewal per site.
-        let task = Task {
-            defer { siteRenewal = nil }
-            do {
-                let renewed = try await recover(tryCachedTeachingSession: false, forceCredential: true,
-                                                destination: destination)
-                try checkOpen()
-                guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
-                if destination == .library { libraryClient = renewed.client }
-                else if destination == .secondClass { secondClassClient = renewed.client }
-                else { personalClient = renewed.client }
-                return renewed
-            } catch AuthServerCredentialError.accountFrozen {
-                accountFrozen = true
-                throw AuthServerCredentialError.accountFrozen
-            } catch let verification as SecondaryVerificationRequired {
-                throw verification
-            } catch {
-                if Self.isCancellation(error) || Self.isNetworkFailure(error) || Self.isSecurityFailure(error) {
-                    throw error
-                }
-                ShuttleDiagnostics.record("\(destination) renewal failed: \(type(of: error))")
-                throw loginRequired
-            }
-        }
-        siteRenewal = (destination, task)
-        return try await awaitRecovery(task).client
+        try await siteRead(.secondClass) { try await $0.fetchSecondClassTranscript() }
     }
 
     func fetchShuttleSchedule() async throws -> CampusShuttleSchedule {
-        let current = try await readySession()
-        let schedule = try await current.client.fetchCampusShuttleSchedule(renewSession: {
-            try await self.renewShuttleSession(replacing: current.client)
-        })
-        try checkOpen()
-        return schedule
+        try await siteRead(.campusShuttle) { try await $0.fetchCampusShuttleSchedule() }
     }
 
-    private func renewShuttleSession(replacing client: WUSTLoginClient) async throws -> WUSTLoginClient {
+    private func authenticateSite(_ destination: SchoolLoginDestination) async throws -> WUSTLoginClient {
         try checkOpen()
-        ShuttleDiagnostics.record("portal requested credential renewal")
+        guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
+        #if DEBUG
+        LoginDiagnostics.record("\(destination) renewal started teachingRecovery=\(recovery != nil) pendingVerification=\(pendingVerification != nil)")
+        #endif
+        // A teaching refresh can start while the initial site request is in flight.
+        // Wait for that credential flow, but never install its client for this site.
+        if let recovery { _ = try await awaitRecovery(recovery) }
+        if let pendingVerification {
+            guard verificationSite == destination else { throw WUSTLoginClientError.operationInProgress }
+            return try await resolveVerification(pendingVerification).client
+        }
+        try checkOpen()
+        guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
         do {
-            let renewed = try await readySession(replacing: client, forceCredential: true, destination: .campusShuttle)
+            let renewed = try await recover(tryCachedTeachingSession: false, forceCredential: true,
+                                            destination: destination)
             try checkOpen()
-            ShuttleDiagnostics.record("portal credential renewal completed")
+            guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
+            #if DEBUG
+            LoginDiagnostics.record("\(destination) renewal succeeded")
+            #endif
             return renewed.client
+        } catch AuthServerCredentialError.accountFrozen {
+            accountFrozen = true
+            throw AuthServerCredentialError.accountFrozen
+        } catch let verification as SecondaryVerificationRequired {
+            guard Self.isManualRefresh, let pendingVerification, verificationSite == destination else { throw verification }
+            return try await resolveVerification(pendingVerification).client
         } catch {
-            ShuttleDiagnostics.record("portal credential renewal failed: \(type(of: error))")
-            throw error
+            #if DEBUG
+            LoginDiagnostics.record("\(destination) renewal failed \(LoginDiagnostics.failure(error))")
+            #endif
+            // Only a confirmed login rejection should prompt for site credentials.
+            ShuttleDiagnostics.record("\(destination) renewal failed: \(type(of: error))")
+            throw Self.siteRenewalError(error, destination: destination)
         }
     }
 
-    private static func isAuthenticationRejection(_ error: Error) -> Bool {
+    static func siteRenewalError(_ error: Error, destination: SchoolLoginDestination) -> Error {
         switch error {
-        case CampusShuttleError.authenticationRequired, CampusShuttleError.unexpectedStatusCode(401):
-            true
+        case WUSTLoginClientError.notAuthenticated, AuthServerCredentialError.invalidCredentials,
+             AuthServerLoginError.loginNotCompleted, AuthServerReAuthError.challengeExpired:
+            return destination.signInRequired
         default:
-            isTeachingSessionRejection(error)
+            return error
         }
     }
 
@@ -560,11 +630,17 @@ final class CampusSession {
              UndergraduateAuthServiceError.invalidSession,
              UndergraduateAuthServiceError.sessionRedirected,
              UndergraduateAuthServiceError.unexpectedStatusCode(401),
+             StudentInfoServiceError.authenticationRequired,
              StudentInfoServiceError.unexpectedStatusCode(401),
+             TimetableError.authenticationRequired,
              TimetableError.unexpectedStatusCode(401),
+             ExamError.authenticationRequired,
              ExamError.unexpectedStatusCode(401),
+             GradeError.authenticationRequired,
              GradeError.unexpectedStatusCode(401),
+             CreditProgressError.authenticationRequired,
              CreditProgressError.unexpectedStatusCode(401),
+             TrainingPlanError.authenticationRequired,
              TrainingPlanError.unexpectedStatusCode(401):
             true
         default:
@@ -581,17 +657,37 @@ final class CampusSession {
         lastRecoveryError = nil
     }
 
+    // A rejected session is independent of the periodic refresh schedule.
+    // Coalesce bursts without suppressing later attempts for the whole 50 minutes.
+    private func rememberRecoveryFailure(_ error: Error) {
+        var until = nextRefreshAt
+        if case WUSTLoginClientError.notAuthenticated = error {
+            until = min(until, .now.addingTimeInterval(30))
+        }
+        lastRecoveryError = (error, until)
+    }
+
+    func checkForegroundSession() async throws {
+        if session == nil {
+            _ = try await readySession()
+            return
+        }
+        try await request(replay: .readOnly) { current in
+            guard (try await current.ensureSession()).isSignedIn else {
+                throw WUSTLoginClientError.notAuthenticated
+            }
+            await updateCookies(using: current)
+        }
+    }
+
     func maintainWhileActive() async {
         if nextRefreshAt > .now, !Task.isCancelled, !closed {
-            if session == nil {
-                _ = try? await readySession()
-            } else {
-                try? await request { current in
-                    guard (try await current.ensureSession()).isSignedIn else {
-                        throw WUSTLoginClientError.notAuthenticated
-                    }
-                    await updateCookies(using: current)
-                }
+            do {
+                try await checkForegroundSession()
+            } catch {
+                #if DEBUG
+                LoginDiagnostics.record("foreground check failed \(LoginDiagnostics.failure(error))")
+                #endif
             }
         }
         while !Task.isCancelled, !closed {
@@ -609,12 +705,29 @@ final class CampusSession {
         }
     }
 
-    func close() {
+    func hasSavedTeachingPassword() throws -> Bool {
+        guard !closed else { throw CancellationError() }
+        let sync = LearningSync(studentID: studentID)
+        return try sync.credential(.zhihuishu) != nil || WUSTAccount.hasSavedPassword(studentID: studentID, in: context)
+            || sync.credential(.chaoxing) != nil
+    }
+
+    func teachingPasswordForZhihuishuAfterConsent() throws -> String? {
+        guard !closed else { throw CancellationError() }
+        let sync = LearningSync(studentID: studentID)
+        return try sync.credential(.zhihuishu)?.password ?? WUSTAccount.savedPassword(studentID: studentID, in: context)
+            ?? sync.credential(.chaoxing)?.password
+    }
+
+    func close(preservingZhihuishuConsent: Bool = false, preservingLearningSessions: Bool = false) {
         closed = true
+        zhihuishu.close(preservingConsent: preservingZhihuishuConsent, preservingSnapshot: preservingLearningSessions)
+        weLearn.close()
         recovery?.cancel()
-        siteRenewal?.task.cancel()
-        secondClassClient = nil
-        personalClient = nil
+        if !preservingLearningSessions, !LearningSync(studentID: studentID).enabled {
+            _ = LearningSessionStore<[ChaoxingCookie]>(service: "chaoxing", studentID: studentID).deleteSnapshot()
+        }
+        sites.close()
         if let client = abandonPendingVerificationNow() {
             Task { await client.cancelReAuthLogin() }
         }
@@ -622,57 +735,72 @@ final class CampusSession {
         profile.close()
         cookies = []
         shuttlePortalStore = nil
-        libraryClient = nil
         try? WUSTAccount.cacheSession([], studentID: studentID, in: context)
         if let client = session?.client { Task { try? await client.logout() } }
         session = nil
     }
 
     private func readySession(
-        allowRecovery: Bool = true,
         refresh: Bool = false,
         replacing rejectedClient: WUSTLoginClient? = nil,
-        teachingRejected: Bool = false,
-        forceCredential: Bool = false,
-        destination: SchoolLoginDestination = .teaching
+        forceCredential: Bool = false
     ) async throws -> AuthenticatedSession {
         try checkOpen()
         guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
-        if !allowRecovery, let libraryClient {
-            return AuthenticatedSession(client: libraryClient, renewedWithCredential: false)
+        if let pendingVerification, verificationSite == .teaching {
+            return try await resolveVerification(pendingVerification)
         }
-        if let pendingVerification { return try await resolveVerification(pendingVerification) }
         let replacingCurrent = rejectedClient != nil && session?.client === rejectedClient
         if let session, !refresh, !replacingCurrent { return session }
-        if replacingCurrent && teachingRejected { session = nil }
+        // Do not start a second credential flow over an active site verification.
+        if sites.isRenewing || pendingVerification != nil {
+            if let session, !replacingCurrent { return session }
+            throw WUSTLoginClientError.operationInProgress
+        }
+        if replacingCurrent {
+            session = nil
+            lastRecoveryError = nil
+        }
         if let recovery { return try await awaitRecovery(recovery) }
-        guard allowRecovery else { throw LibraryError.authenticationRequired }
-        if replacingCurrent { lastRecoveryError = nil }
-        if let lastRecoveryError, nextRefreshAt > .now { throw lastRecoveryError }
+        if let failure = lastRecoveryError, failure.until > .now {
+            #if DEBUG
+            LoginDiagnostics.record("teaching recovery deferred \(LoginDiagnostics.failure(failure.error))")
+            #endif
+            throw failure.error
+        }
 
         let task = Task {
             defer { recovery = nil }
             nextRefreshAt = .now.addingTimeInterval(Self.refreshInterval)
             do {
+                #if DEBUG
+                LoginDiagnostics.record("teaching recovery started forceCredential=\(forceCredential)")
+                #endif
                 let renewed = try await recover(
                     tryCachedTeachingSession: !refresh && rejectedClient == nil,
-                    forceCredential: forceCredential, destination: destination
+                    forceCredential: forceCredential, destination: .teaching
                 )
                 let snapshot = await cookieSnapshot(using: renewed.client)
                 try checkOpen()
                 if let snapshot { saveCookies(snapshot) }
                 session = renewed
                 lastRecoveryError = nil
+                #if DEBUG
+                LoginDiagnostics.record("teaching recovery succeeded credential=\(renewed.renewedWithCredential)")
+                #endif
                 return renewed
             } catch {
                 try checkOpen()
                 if case AuthServerCredentialError.accountFrozen = error { accountFrozen = true }
+                #if DEBUG
+                LoginDiagnostics.record("teaching recovery failed \(LoginDiagnostics.failure(error))")
+                #endif
                 // A network failure is transient: do not pin it as the reason the session is
                 // unavailable, or one dropped connection would block renewal for the whole
                 // refresh interval. The next request simply tries again.
                 if !Self.isCancellation(error), !(error is SecondaryVerificationRequired),
                    !Self.isNetworkFailure(error) {
-                    lastRecoveryError = error
+                    rememberRecoveryFailure(error)
                 }
                 throw error
             }
@@ -685,7 +813,7 @@ final class CampusSession {
         do {
             return try await task.value
         } catch is SecondaryVerificationRequired where Self.isManualRefresh {
-            guard let pendingVerification else { throw CancellationError() }
+            guard let pendingVerification, verificationSite == .teaching else { throw CancellationError() }
             return try await resolveVerification(pendingVerification)
         }
     }
@@ -724,7 +852,13 @@ final class CampusSession {
     /// outage this must not be retried or worked around: no fallback to another credential, no
     /// relaxed TLS policy, and the reason is remembered so the failure does not repeat silently.
     private static func isSecurityFailure(_ error: Error) -> Bool {
-        if case AuthServerCredentialError.accountFrozen = error { return true }
+        switch error {
+        case AuthServerCredentialError.accountFrozen, AuthServerLoginError.responseFailure(.unexpectedHost),
+             AuthServerPasskeyError.invalidRelyingParty, AuthServerPasskeyError.unexpectedRedirect,
+             WUSTLoginClientError.studentIDMismatch:
+            return true
+        default: break
+        }
         guard let urlError = error as? URLError else { return false }
         switch urlError.code {
         case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
@@ -750,6 +884,9 @@ final class CampusSession {
                 if Self.isNetworkFailure(error) { throw error }
                 // A certificate problem must end here; another credential would fail the same way.
                 if Self.isSecurityFailure(error) { throw error }
+                #if DEBUG
+                LoginDiagnostics.record("teaching cookie restore failed \(LoginDiagnostics.failure(error))")
+                #endif
                 cookieFailure = error
             }
         }
@@ -763,6 +900,9 @@ final class CampusSession {
             } catch {
                 if Self.isNetworkFailure(error) { throw error }
                 if Self.isSecurityFailure(error) { throw error }
+                #if DEBUG
+                LoginDiagnostics.record("teaching SSO exchange failed \(LoginDiagnostics.failure(error))")
+                #endif
                 cookieFailure = error
             }
         }
@@ -783,6 +923,9 @@ final class CampusSession {
             }
         }
         if let binding = silentBinding {
+            #if DEBUG
+            LoginDiagnostics.record("\(destination) passkey started")
+            #endif
             ShuttleDiagnostics.record("passkey authentication started")
             let candidate = try makeCampusLoginClient(username: studentID)
             var passkeyAuthenticated = false
@@ -802,30 +945,40 @@ final class CampusSession {
                 throw CancellationError()
             } catch {
                 if Self.isNetworkFailure(error) || Self.isSecurityFailure(error) { throw error }
+                #if DEBUG
+                LoginDiagnostics.record("\(destination) passkey failed signedIn=\(passkeyAuthenticated) \(LoginDiagnostics.failure(error))")
+                #endif
                 ShuttleDiagnostics.record("passkey recovery failed: signedIn=\(passkeyAuthenticated), type=\(String(reflecting: type(of: error))), code=\((error as NSError).code)")
                 // The key was accepted: a later teaching check failing does not make the
                 // sign-in incomplete, so no second factor is added on top of a valid passkey.
                 if !passkeyAuthenticated, let challenge = await candidate.pendingReAuthChallenge {
-                    throw try await hold(candidate, challenge: challenge,
+                    throw try await hold(candidate, destination: destination, challenge: challenge,
                                          isAutomaticOTPFailure: error is WUSTLoginClient.OTPVerificationError)
                 }
                 try? await candidate.logout()
-                if destination == .library || destination == .secondClass || destination == .personalCenter { throw error }
+                if destination != .teaching || passkeyAuthenticated { throw error }
                 cookieFailure = error
             }
         }
         try checkOpen()
-        guard let password = try WUSTAccount.savedPassword(studentID: studentID, in: context) else {
+        guard !savedPasswordRejected else { throw WUSTLoginClientError.notAuthenticated }
+        let localPassword = try WUSTAccount.savedPassword(studentID: studentID, in: context)
+        let fallback = destination == .chaoxing && localPassword == nil
+            ? try LearningSync(studentID: studentID).credential(.chaoxing)?.password : nil
+        guard let password = localPassword ?? fallback else {
             if Self.isTeachingSessionRejection(cookieFailure) { throw WUSTLoginClientError.notAuthenticated }
             throw cookieFailure
         }
+        #if DEBUG
+        LoginDiagnostics.record("\(destination) password authentication started")
+        #endif
         ShuttleDiagnostics.record("password authentication started after credential selection")
         let loggedIn = try await loginWithSavedPassword(password, destination: destination)
         return AuthenticatedSession(client: loggedIn, renewedWithCredential: true)
     }
 
     private func loginWithSavedPassword(_ password: String, destination: SchoolLoginDestination = .teaching) async throws -> WUSTLoginClient {
-        let limit = (destination == .library || destination == .secondClass || destination == .personalCenter) ? 1 : Self.maximumRenewalAttempts
+        let limit = destination == .teaching ? Self.maximumRenewalAttempts : 1
         for attempt in 1...limit {
             try checkOpen()
             let candidate = try makeCampusLoginClient(username: studentID)
@@ -839,7 +992,17 @@ final class CampusSession {
                 } onCancel: {
                     Task { try? await candidate.logout() }
                 }
-            } catch AuthServerCredentialError.invalidCredentials, WUSTLoginClientError.studentIDMismatch {
+            } catch AuthServerCredentialError.invalidCredentials {
+                savedPasswordRejected = true
+                #if DEBUG
+                LoginDiagnostics.record("\(destination) saved password rejected")
+                #endif
+                throw WUSTLoginClientError.notAuthenticated
+            } catch WUSTLoginClientError.studentIDMismatch {
+                savedPasswordRejected = true
+                #if DEBUG
+                LoginDiagnostics.record("\(destination) account mismatch after password login")
+                #endif
                 throw WUSTLoginClientError.notAuthenticated
             } catch where Self.isCancellation(error) {
                 throw CancellationError()
@@ -847,7 +1010,7 @@ final class CampusSession {
                 if Self.isNetworkFailure(error) || Self.isSecurityFailure(error) { throw error }
                 if let challenge = await candidate.pendingReAuthChallenge {
                     throw try await hold(
-                        candidate, challenge: challenge,
+                        candidate, destination: destination, challenge: challenge,
                         isAutomaticOTPFailure: error is WUSTLoginClient.OTPVerificationError
                     )
                 }
@@ -874,7 +1037,7 @@ final class CampusSession {
     /// Automatic callers stop at `SecondaryVerificationRequired`. A manual refresh can
     /// present the held challenge and wait for the same client.
     private func hold(
-        _ client: WUSTLoginClient, challenge: AuthServerReAuthChallenge, isAutomaticOTPFailure: Bool
+        _ client: WUSTLoginClient, destination: SchoolLoginDestination, challenge: AuthServerReAuthChallenge, isAutomaticOTPFailure: Bool
     ) async throws -> SecondaryVerificationRequired {
         try checkOpen()
         // Any earlier challenge (should not exist) is terminated so only one is ever pending.
@@ -899,10 +1062,11 @@ final class CampusSession {
         } else {
             ShuttleDiagnostics.record("automatic reauth stopped without OTP failure metadata")
         }
+        verificationSite = destination
         pendingVerification = model
         // A human step is in progress, not an error to remember: never let a stale
         // `SecondaryVerificationRequired` block later retries.
-        lastRecoveryError = nil
+        if destination == .teaching { lastRecoveryError = nil }
         return SecondaryVerificationRequired(isAutomaticOTPFailure: isAutomaticOTPFailure, automaticRecoveryFailure: failure)
     }
 
@@ -921,17 +1085,25 @@ final class CampusSession {
         // The generation stays "pending" until the snapshot is read, so no request starts a new
         // login in between and `abandon` can still find this model.
         do {
-            let snapshot = await cookieSnapshot(using: model.client)
+            try await CampusAuthentication.checkTeachingAccountIfAvailable(using: model.client, studentID: studentID)
+            let snapshot = verificationSite == .teaching ? await cookieSnapshot(using: model.client) : nil
             try checkOpen()
             guard pendingVerification === model, model.id == id else { return }
-            if let snapshot { saveCookies(snapshot) }
             let renewed = AuthenticatedSession(client: model.client, renewedWithCredential: true)
-            session = renewed
+            guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
+            if verificationSite == .teaching {
+                if let snapshot { saveCookies(snapshot) }
+                session = renewed
+                lastRecoveryError = nil
+            } else {
+                try sites.install(model.client, for: verificationSite)
+            }
             pendingVerification = nil
-            lastRecoveryError = nil
             verificationWaiters.finish(.success(renewed))
         } catch {
             guard pendingVerification === model else { return }
+            pendingVerification = nil
+            if case AuthServerCredentialError.accountFrozen = error { accountFrozen = true }
             verificationWaiters.finish(.failure(error))
         }
     }
@@ -967,6 +1139,15 @@ final class CampusSession {
         return model.client
     }
 
+    /// SMS sign-in may start with a phone number. Only after fetching the real
+    /// profile can WF import that session under the verified student ID.
+    static func bindSMSClient(_ client: WUSTLoginClient, studentID: String) async throws -> WUSTLoginClient {
+        let snapshot = try await client.withSchoolSession { session in
+            (session.configuration.httpCookieStorage?.cookies ?? []).compactMap(CampusCookie.init)
+        }
+        return try await CampusWebSession().restore(cookies: snapshot, studentID: studentID, exchangeTicket: false)
+    }
+
     private func cookieSnapshot(using client: WUSTLoginClient) async -> [CampusCookie]? {
         try? await client.withSchoolSession { session in
             (session.configuration.httpCookieStorage?.cookies ?? []).compactMap(CampusCookie.init)
@@ -997,7 +1178,7 @@ final class CampusSession {
         }
         try checkOpen()
         guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
-        libraryClient = candidate
+        try sites.install(candidate, for: .library)
         await updateLibrarySession(using: candidate)
         try checkOpen()
     }
@@ -1005,7 +1186,8 @@ final class CampusSession {
     /// The reader state belongs to this account and is restored only for library reads.
     /// A successful business response is still required before refreshing the snapshot.
     private func restoreLibraryIfNeeded(using client: WUSTLoginClient) async throws {
-        guard libraryClient == nil else { return }
+        try checkOpen()
+        guard sites.client(for: .library) == nil, session?.client === client else { return }
         let saved = cookies.filter(\.isLibraryCookie)
         guard !saved.isEmpty else { return }
         try await client.withSchoolSession { session in
@@ -1017,12 +1199,12 @@ final class CampusSession {
             }
         }
         try checkOpen()
-        guard libraryClient == nil, session?.client === client else { throw CancellationError() }
+        guard sites.client(for: .library) == nil, session?.client === client else { throw CancellationError() }
     }
 
     private func updateLibrarySession(using client: WUSTLoginClient) async {
         guard let snapshot = await cookieSnapshot(using: client), !closed,
-              (libraryClient ?? session?.client) === client else { return }
+              (sites.client(for: .library) ?? session?.client) === client else { return }
         saveLibraryCookies(snapshot)
     }
 

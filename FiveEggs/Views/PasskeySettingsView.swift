@@ -75,7 +75,7 @@ struct PasskeySettingsView: View {
         .sheet(item: $operation, onDismiss: load) { operation in
             if let review {
                 ReviewSecurityVerificationView(review: review,
-                                               purpose: operation == .remove ? "移除演示密钥" : "登记演示密钥",
+                                               purpose: operation == .remove ? String(localized: "移除演示密钥") : String(localized: "登记演示密钥"),
                                                removing: operation == .remove) {
                     if operation == .remove { review.removePasskey() }
                     else { review.passkeyConfigured = true }
@@ -102,12 +102,12 @@ struct PasskeySettingsView: View {
             defer { context.invalidate(); verifyingBiometrics = false }
             context.localizedFallbackTitle = ""
             guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
-                issue = "设备生物识别暂不可用，请先在系统设置中配置。"
+                issue = String(localized: "设备生物识别暂不可用，请先在系统设置中配置。")
                 return
             }
             do {
                 guard try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                                                       localizedReason: "验证身份以启用生物识别登录") else { return }
+                                                       localizedReason: String(localized: "验证身份以启用生物识别登录")) else { return }
                 try Task.checkCancellation()
                 if let review {
                     guard review.passkeyConfigured else { return }
@@ -120,7 +120,7 @@ struct PasskeySettingsView: View {
             } catch is CancellationError {
             } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
             } catch {
-                issue = "生物识别验证未通过，尚未启用。"
+                issue = String(localized: "生物识别验证未通过，尚未启用。")
             }
         }
     }
@@ -140,6 +140,6 @@ struct PasskeySettingsView: View {
             label = try SchoolPasskey.label(studentID: studentID)
             biometricEnabled = configured && mode?.isSilent == true && LoginBiometrics.isEnabled(for: studentID)
             issue = nil
-        } catch { issue = "无法读取本机密钥关联，请重试。" }
+        } catch { issue = String(localized: "无法读取本机密钥关联，请重试。") }
     }
 }

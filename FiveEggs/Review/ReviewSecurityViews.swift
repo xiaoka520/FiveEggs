@@ -31,7 +31,11 @@ struct ReviewOTPSettingsView: View {
                 Label(review.tokenConfigured ? "已配置演示安全令牌" : "尚未配置演示安全令牌",
                       systemImage: review.tokenConfigured ? "checkmark.shield" : "key")
                 if review.tokenConfigured {
-                    LabeledContent("演示动态口令", value: "123456").monospaced()
+                    NavigationLink("演示动态口令") {
+                        OTPViewer(source: .review)
+                            .navigationTitle("演示动态口令")
+                            .fiveEggsInlineTitle()
+                    }
                     Button("体验令牌验证") { verifies = true }
                     TwoTapConfirmationButton("删除本机令牌", confirmation: "再次点击确认删除", role: .destructive) {
                         review.tokenConfigured = false
@@ -46,7 +50,7 @@ struct ReviewOTPSettingsView: View {
         .fiveEggsSettingsForm()
         .navigationTitle("安全令牌（OTP）")
         .sheet(isPresented: $verifies) {
-            ReviewSecurityVerificationView(review: review, purpose: "配置或验证安全令牌") {
+            ReviewSecurityVerificationView(review: review, purpose: String(localized: "配置或验证安全令牌")) {
                 review.tokenConfigured = true
             }
         }
@@ -72,9 +76,9 @@ struct ReviewPasskeyLoginView: View {
                         defer { context.invalidate(); busy = false }
                         do {
                             guard try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                                                                   localizedReason: "验证身份以体验演示登录") else { return }
-                            result = "演示登录成功"
-                        } catch { result = "验证未完成，未登录。" }
+                                                                   localizedReason: String(localized: "验证身份以体验演示登录")) else { return }
+                            result = String(localized: "演示登录成功")
+                        } catch { result = String(localized: "验证未完成，未登录。") }
                     }
                 } label: {
                     Image(systemName: LoginBiometrics.symbol).font(.system(size: 30)).frame(width: 52, height: 52)

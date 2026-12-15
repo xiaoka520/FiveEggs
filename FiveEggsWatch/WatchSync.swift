@@ -35,7 +35,7 @@ final class WatchSync: NSObject, WCSessionDelegate {
         guard connection.activationState == .activated else {
             if manual {
                 pendingManualRefresh = true
-                refreshMessage = "正在连接 iPhone"
+                refreshMessage = String(localized: "正在连接 iPhone")
             }
             return
         }
@@ -50,9 +50,9 @@ final class WatchSync: NSObject, WCSessionDelegate {
         do {
             try connection.updateApplicationContext(request)
             lastRequestAt = .now
-            if manual { refreshMessage = connection.isReachable ? "已请求 iPhone 刷新" : "连接 iPhone 后刷新" }
+            if manual { refreshMessage = connection.isReachable ? String(localized: "已请求 iPhone 刷新") : String(localized: "连接 iPhone 后刷新") }
         } catch {
-            if manual { refreshMessage = "暂时无法发起同步" }
+            if manual { refreshMessage = String(localized: "暂时无法发起同步") }
         }
         if connection.isReachable {
             // An interactive message from a Watch app can wake the paired iPhone app.
