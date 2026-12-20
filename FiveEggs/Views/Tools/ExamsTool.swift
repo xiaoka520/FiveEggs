@@ -16,16 +16,16 @@ struct ExamsTool: View {
     var body: some View {
         VStack(spacing: 0) {
             AcademicFilterBar {
-                CachedToolQuery(key: "exams.options", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() } ?? ReviewSamples.examOptions }) { options in
+                CachedToolQuery(key: "exams.options.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() } ?? ReviewSamples.examOptions }) { options in
                     HStack(spacing: 8) {
                         AcademicFilterMenu(
-                            title: "学期", allTitle: nil,
+                            title: "学期", systemImage: "calendar", allTitle: nil,
                             options: Array(options.terms),
                             id: \.id, name: \.name, selection: $term
                         )
                         if !options.categories.isEmpty {
                             AcademicFilterMenu(
-                                title: "考试类别", allTitle: nil,
+                                title: "考试类别", systemImage: "line.3.horizontal.decrease", allTitle: nil,
                                 options: options.categories.map { option in
                                     option.id.isEmpty ? ExamOption(id: option.id, name: "全部") : option
                                 },
@@ -33,9 +33,13 @@ struct ExamsTool: View {
                             )
                         }
                     }
-                    .onAppear {
+                    .onChange(of: options.terms, initial: true) {
                         hasNoTerms = options.terms.isEmpty
-                        if term.isEmpty { term = options.selectedTermID ?? options.terms.first?.id ?? "" }
+                        if term.isEmpty || !options.terms.contains(where: { $0.id == term }) {
+                            term = options.selectedTermID ?? options.terms.first?.id ?? ""
+                        }
+                    }
+                    .onAppear {
                         if category.isEmpty { category = options.selectedCategoryID ?? "" }
                     }
                 }
@@ -300,6 +304,7 @@ private struct ExamBoardContent: View {
 
 /// 考试季进度：还剩几场 + 一串格子，每考完一场点亮一格
 private struct ExamSeasonHeader: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let finished: Int
     let total: Int
 
@@ -307,7 +312,10 @@ private struct ExamSeasonHeader: View {
         let remaining = total - finished
         let headline = remaining > 0 ? String(localized: "还剩 \(remaining) 场") : String(localized: "全部考完了")
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            layout {
                 Text(headline)
                     .font(.title2.weight(.bold))
                 Text("共 \(total) 场")
@@ -352,6 +360,9 @@ private struct ExamTicket: View {
 }
 
 private struct ExamTicketFace: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.appPalette) private var palette
     let exam: ExamEntry
     let now: Date
@@ -379,17 +390,18 @@ private struct ExamTicketFace: View {
         .compositingGroup()
         .shadow(color: Color.black.opacity(isFinished ? 0 : 0.07), radius: 10, x: 0, y: 4)
         .overlay(alignment: .topTrailing) {
-            if isFinished {
+            if isFinished && !typeSize.isAccessibilitySize {
                 ExamDoneStamp()
                     .padding(.top, 14)
                     .padding(.trailing, 14)
             }
         }
-        .opacity(isFinished ? 0.6 : 1)
+        .opacity(isFinished && contrast != .increased ? (scheme == .dark ? 0.9 : 0.8) : 1)
     }
 }
 
 private struct ExamTicketHead: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let exam: ExamEntry
     let now: Date
     let prominent: Bool
@@ -397,18 +409,21 @@ private struct ExamTicketHead: View {
     @ScaledMetric(relativeTo: .largeTitle) private var countdownSize: CGFloat = 44
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
             VStack(alignment: .leading, spacing: 8) {
                 Text(exam.course)
                     .font(prominent ? Font.title3.weight(.bold) : Font.headline)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                 if let timing = exam.timing {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(timing.dateText)
                             .font(.subheadline.weight(.semibold))
                         if let clock = timing.clockText {
-                            Text(clock)
+                            Text(typeSize.isAccessibilitySize ? clock.replacingOccurrences(of: " – ", with: "–") : clock)
                                 .font(.subheadline)
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
@@ -422,9 +437,15 @@ private struct ExamTicketHead: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Spacer(minLength: 8)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            if typeSize.isAccessibilitySize, exam.timing?.phase(at: now) == .finished {
+                Text("已结束").font(.caption)
+            }
             if let timing = exam.timing, timing.phase(at: now) != .finished {
-                if prominent {
+                if typeSize.isAccessibilitySize {
+                    let countdown = timing.countdown(at: now)
+                    Text("\(countdown.value) \(countdown.unit)").font(.headline).foregroundStyle(.tint)
+                } else if prominent {
                     let countdown = timing.countdown(at: now)
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(countdown.value)
@@ -449,22 +470,26 @@ private struct ExamTicketHead: View {
 
 /// 票根：校区、考场靠左，座位号像登机牌一样放在最右边
 private struct ExamTicketStub: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let exam: ExamEntry
     let prominent: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
             if let campus = exam.campus {
                 ExamStubField(label: "校区", value: campus, prominent: prominent)
             }
             if let location = exam.location {
                 ExamStubField(label: "考场", value: location, prominent: prominent)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if exam.seat != nil {
+            } else if exam.seat != nil && !typeSize.isAccessibilitySize {
                 Spacer(minLength: 0)
             }
             if let seat = exam.seat {
-                ExamStubField(label: "座位", value: seat, prominent: prominent, isSeat: true)
+                ExamStubField(label: "座位", value: seat, prominent: prominent, isSeat: !typeSize.isAccessibilitySize)
                     .frame(minWidth: 44, alignment: .trailing)
             }
         }
@@ -473,6 +498,8 @@ private struct ExamTicketStub: View {
 }
 
 private struct ExamStubField: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     let label: LocalizedStringKey
     let value: String
     let prominent: Bool
@@ -482,12 +509,12 @@ private struct ExamStubField: View {
         VStack(alignment: isSeat ? .trailing : .leading, spacing: 3) {
             Text(label)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(prominent ? Color.white.opacity(0.75) : Color.secondary)
+                .foregroundStyle(prominent ? Color.white.opacity(contrast == .increased ? 1 : 0.75) : Color.secondary)
             Text(value)
                 .font(isSeat ? Font.system(.title2, design: .rounded).weight(.heavy) : Font.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(prominent ? Color.white : (isSeat ? Color.accentColor : Color.primary))
-                .lineLimit(2)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .minimumScaleFactor(0.75)
                 .multilineTextAlignment(isSeat ? .trailing : .leading)
         }

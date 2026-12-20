@@ -376,6 +376,7 @@
 "退出物联网设备账户" = "Sign Out of Your IoT Device Account";
 "退出物联网设备账户失败，请重试。" = "Couldn’t sign out of your IoT device account. Please try again.";
 "选择学期" = "Select Term";
+"点按选择教学周，右键切换学期" = "Click to select a week, right-click to change terms";
 "选择常用洗衣房" = "Choose a Preferred Laundry Room";
 "选择洗衣房" = "Select Laundry Room";
 "通知来源" = "Source";
@@ -730,7 +731,9 @@
 "登记演示密钥后，可手动开启生物识别，验证成功后进入「体验通行密钥登录」。此验证使用设备真实的 Face ID 或 Touch ID；未配置生物识别时会提示不可用。" = "After registering a demo passkey, enable biometric sign-in and verify your identity to try passkey sign-in. This uses your device’s Face ID or Touch ID. If neither is set up, you’ll see an availability message.";
 "安全令牌（OTP）支持演示配置、验证和删除，不保存真实种子。" = "Try setting up, verifying, and removing a security token (OTP). The demo doesn’t save a real OTP secret.";
 "设置与退出" = "Settings and Sign-Out";
-"顶部「退出演示」返回登录页，清除本次演示设置。正常校园服务仍需自己的学校账号。" = "Tap Exit Demo at the top to clear the demo settings and return to sign-in. You’ll need your own university account to use campus services.";
+"在「我」页面点击「退出登录」并确认，即可返回登录页并清除本次演示设置。正常校园服务仍需自己的学校账号。" = "In Me, tap Sign Out and confirm to clear the demo settings and return to sign-in. You’ll need your own university account to use campus services.";
+"演示账号" = "Demo Account";
+"查看演示说明" = "View the demo guide";
 "演示说明" = "Demo Guide";
 "打开iCloud同步" = "Enable iCloud Sync";
 "使用同一 Apple 账户的设备之间同步下面的内容。新设备仍需登录校园账号。" = "Sync the following items across devices signed in to the same Apple Account. You still need to sign in to your campus account on new devices.";
@@ -1429,3 +1432,9 @@
 "成绩页面超过大小限制。" = "The grades page exceeded the size limit.";
 "考试安排页面超过大小限制。" = "The exam schedule page exceeded the size limit.";
 "个人中心响应超过大小限制。" = "The personal center response exceeded the size limit.";
+"开始节次" = "Start period";
+"结束节次" = "End period";
+"时间，%@" = "Time, %@";
+"分类达标 %lld/%lld" = "Categories met: %lld/%lld";
+"%@ · %lld 门" = "%@ · Courses: %lld";
+"成绩 %@ · 绩点 %@" = "Grade: %@ · Grade points: %@";

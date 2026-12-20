@@ -164,6 +164,7 @@ struct LicensesView: View {
 
 /// 系统设置风格的彩色圆角小图标
 struct SettingsIcon: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 29
 
     private let symbol: String
@@ -179,7 +180,7 @@ struct SettingsIcon: View {
             .font(.system(size: side * 0.5, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: side, height: side)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: side * 0.26, style: .continuous))
+            .background((contrast == .increased ? Color.black : tint).gradient, in: RoundedRectangle(cornerRadius: side * 0.26, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -291,7 +292,7 @@ struct SpinningAppIcon: View {
     private static let tapSpeed = 900.0   // 度/秒
 
     var body: some View {
-        TimelineView(.animation(paused: !motion.isCoasting)) { timeline in
+        TimelineView(.animation(paused: reduceMotion || !motion.isCoasting)) { timeline in
             AppIcon3D(artwork: Self.artwork, size: size, yaw: motion.yaw, pitch: motion.pitch)
                 .onChange(of: timeline.date) { _, now in
                     motion.step(to: now)
@@ -308,13 +309,17 @@ struct SpinningAppIcon: View {
             motion.spin(by: location.x < center ? -Self.tapSpeed : Self.tapSpeed)
         }
         .gesture(drag)
+        .allowsHitTesting(!reduceMotion)
+        .onChange(of: reduceMotion) { _, reduced in
+            if reduced { motion = IconMotion() }
+        }
         .onChange(of: isDragging) { _, dragging in
             if !dragging { motion.endDragIfNeeded() }
         }
         #if !os(visionOS)
         .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: motion.landings)
         #endif
-        .task { await playIntro() }
+        .task(id: reduceMotion) { await playIntro() }
         .accessibilityHidden(true)
     }
 

@@ -225,17 +225,21 @@ private struct LibraryLoanInfo: Identifiable {
 }
 
 private struct LibraryLoanRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let loan: LibraryLoanInfo
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(loan.title)
                     .font(.body.weight(.medium))
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 LibraryMetaRow(items: [loan.author, loan.location].compactMap { $0 })
             }
-            Spacer(minLength: 8)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
             LibraryDueBadge(date: loan.dueDate, raw: loan.dueText)
         }
         .padding(.vertical, 2)
@@ -245,17 +249,18 @@ private struct LibraryLoanRow: View {
 
 /// 剩余天数是主信息，日期是辅助；超期和三天内标红，一周内标橙
 private struct LibraryDueBadge: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let date: Date?
     let raw: String?
 
     var body: some View {
         if let date {
             let status = LibraryDates.countdown(LibraryDates.daysUntil(date))
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                 Text(status.text)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(status.tone)
+                    .foregroundStyle(AcademicInk(tint: status.tone))
                 Text("\(LibraryDates.shortText(date)) 应还")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -769,14 +774,7 @@ private struct LibraryMetaRow: View {
     let items: [String]
 
     var body: some View {
-        if !items.isEmpty {
-            HStack(spacing: 10) {
-                ForEach(items.indices, id: \.self) { Text(items[$0]) }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-        }
+        AcademicMetaRow(items: items)
     }
 }
 

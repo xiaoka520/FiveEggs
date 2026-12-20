@@ -102,8 +102,8 @@ struct SecondaryVerificationView: View {
         }
         // Deliberately not cancelled on background: the user must switch to the authenticator,
         // WeCom or Messages to read the code, which backgrounds the app on iOS.
-        .animation(.snappy, value: model.stage)
-        .animation(.snappy, value: model.method)
+        .animation(reduceMotion ? nil : .snappy, value: model.stage)
+        .animation(reduceMotion ? nil : .snappy, value: model.method)
         #if !os(visionOS)
         .sensoryFeedback(.error, trigger: model.error) { _, newValue in newValue != nil }
         #endif
@@ -265,8 +265,8 @@ struct SecondaryVerificationView: View {
         VerificationCodeEntry(title: "6 位验证码", code: codeBinding) {
             sendCodeButton.frame(maxWidth: 120)
         }
-        .keyframeAnimator(initialValue: CGFloat.zero, trigger: model.error) { row, offset in
-            row.offset(x: offset)
+        .keyframeAnimator(initialValue: CGFloat.zero, trigger: model.error) { [reduceMotion] row, offset in
+            row.offset(x: reduceMotion ? 0 : offset)
         } keyframes: { _ in
             LinearKeyframe(-16, duration: 0.05); LinearKeyframe(16, duration: 0.08)
             LinearKeyframe(-10, duration: 0.07); LinearKeyframe(10, duration: 0.07)
@@ -319,7 +319,7 @@ struct SecondaryVerificationView: View {
         }
         .buttonStyle(.bordered)
         .disabled(model.isBusy || model.cooldown(for: model.method) > 0)
-        .animation(.snappy, value: model.cooldown(for: model.method))
+        .animation(reduceMotion ? nil : .snappy, value: model.cooldown(for: model.method))
     }
 
     @ViewBuilder
@@ -615,6 +615,7 @@ private struct VerificationInputRow<Field: View>: View {
 }
 
 private struct SecondaryVerificationButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appPalette) private var palette
     let isLoading: Bool
     let isActive: Bool
@@ -627,7 +628,7 @@ private struct SecondaryVerificationButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity, minHeight: 52)
             .background { shape.fill(palette.buttonFill) }
             .opacity(isActive ? 1 : 0.45)
-            .animation(.snappy(duration: 0.2)) { $0.scaleEffect(configuration.isPressed ? 0.97 : 1) }
+            .animation(.snappy(duration: 0.2)) { $0.scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1) }
             .geometryGroup()
     }
 }

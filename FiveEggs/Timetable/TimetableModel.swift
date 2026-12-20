@@ -21,6 +21,10 @@ final class TimetableModel {
     private var timetable: Timetable?
     private var requestID: UUID?
     private var didFetchTerms = false
+    private var lastLoadDay: AcademicDate?
+    // The portal may offer a future term while its date-based calendar still describes this one.
+    private var portalTermID: String?
+    private var previousCalendarStart: AcademicDate?
     private var lastFetchedTermID: String?
     private(set) var calendar: TeachingCalendar?
     private(set) var problem: Problem?
@@ -184,6 +188,9 @@ final class TimetableModel {
         store.invalidate()
         cacheRestoreTask?.cancel()
         termList = nil
+        portalTermID = nil
+        previousCalendarStart = nil
+        lastLoadDay = nil
         didFetchTerms = false
     }
 
@@ -195,7 +202,7 @@ final class TimetableModel {
         let previousSelection = selectionVersion
         var version = previousSelection
         try await store.apply(cloud, expected: expected, checkActive: checkActive) { terms in
-            if replaceTerms(terms) { version = selectionVersion }
+            if replaceTerms(retainingActiveTerm(terms)) { version = selectionVersion }
         }
         guard version == selectionVersion, requestID == nil else { return }
         try await showCachedSchedule(expectedVersion: version, expectedCache: expected, checkActive: checkActive)
@@ -216,6 +223,45 @@ final class TimetableModel {
         timetable = nil
         calendar = nil
         week = 1
+    }
+
+    // Only advance one semester. The portal can list several future years in either order.
+    private static func successor(of id: String) -> String? {
+        let parts = id.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, let year = Int(parts[0]),
+              Int(parts[1]) == year + 1 else { return nil }
+        switch parts[2] {
+        case "1": return "\(year)-\(year + 1)-2"
+        case "2": return "\(year + 1)-\(year + 2)-1"
+        default: return nil
+        }
+    }
+
+    private func retainingActiveTerm(_ list: AcademicTermList) -> AcademicTermList {
+        guard let active = termList?.selectedTermID, list.terms.contains(where: { $0.id == active }) else {
+            if list.selectedTermID == nil, list.terms.count == 1 {
+                return AcademicTermList(terms: list.terms, selectedTermID: list.terms.first?.id)
+            }
+            return list
+        }
+        if let proposed = list.selectedTermID, Self.successor(of: active) != proposed,
+           Self.successor(of: proposed) != active { return list }
+        return AcademicTermList(terms: list.terms, selectedTermID: active)
+    }
+
+    private func nextTerm(after schedule: Timetable, calendar: TeachingCalendar?, today: AcademicDate?) -> AcademicTerm? {
+        guard isCurrentTerm, let calendar, let today,
+              let id = Self.successor(of: schedule.term.id),
+              let next = terms.first(where: { $0.id == id }) else { return nil }
+        let meetings = schedule.meetings + customMeetings(termID: schedule.term.id)
+        var last: AcademicDate?
+        for meeting in meetings where !meeting.sections.isEmpty {
+            guard let week = meeting.weeks.max(),
+                  let date = try? calendar.date(inWeek: week, on: meeting.weekday) else { return nil }
+            last = max(last ?? date, date)
+        }
+        guard let last, today > last else { return nil }
+        return next
     }
 
     @discardableResult
@@ -316,7 +362,9 @@ final class TimetableModel {
     func load(refresh: Bool = false) async {
         await cacheRestoreTask?.value
         guard !Task.isCancelled, !isLoading else { return }
-        if !refresh && problem == nil && didFetchTerms && lastFetchedTermID == selectedTerm?.id { return }
+        let today = try? AcademicDate(date: clock(.now))
+        let newDay = lastLoadDay != today
+        if !refresh && !newDay && problem == nil && didFetchTerms && lastFetchedTermID == selectedTerm?.id { return }
 
         if refresh { retryFailedRecovery() }
 
@@ -335,11 +383,13 @@ final class TimetableModel {
 
         do {
             var refreshProblem: Problem?
-            if !didFetchTerms || refresh {
+            if !didFetchTerms || refresh || newDay {
                 do {
-                    let list = try await fetchTerms()
+                    let incoming = try await fetchTerms()
                     if let cacheToken, await cache?.state().generation != cacheToken.generation { return }
                     guard requestID == id, !Task.isCancelled else { return }
+                    let list = retainingActiveTerm(incoming)
+                    portalTermID = incoming.selectedTermID ?? list.selectedTermID
                     let changed = replaceTerms(list, keeping: id)
                     version = selectionVersion
                     didFetchTerms = true
@@ -387,9 +437,18 @@ final class TimetableModel {
             // The calendar endpoint is date-based and cannot be scoped to a different term.
             let isSameTerm = timetable?.term.id == term.id
             var updatedCalendar = isCurrentTerm && isSameTerm ? calendar : nil
-            if isCurrentTerm {
+            if isCurrentTerm && portalTermID == term.id {
                 do {
-                    updatedCalendar = try await fetchCalendar()
+                    let fetched = try await fetchCalendar()
+                    if updatedCalendar == nil, previousCalendarStart == nil,
+                       let previous = terms.first(where: { Self.successor(of: $0.id) == term.id }) {
+                        let prior = await store.schedule(previous.id)
+                        guard stillSelected() else { return }
+                        previousCalendarStart = prior?.calendar?.firstMonday
+                    }
+                    if fetched.firstMonday != previousCalendarStart {
+                        updatedCalendar = fetched
+                    }
                 } catch WUSTLoginClientError.notAuthenticated {
                     #if DEBUG
                     LoginDiagnostics.record("timetable calendar requires sign-in")
@@ -417,6 +476,7 @@ final class TimetableModel {
             calendar = updatedCalendar
             problem = refreshProblem
             lastFetchedTermID = term.id
+            lastLoadDay = today
             if await store.save(CachedSchedule(timetable: result, calendar: updatedCalendar), expected: cacheToken) {
                 didUpdateCache = true
             }
@@ -428,6 +488,37 @@ final class TimetableModel {
                 week = currentWeek
             } else {
                 week = min(week, weekCount)
+            }
+
+            guard refreshProblem == nil,
+                  let next = nextTerm(after: result, calendar: updatedCalendar, today: today) else { return }
+            let candidate = try await fetchTimetable(next)
+            guard stillSelected(), candidate.term.id == next.id,
+                  (candidate.meetings + customMeetings(termID: next.id)).contains(where: {
+                      !$0.sections.isEmpty && $0.weeks.contains(where: { $0 > 0 })
+                  }) else { return }
+
+            // Never assign the previous semester's dates to early-published courses.
+            var nextCalendar: TeachingCalendar?
+            if portalTermID == next.id {
+                let fetched = try? await fetchCalendar()
+                if fetched?.firstMonday != updatedCalendar?.firstMonday { nextCalendar = fetched }
+            }
+            if let cacheToken, await cache?.state().generation != cacheToken.generation { return }
+            guard stillSelected(), nextTerm(after: result, calendar: updatedCalendar, today: today)?.id == next.id else { return }
+            let advanced = AcademicTermList(terms: terms, selectedTermID: next.id)
+            previousCalendarStart = updatedCalendar?.firstMonday
+            chosenTermID = nil
+            replaceTerms(advanced, keeping: id)
+            version = selectionVersion
+            timetable = candidate
+            calendar = nextCalendar
+            lastFetchedTermID = next.id
+            week = self.currentWeek(at: now) ?? visibleTimetable?.meetings.flatMap(\.weeks).filter { $0 > 0 }.min() ?? 1
+            if await store.save(CachedSchedule(timetable: candidate, calendar: nextCalendar), expected: cacheToken),
+               requestID == id, selectionVersion == version {
+                didUpdateCache = true
+                _ = await store.save(advanced, expected: cacheToken)
             }
         } catch is SecondaryVerificationRequired {
             return

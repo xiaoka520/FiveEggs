@@ -96,3 +96,26 @@ extension View {
         #endif
     }
 }
+
+struct AccessibleDetailLayout: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        if size.isAccessibilitySize {
+            content.labeledContentStyle(StackedDetailStyle())
+        } else {
+            content
+        }
+    }
+
+    private struct StackedDetailStyle: LabeledContentStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            VStack(alignment: .leading, spacing: 4) {
+                configuration.label.labelStyle(.titleOnly).font(.caption).foregroundStyle(.secondary)
+                configuration.content.font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}

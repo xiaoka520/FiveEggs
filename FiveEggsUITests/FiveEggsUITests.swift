@@ -34,6 +34,26 @@ final class FiveEggsUITests: XCTestCase {
     }
 
     @MainActor
+    func testLoginErrorExposesAccessibleMessage() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        let password = app.secureTextFields["login.password"]
+        password.tap()
+        password.typeText("incorrect-demo-password")
+        let agreement = app.buttons["同意用户服务协议及隐私政策"]
+        if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
+        app.buttons["login.submit"].tap()
+        let error = app.descendants(matching: .any)["login.error"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertEqual(error.label, "演示账户密码有误。")
+    }
+
+    @MainActor
     func testPasswordRecoveryOpensFromLoginFooter() {
         let app = XCUIApplication()
         app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
@@ -143,8 +163,14 @@ final class FiveEggsUITests: XCTestCase {
         account.tap()
         account.typeText("fiveeggs-review")
         enterReviewPassword(in: app)
-
+        XCTAssertFalse(app.staticTexts["演示模式"].exists)
+        XCTAssertFalse(app.buttons["退出演示"].exists)
         app.buttons["我"].tap()
+        let badge = app.buttons["演示账号"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 5))
+        badge.tap()
+        XCTAssertTrue(app.navigationBars["演示说明"].waitForExistence(timeout: 5))
+        app.buttons["关闭"].tap()
         app.buttons["设置"].tap()
         let cloudSettings = app.buttons["iCloud 同步"]
         for _ in 0..<3 where !cloudSettings.isHittable { app.swipeUp() }
@@ -187,7 +213,7 @@ final class FiveEggsUITests: XCTestCase {
         let agreement = app.buttons["同意用户服务协议及隐私政策"]
         if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
         app.buttons["login.submit"].tap()
-        XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["我"].waitForExistence(timeout: 10))
     }
 
     #if os(iOS)
@@ -412,7 +438,7 @@ final class FiveEggsUITests: XCTestCase {
         let agreement = app.buttons["同意用户服务协议及隐私政策"]
         if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
         app.buttons["login.submit"].tap()
-        XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["我"].waitForExistence(timeout: 10))
         app.buttons["我"].tap()
         app.buttons["设置"].tap()
         XCTAssertTrue(app.buttons["学校通行密钥"].waitForExistence(timeout: 5))
@@ -471,7 +497,7 @@ final class FiveEggsUITests: XCTestCase {
         let agreement = app.buttons["同意用户服务协议及隐私政策"]
         if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
         app.buttons["login.submit"].tap()
-        XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["我"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["课表"].waitForExistence(timeout: 5))
         captureStoreScreenshot(app, name: "01-课表")
         app.buttons["工具"].tap()

@@ -136,6 +136,7 @@ extension View {
 }
 
 private struct AcademicCardModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
     let padding: CGFloat
     let radius: CGFloat
     let glow: Color?
@@ -148,7 +149,10 @@ private struct AcademicCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(Color.fiveEggsSecondarySystemGroupedBackground)
                     .overlay {
-                        if let glow {
+                        if contrast == .increased {
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.55))
+                        } else if let glow {
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .fill(RadialGradient(
                                     colors: [glow.opacity(0.18), glow.opacity(0)],
@@ -162,13 +166,14 @@ private struct AcademicCardModifier: ViewModifier {
 
 /// 卡片里的行、票根等可点元素：按下时轻微收缩，替代 List 的高亮
 struct AcademicPressableStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Color.primary)
             .contentShape(Rectangle())
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.75 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -182,14 +187,18 @@ struct AcademicHairline: View {
 }
 
 struct AcademicSectionHeader: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     var detail: String? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+        layout {
             Text(LocalizedStringKey(title))
                 .font(.title3.weight(.bold))
-            Spacer(minLength: 8)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
             if let detail {
                 Text(detail)
                     .font(.subheadline)
@@ -234,6 +243,7 @@ struct AcademicEmptyState: View {
 
 /// 两列等高网格：同一行的两张卡片自动拉成一样高
 struct AcademicTwoColumnGrid<Item, Cell: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let items: [Item]
     private let spacing: CGFloat
     private let cell: (Item) -> Cell
@@ -245,14 +255,20 @@ struct AcademicTwoColumnGrid<Item, Cell: View>: View {
     }
 
     var body: some View {
-        Grid(horizontalSpacing: spacing, verticalSpacing: spacing) {
-            ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { start in
-                GridRow {
-                    cell(items[start])
-                    if start + 1 < items.count {
-                        cell(items[start + 1])
-                    } else {
-                        Color.clear.frame(height: 0)
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: spacing) {
+                ForEach(items.indices, id: \.self) { cell(items[$0]) }
+            }
+        } else {
+            Grid(horizontalSpacing: spacing, verticalSpacing: spacing) {
+                ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { start in
+                    GridRow {
+                        cell(items[start])
+                        if start + 1 < items.count {
+                            cell(items[start + 1])
+                        } else {
+                            Color.clear.frame(height: 0)
+                        }
                     }
                 }
             }
@@ -274,50 +290,64 @@ struct AcademicFilterBar<Content: View>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) { content }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.top, 4)
         }
-        .background(.bar, ignoresSafeAreaEdges: [])
-        .overlay(alignment: .bottom) { AcademicHairline() }
     }
 }
 
 struct AcademicChipLabel: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     let text: String
     var systemImage: String? = nil
     var isActive = false
     var showsChevron = false
 
+    @Environment(\.appPalette) private var palette
+
     var body: some View {
-        HStack(spacing: 5) {
-            if let systemImage {
-                Image(systemName: systemImage).font(.caption.weight(.bold))
+        HStack(spacing: 6) {
+            if differentiate && isActive {
+                Image(systemName: "checkmark").font(.system(size: 16, weight: .bold)).accessibilityHidden(true)
+            } else if let systemImage, !typeSize.isAccessibilitySize || isActive {
+                Image(systemName: systemImage)
+                    .font(typeSize.isAccessibilitySize ? .system(size: 18, weight: .semibold) : .footnote.weight(.semibold))
+                    .foregroundStyle(isActive ? Color.white : Color.accentColor)
+                    .accessibilityHidden(true)
             }
-            Text(LocalizedStringKey(text)).lineLimit(1)
+            Text(LocalizedStringKey(text))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             if showsChevron {
                 Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
-                    .opacity(0.7)
+                    .font(typeSize.isAccessibilitySize ? .system(size: 15, weight: .bold) : .caption2.weight(.bold))
+                    .opacity(contrast == .increased ? 1 : 0.6)
+                    .accessibilityHidden(true)
             }
         }
-        .font(.subheadline.weight(isActive ? .semibold : .medium))
+        .font(typeSize.isAccessibilitySize ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
         .foregroundStyle(isActive ? Color.white : Color.primary)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 7)
-        .background {
-            if isActive {
-                Capsule().fill(Color.accentColor)
-            } else {
-                Capsule()
-                    .fill(Color.fiveEggsSecondarySystemGroupedBackground)
-                    .overlay { Capsule().strokeBorder(Color.fiveEggsSeparator, lineWidth: 0.5) }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            isActive ? palette.buttonFill : Color.fiveEggsSecondarySystemGroupedBackground.opacity(0.82),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay {
+            if contrast == .increased {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary)
             }
         }
-        .contentShape(Capsule())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 
 struct AcademicFilterMenu<Option>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
+    let systemImage: String
     /// 非 nil 时提供“全部”选项（tag 为空串）
     let allTitle: String?
     let options: [Option]
@@ -337,12 +367,25 @@ struct AcademicFilterMenu<Option>: View {
             }
         } label: {
             AcademicChipLabel(
-                text: selectedName ?? allTitle ?? title,
-                isActive: allTitle != nil && !selection.isEmpty,
+                text: displayedName,
+                systemImage: systemImage,
+                isActive: !selection.isEmpty && (allTitle != nil || options.contains { $0[keyPath: id].isEmpty }),
                 showsChevron: true
             )
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .accessibilityLabel(Text(LocalizedStringKey(title)))
+        .accessibilityValue(Text(LocalizedStringKey(selectedName ?? allTitle ?? title)))
+    }
+
+    private var displayedName: String {
+        if typeSize.isAccessibilitySize, systemImage == "calendar", !selection.isEmpty,
+           let compact = academicTermName(selection), compact != selection {
+            return compact
+        }
+        return selectedName ?? allTitle ?? title
     }
 
     private var selectedName: String? {
@@ -351,6 +394,7 @@ struct AcademicFilterMenu<Option>: View {
 }
 
 struct AcademicToggleChip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     @Binding var isOn: Bool
 
@@ -359,7 +403,7 @@ struct AcademicToggleChip: View {
             isOn.toggle()
         } label: {
             AcademicChipLabel(text: title, systemImage: isOn ? "checkmark" : nil, isActive: isOn)
-                .animation(.easeOut(duration: 0.15), value: isOn)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isOn)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])
@@ -368,7 +412,20 @@ struct AcademicToggleChip: View {
 
 // MARK: - 小部件
 
+/// 小号彩色文字在浅色背景上加深，在深色背景上提亮。
+struct AcademicInk: ShapeStyle {
+    let tint: Color
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        if environment.colorSchemeContrast == .increased { return .primary }
+        let dark = environment.colorScheme == .dark
+        return tint.mix(with: dark ? .white : .black, by: dark ? 0.3 : 0.45, in: .device)
+    }
+}
+
 struct AcademicTag: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     let text: String
     let color: Color
 
@@ -385,16 +442,20 @@ struct AcademicTag: View {
     var body: some View {
         Text(text)
             .font(.caption2.weight(.semibold))
-            .lineLimit(1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .foregroundStyle(color)
+            .foregroundStyle(AcademicInk(tint: color))
             .background(color.opacity(0.13), in: Capsule())
+            .overlay {
+                if contrast == .increased { Capsule().strokeBorder(Color.primary) }
+            }
     }
 }
 
 /// 图标 + 主信息 + 可选的次要信息（颜色更浅），用于时间、地点
 struct AcademicMeta: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let text: String
     let detail: String?
     let systemImage: String
@@ -417,22 +478,27 @@ struct AcademicMeta: View {
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
-        .lineLimit(1)
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
     }
 }
 
 /// 一行小字的附属信息，用间距分隔而不是拼接成长串
 struct AcademicMetaRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let items: [String]
 
     var body: some View {
         if !items.isEmpty {
-            HStack(spacing: 10) {
-                ForEach(items.indices, id: \.self) { Text(items[$0]) }
+            if typeSize.isAccessibilitySize {
+                Text(items.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 10) {
+                    ForEach(items.indices, id: \.self) { Text(items[$0]) }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
         }
     }
 }
@@ -441,6 +507,7 @@ struct AcademicMetaRow: View {
 
 /// 渐变圆环。animated 只在每屏“唯一的那个主角”上打开，列表里的小圆环保持静止
 struct AcademicRing<Center: View>: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     private let progress: Double
     private let lineWidth: CGFloat
     private let tint: Color
@@ -472,7 +539,7 @@ struct AcademicRing<Center: View>: View {
                 .trim(from: 0, to: CGFloat(animated && !revealed ? 0 : progress))
                 .stroke(
                     AngularGradient(
-                        colors: [tint.opacity(0.55), tint],
+                        colors: contrast == .increased ? [.primary, .primary] : [tint.opacity(0.55), tint],
                         center: .center,
                         startAngle: .degrees(0),
                         endAngle: .degrees(360 * max(progress, 0.001))
@@ -501,6 +568,7 @@ extension AcademicRing where Center == EmptyView {
 }
 
 struct AcademicProgressBar: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let ratio: Double
     var tint: Color = .accentColor
     var height: CGFloat = 8
@@ -511,7 +579,7 @@ struct AcademicProgressBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(tint.opacity(0.14))
                 Capsule()
-                    .fill(LinearGradient(colors: [tint.opacity(0.7), tint], startPoint: .leading, endPoint: .trailing))
+                    .fill(LinearGradient(colors: contrast == .increased ? [.primary, .primary] : [tint.opacity(0.7), tint], startPoint: .leading, endPoint: .trailing))
                     .frame(width: value > 0 ? max(height, proxy.size.width * value) : 0)
             }
         }
@@ -522,6 +590,9 @@ struct AcademicProgressBar: View {
 
 /// 标题 + 已获 / 要求 + 进度条；达标后变绿并带勾
 struct AcademicProgressRow: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let earned: Decimal?
     let required: Decimal?
@@ -531,23 +602,34 @@ struct AcademicProgressRow: View {
         let ratio = AcademicCredit.ratio(earned, required)
         let done = AcademicCredit.completed(earned, required)
         VStack(alignment: .leading, spacing: compact ? 6 : 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(title)
-                    .font(compact ? Font.subheadline : Font.body.weight(.medium))
-                    .foregroundStyle(compact ? Color.secondary : Color.primary)
-                if done {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
+            if typeSize.isAccessibilitySize {
+                if differentiate && done {
+                    Label(title, systemImage: "checkmark.seal.fill").font(.subheadline)
+                } else {
+                    Text(title).font(.subheadline)
                 }
-                Spacer(minLength: 8)
-                Text(credit(earned))
-                    .font(.system(compact ? .subheadline : .body, design: .rounded).weight(.semibold))
-                    .monospacedDigit()
-                Text("/ \(credit(required))")
-                    .font(compact ? .caption : .subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                Text("\(credit(earned)) / \(credit(required))")
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(done && contrast != .increased ? Color.green : Color.primary)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(title)
+                        .font(compact ? Font.subheadline : Font.body.weight(.medium))
+                        .foregroundStyle(compact ? Color.secondary : Color.primary)
+                    if done {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.caption)
+                            .foregroundStyle(contrast == .increased ? Color.primary : Color.green)
+                    }
+                    Spacer(minLength: 8)
+                    Text(credit(earned))
+                        .font(.system(compact ? .subheadline : .body, design: .rounded).weight(.semibold))
+                        .monospacedDigit()
+                    Text("/ \(credit(required))")
+                        .font(compact ? .caption : .subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
             if let ratio {
                 AcademicProgressBar(ratio: ratio, tint: done ? .green : .accentColor, height: compact ? 6 : 8)
@@ -619,6 +701,7 @@ private struct AcademicFieldSheet: View {
 }
 
 private struct AcademicFieldTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let field: AcademicField
 
     var body: some View {
@@ -626,7 +709,7 @@ private struct AcademicFieldTile: View {
             Text(LocalizedStringKey(field.name))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             Text(field.value)
                 .font(.body.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)

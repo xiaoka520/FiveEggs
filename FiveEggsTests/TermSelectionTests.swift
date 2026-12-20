@@ -93,4 +93,89 @@ struct TermSelectionTests {
         #expect(snapshot?.courses.first?.name == b.name)
         #expect(snapshot?.totalWeeks == 20)
     }
+
+    @Test(arguments: [true, false])
+    func advancesOnlyAfterLastClassDay(hasNextClasses: Bool) async throws {
+        let old = AcademicTerm(id: "2026-2027-2", name: "春")
+        let next = AcademicTerm(id: "2027-2028-1", name: "秋")
+        let later = AcademicTerm(id: "2027-2028-2", name: "下一年春")
+        let calendar = try TeachingCalendar(referenceDate: AcademicDate(yyyyMMdd: "20270301"), referenceWeek: 1, totalWeeks: 22)
+        var now = try #require(TimetableCampus.calendar.date(from: DateComponents(year: 2027, month: 3, day: 10, hour: 23, minute: 59)))
+        var calls = [String]()
+        var portal = old.id
+        let model = TimetableModel(fetchTerms: {
+            AcademicTermList(terms: [later, old, next], selectedTermID: portal)
+        }, fetchTimetable: { term in
+            calls.append(term.id)
+            if term == old {
+                return Timetable(term: old, meetings: [
+                    CourseMeeting(name: "最后一节", weekday: .wednesday, weeks: [2, 1], sections: [1]),
+                    CourseMeeting(name: "较早", weekday: .sunday, weeks: [1], sections: [3])
+                ])
+            }
+            return Timetable(term: term, meetings: hasNextClasses ? [
+                CourseMeeting(name: "秋季课程", weekday: .monday, weeks: [3], sections: [3])
+            ] : [])
+        }, fetchCalendar: { calendar }, clock: { _ in now })
+        await model.load()
+        #expect(calls == [old.id])
+        portal = next.id
+        await model.load(refresh: true)
+        #expect(model.selectedTerm == old)
+        #expect(!calls.contains(next.id))
+        now.addTimeInterval(60)
+        await model.load()
+        #expect(calls.last == next.id)
+        #expect(!calls.contains(later.id))
+        #expect(model.selectedTerm == (hasNextClasses ? next : old))
+        #expect(model.calendar == (hasNextClasses ? nil : calendar))
+        if hasNextClasses { #expect(model.week == 3) }
+    }
+
+    @Test func earlyPublishedSemesterSurvivesReload() async throws {
+        let old = AcademicTerm(id: "2026-2027-1", name: "秋")
+        let next = AcademicTerm(id: "2026-2027-2", name: "春")
+        let calendar = try TeachingCalendar(referenceDate: AcademicDate(yyyyMMdd: "20260907"), referenceWeek: 1, totalWeeks: 20)
+        let date = try #require(TimetableCampus.calendar.date(from: DateComponents(year: 2026, month: 12, day: 28)))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: UUID().uuidString, root: root)
+        func make() -> TimetableModel {
+            TimetableModel(fetchTerms: { AcademicTermList(terms: [next, old], selectedTermID: old.id) },
+                           fetchTimetable: { schedule($0) }, fetchCalendar: { calendar }, cache: cache, clock: { _ in date })
+        }
+        let model = make()
+        await model.load()
+        #expect(model.selectedTerm == next)
+        #expect(model.calendar == nil)
+        let restored = make()
+        await restored.load()
+        #expect(restored.selectedTerm == next)
+        #expect(restored.calendar == nil)
+    }
+
+    @Test func customCourseExtendsLastDay() async throws {
+        let old = AcademicTerm(id: "2026-2027-1", name: "秋")
+        let next = AcademicTerm(id: "2026-2027-2", name: "春")
+        let calendar = try TeachingCalendar(referenceDate: AcademicDate(yyyyMMdd: "20260907"), referenceWeek: 1, totalWeeks: 20)
+        var now = try #require(TimetableCampus.calendar.date(from: DateComponents(year: 2026, month: 9, day: 27)))
+        let model = TimetableModel(fetchTerms: { AcademicTermList(terms: [old, next], selectedTermID: old.id) },
+                                   fetchTimetable: { schedule($0) }, fetchCalendar: { calendar }, clock: { _ in now })
+        try model.addCustomCourse(CourseMeeting(name: "自建课", weekday: .sunday, weeks: [3], sections: [2]), termID: old.id)
+        await model.load()
+        #expect(model.selectedTerm == old)
+        now.addTimeInterval(86400)
+        await model.load()
+        #expect(model.selectedTerm == next)
+    }
+
+    @Test func missingCalendarKeepsCurrentTerm() async {
+        let old = AcademicTerm(id: "2026-2027-1", name: "秋")
+        let next = AcademicTerm(id: "2026-2027-2", name: "春")
+        let model = TimetableModel(fetchTerms: { AcademicTermList(terms: [next, old], selectedTermID: old.id) },
+                                   fetchTimetable: { schedule($0) }, fetchCalendar: { throw CocoaError(.fileReadUnknown) })
+        await model.load()
+        #expect(model.selectedTerm == old)
+        #expect(model.visibleTimetable == schedule(old))
+    }
 }

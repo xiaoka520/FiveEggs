@@ -20,6 +20,7 @@ struct PasswordRecoveryView: View {
         case review(String)
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
     @State private var recovery: AuthServerPasswordRecovery?
     @State private var step = Step.account
@@ -157,8 +158,14 @@ struct PasswordRecoveryView: View {
         }
     }
 
+    private var inputLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 12))
+    }
+
     private var captchaFields: some View {
-        HStack(spacing: 12) {
+        inputLayout {
             TextField("图形验证码", text: $captchaAnswer)
                 .fiveEggsNoCapitalization()
                 .autocorrectionDisabled()
@@ -170,7 +177,7 @@ struct PasswordRecoveryView: View {
                     if let captcha {
                         HStack(spacing: 6) {
                             captchaLabel(captcha)
-                                .frame(width: 100, height: 44)
+                                .frame(width: typeSize.isAccessibilitySize ? nil : 100, height: typeSize.isAccessibilitySize ? 80 : 44)
                             Image(systemName: "arrow.clockwise")
                                 .font(.footnote)
                         }
@@ -181,7 +188,8 @@ struct PasswordRecoveryView: View {
                         Color.clear
                     }
                 }
-                .frame(width: 120, height: 44)
+                .frame(width: typeSize.isAccessibilitySize ? nil : 120, height: typeSize.isAccessibilitySize ? nil : 44)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -224,10 +232,10 @@ struct PasswordRecoveryView: View {
 
                 switch method {
                 case .sms:
-                    HStack {
+                    inputLayout {
                         TextField("区号", text: $countryCode)
                             .accessibilityLabel("区号")
-                            .frame(width: 64)
+                            .frame(width: typeSize.isAccessibilitySize ? nil : 64)
                         TextField("绑定的手机号", text: $phone)
                             .textContentType(.telephoneNumber)
                         #if os(iOS) || os(visionOS)

@@ -467,6 +467,7 @@ private struct LaundryFollowedSection: View {
 }
 
 private struct LaundryMachineSections: View {
+    @ScaledMetric(relativeTo: .title3) private var tileWidth: CGFloat = 60
     let idle: [LaundryMachineRef]
     let idleIDs: Set<String>
     let preferences: LaundryPreferences
@@ -484,7 +485,7 @@ private struct LaundryMachineSections: View {
         } else {
             ForEach(groups) { group in
                 Section {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 8)], spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth), spacing: 8)], spacing: 8) {
                         ForEach(group.machines) { machine in
                             LaundryMachineTile(machine: machine, preferences: preferences, isIdle: idleIDs.contains(machine.id))
                         }
@@ -507,6 +508,10 @@ private struct LaundryMachineSections: View {
 }
 
 private struct LaundryMachineTile: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     let machine: LaundryMachineRef
@@ -515,44 +520,56 @@ private struct LaundryMachineTile: View {
     let isIdle: Bool
 
     var body: some View {
-        let accent = isIdle ? palette.accent(in: colorScheme) : Color.secondary
+        let accent = isIdle ? palette.accent(in: colorScheme, contrast: contrast) : Color.secondary
         let followed = preferences.isFollowing(machine.id)
         let label = LaundryMachineLabel(machine.name)
         let style: Font.TextStyle = label.number == nil ? .footnote : .title3
         Button {
-            withAnimation(.snappy(duration: 0.2)) { preferences.toggleFollow(machine) }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { preferences.toggleFollow(machine) }
         } label: {
-            Text(label.shortTitle)
-                .font(.system(style, design: .rounded).weight(.semibold))
-                .monospacedDigit()
-                .lineLimit(2)
-                .minimumScaleFactor(0.6)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(isIdle ? .primary : .secondary)
-                .padding(.horizontal, 4)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(accent.opacity(isIdle ? (followed ? 0.22 : 0.1) : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(accent.opacity(isIdle ? 1 : 0.55), lineWidth: followed ? 1.5 : 0)
+            VStack(spacing: 2) {
+                Text(label.shortTitle)
+                    .font(.system(style, design: .rounded).weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.6)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(isIdle || contrast == .increased ? .primary : .secondary)
+                if differentiate {
+                    Text(isIdle ? "空闲" : "暂不可用")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .overlay(alignment: .topTrailing) {
-                    if followed {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Color.orange.opacity(isIdle ? 1 : 0.5))
-                            .padding(5)
-                    }
+            }
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(accent.opacity(isIdle ? (followed ? 0.22 : 0.1) : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(contrast == .increased ? Color.primary : accent.opacity(isIdle ? 1 : 0.55),
+                                  lineWidth: followed ? 1.5 : (contrast == .increased ? 1 : 0))
+            }
+            .overlay(alignment: .topTrailing) {
+                if followed {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(contrast == .increased ? Color.primary : Color.orange.opacity(isIdle ? 1 : 0.5))
+                        .padding(5)
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         #if !os(visionOS)
         .sensoryFeedback(.selection, trigger: followed)
         #endif
         .accessibilityLabel(machine.name)
-        .accessibilityValue((followed ? String(localized: "已关注") : String(localized: "未关注")) + (isIdle ? "" : String(localized: "，暂不可用")))
-        .accessibilityHint("轻点以关注或取消关注")
+        .accessibilityInputLabels([Text(verbatim: machine.name), Text(verbatim: label.shortTitle),
+                                   Text("\(label.shortTitle)号洗衣机")])
+        .accessibilityValue(Text("\(isIdle ? Text("空闲") : Text("暂不可用"))，\(followed ? Text("已关注") : Text("未关注"))"))
+        .accessibilityHint(followed ? Text("取消关注") : Text("关注设备"))
     }
 }
 
@@ -887,6 +904,7 @@ private struct LaundryRunningCard: View {
     let session: LaundrySession
     let report: (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var countdownSize: CGFloat = 44
 
     var body: some View {
@@ -915,11 +933,14 @@ private struct LaundryRunningCard: View {
         if let seconds = snapshot.remainingSeconds, seconds > 0 {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 if let remaining = snapshot.remainingSeconds(at: context.date), remaining > 0 {
-                    HStack(alignment: .lastTextBaseline) {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(alignment: .lastTextBaseline))
+                    layout {
                         Text(Duration.seconds(remaining).formatted(.time(pattern: .minuteSecond)))
                             .font(.system(size: countdownSize, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                        Spacer(minLength: 8)
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                         if let end = snapshot.estimatedCompletionTime {
                             Text("预计 \(end.formatted(date: .omitted, time: .shortened)) 完成")
                                 .font(.subheadline)
@@ -1345,21 +1366,25 @@ private struct LaundryOrderInfo: View {
                 LabeledContent("预计完成", value: time.formatted(date: .abbreviated, time: .shortened))
             }
         }
+        .modifier(AccessibleDetailLayout())
     }
 }
 
-/// 一行小字附属信息，用间距分隔
 private struct LaundryMetaRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let items: [String]
 
     var body: some View {
         if !items.isEmpty {
-            HStack(spacing: 10) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 10))
+            layout {
                 ForEach(items.indices, id: \.self) { Text(items[$0]) }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
     }
 }

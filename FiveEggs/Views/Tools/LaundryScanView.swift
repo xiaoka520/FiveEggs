@@ -393,6 +393,8 @@ struct LaundryScanView: View {
                 }
             }
             .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
         if isExample || !(device.isShower || device.isDrinkingWater) || device.modes.count > 1 {
             Section(device.modeTitle) {
@@ -412,6 +414,7 @@ struct LaundryScanView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(unlockTaskID != nil || unlockAttempted || createsWasherOrder || (device.isWasher && checkout != nil))
+                        .accessibilityInputLabels([Text(verbatim: mode.name)])
                         .accessibilityAddTraits(selectedMode == mode.id ? .isSelected : [])
                     } else {
                         modeRow(mode, selectable: false)

@@ -58,6 +58,20 @@ enum CampusTool: String, CaseIterable, Identifiable {
         }
     }
 
+    var inputLabels: [Text] {
+        let name = Text(title)
+        switch self {
+        case .grades: return [name, Text("成绩"), Text("查成绩")]
+        case .exams: return [name, Text("考试")]
+        case .credits: return [name, Text("学分")]
+        case .chaoxing: return [name, Text("超星"), Text("学习通")]
+        case .shuttle: return [name, Text("校车")]
+        case .notices: return [name, Text("通知")]
+        case .laundry: return [name, Text("洗衣机"), Text("饮水"), Text("洗衣")]
+        default: return [name]
+        }
+    }
+
     var usesMiniCard: Bool { self == .chaoxing || self == .zhihuishu || self == .weLearn }
 }
 

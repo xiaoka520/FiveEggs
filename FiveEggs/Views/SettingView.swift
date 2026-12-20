@@ -165,6 +165,7 @@ struct SettingView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityInputLabels([Text("单色"), Text(AppPalette.single.presetName)])
                 .accessibilityAddTraits(palette == .single ? .isSelected : [])
 
                 NavigationLink {
@@ -189,6 +190,7 @@ struct SettingView: View {
                     }
                     .frame(minHeight: 28)
                 }
+                .accessibilityInputLabels([Text("双色"), Text("双色预设")])
             }
 
             Section {

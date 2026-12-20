@@ -5,6 +5,7 @@ import UIKit
 #endif
 
 struct TimetableView: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let model: TimetableModel
     let onSignOut: () -> Void
 
@@ -13,6 +14,8 @@ struct TimetableView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var chosenDay: Weekday?
+
     @State private var refreshTask: Task<Void, Never>?
     @State private var selectedMeeting: CourseMeeting?
     @State private var courseFormSlot: CourseFormSlot?
@@ -28,6 +31,7 @@ struct TimetableView: View {
     private var showsCoursePanel: Bool { selectedMeeting != nil || courseFormSlot != nil }
     @State private var courseRemovalFailed = false
     @State private var isWeekStripVisible = false
+    @State private var showsWeekPicker = false
     /// 正在竖着拖的距离（往下为正，按整页坐标量）。拖动时缩略图跟着手指展开、收起，页面本身不动
     @State private var stripDrag: CGFloat = 0
     private enum TimetableDrag {
@@ -72,7 +76,7 @@ struct TimetableView: View {
 
             if let meeting = selectedMeeting {
                 coursePanel(close: { selectedMeeting = nil }) {
-                    courseDetails(meeting)
+                    courseDetails(meeting).modifier(AccessibleDetailLayout())
                 }
             } else if let slot = courseFormSlot {
                 coursePanel(close: { courseFormSlot = nil }) {
@@ -93,6 +97,7 @@ struct TimetableView: View {
                             } else {
                                 try model.addCustomCourse(meeting, termID: slot.termID)
                             }
+                            chosenDay = meeting.weekday
                             if !meeting.weeks.contains(model.week), let firstWeek = meeting.weeks.first {
                                 switchWeek(to: firstWeek)
                             }
@@ -112,7 +117,10 @@ struct TimetableView: View {
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: showsCoursePanel)
+        #if os(iOS)
+        .toolbar(dynamicTypeSize.isAccessibilitySize && showsCoursePanel ? .hidden : .automatic, for: .tabBar)
+        #endif
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsCoursePanel)
         .alert("无法删除课程", isPresented: $courseRemovalFailed) {
             Button("好", role: .cancel) {}
         }
@@ -120,6 +128,11 @@ struct TimetableView: View {
         // Mac 的窗口能随意拖小：再窄，七列课程卡片放不下字；再矮，缩略图收着时课表也得上下滚
         .frame(minWidth: 360, minHeight: 520)
         #endif
+    }
+
+    private struct LoadKey: Equatable {
+        let day: Date
+        let trigger: UUID
     }
 
     private var timetablePage: some View {
@@ -159,6 +172,9 @@ struct TimetableView: View {
 
                         content(now: now, today: currentWeek == model.week ? today : nil, textScale: textScale)
                     }
+                    .task(id: LoadKey(day: TimetableCampus.calendar.startOfDay(for: now), trigger: model.loadTrigger)) {
+                        await model.load()
+                    }
                 }
                 #if os(macOS)
                 .frame(maxWidth: 1220)
@@ -187,6 +203,11 @@ struct TimetableView: View {
         .sensoryFeedback(.selection, trigger: model.week)
         .sensoryFeedback(.impact(weight: .light), trigger: stripFeedback)
         #endif
+        .onChange(of: dynamicTypeSize.isAccessibilitySize) { _, _ in
+            isWeekStripVisible = false
+            stripDrag = 0
+        }
+        .onChange(of: model.selectedTerm?.id) { _, _ in chosenDay = nil }
         .onChange(of: isDraggingStrip) { _, dragging in
             // 正常松手时 onEnded 已经收拾好了；这里只处理手势半路被打断
             if !dragging {
@@ -196,7 +217,6 @@ struct TimetableView: View {
                 timetableDrag = nil
             }
         }
-        .task(id: model.loadTrigger) { await model.load() }
         .onDisappear { refreshTask?.cancel() }
         .allowsHitTesting(!showsCoursePanel)
         .accessibilityHidden(showsCoursePanel)
@@ -209,79 +229,135 @@ struct TimetableView: View {
             titleRow
 
             if model.visibleTimetable != nil {
-                weekRow(currentWeek: currentWeek)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    weekRow(currentWeek: currentWeek)
+                } else if let currentWeek, currentWeek != model.week || chosenDay != nil {
+                    weekControls(currentWeek: currentWeek)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
     }
 
     private var titleRow: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
-
-        return layout {
-            Group {
-                if model.visibleTimetable != nil {
-                    weekTitle
-                } else {
-                    Text("课表")
-                        .font(.largeTitle.weight(.bold))
-                }
-            }
-            .accessibilityAddTraits(.isHeader)
-            .frame(maxWidth: .infinity, alignment: .leading)
-
+        ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                if !model.terms.isEmpty {
-                    termMenu
-                }
-                refreshButton
+                titleContent
+                headerActions
             }
-            .layoutPriority(1)
+            VStack(alignment: .trailing, spacing: 8) {
+                titleContent
+                headerActions
+            }
         }
     }
 
-    /// 周次标题：点一下和下拉一样，展开或收起每周缩略图；换周时数字像滚轮一样滚
+    private var titleContent: some View {
+        Group {
+            if model.visibleTimetable != nil {
+                weekTitle
+            } else {
+                Text("课表").font(.largeTitle.bold())
+            }
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if !model.terms.isEmpty {
+                Section("选择学期") { termChoices }
+            }
+        }
+        .accessibilityValue(Text(verbatim: model.selectedTerm?.name ?? ""))
+        .accessibilityActions { termChoices }
+        .accessibilityAddTraits(.isHeader)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var headerActions: some View {
+        if dynamicTypeSize.isAccessibilitySize && model.visibleTimetable != nil {
+            HStack(spacing: 0) {
+                weekArrow("上一周", icon: "chevron.backward", offset: -1)
+                weekArrow("下一周", icon: "chevron.forward", offset: 1)
+                Divider().frame(height: 20)
+                refreshButton
+            }
+            .background(surface, in: Capsule())
+            .overlay { Capsule().strokeBorder(.primary.opacity(0.07)) }
+        } else {
+            refreshButton
+        }
+    }
+
+    private var termChoices: some View {
+        ForEach(model.terms, id: \.id) { term in
+            Button {
+                model.choose(term)
+            } label: {
+                if model.selectedTerm?.id == term.id {
+                    Label(term.name, systemImage: "checkmark")
+                } else {
+                    Text(term.name)
+                }
+            }
+        }
+    }
+
+    // Both layouts use a button so a menu's own long press cannot intercept term selection.
     private var weekTitle: some View {
         Button {
-            toggleWeekStrip()
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text("第 ")
-                    RollingNumber(model.week)
-                    Text(" 周")
-                }
-                .font(.title.weight(.bold))
-
-                Image(systemName: "chevron.down")
-                    .font(.footnote.weight(.bold))
-                    .rotationEffect(.degrees(180 * min(stripProgress, 1)))
+            if dynamicTypeSize.isAccessibilitySize {
+                showsWeekPicker = true
+            } else {
+                toggleWeekStrip()
             }
-            .foregroundStyle(accent)
-            .contentShape(Rectangle())
+        } label: {
+            if dynamicTypeSize.isAccessibilitySize {
+                HStack(spacing: 6) {
+                    Text("第 \(model.week) 周").font(.title.bold())
+                    Image(systemName: "chevron.down").font(.system(size: 16, weight: .semibold))
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text("第 ")
+                        RollingNumber(model.week)
+                        Text(" 周")
+                    }
+                    .font(.title.bold())
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.bold())
+                        .rotationEffect(.degrees(180 * min(stripProgress, 1)))
+                }
+                .fixedSize()
+            }
         }
         .buttonStyle(.plain)
+        .foregroundStyle(accent)
         .accessibilityLabel(Text("第 \(model.week) 周"))
-        .accessibilityHint(isWeekStripVisible ? "收起每周缩略图" : "展开每周缩略图")
-        // Mac 上很少有人按住页面往下拖，点标题就成了展开缩略图的主要入口；鼠标停一会儿告诉你能点
-        .macTooltip(isWeekStripVisible ? "收起每周缩略图" : "展开每周缩略图")
+        .accessibilityHint(dynamicTypeSize.isAccessibilitySize ? "选择教学周" :
+            (isWeekStripVisible ? "收起每周缩略图" : "展开每周缩略图"))
+        .macTooltip("点按选择教学周，右键切换学期")
+        .confirmationDialog("选择教学周", isPresented: $showsWeekPicker) {
+            ForEach(1...max(model.weekCount, 1), id: \.self) { week in
+                Button("第 \(week) 周") { switchWeek(to: week) }
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     private func weekRow(currentWeek: Int?) -> some View {
         ViewThatFits(in: .horizontal) {
-            if !dynamicTypeSize.isAccessibilitySize {
-                HStack(spacing: 8) {
-                    weekDateRange
-                    weekControls(currentWeek: currentWeek)
-                }
+            HStack(spacing: 8) {
+                weekDateRange
+                weekControls(currentWeek: currentWeek)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .trailing, spacing: 8) {
                 weekDateRange
                 weekControls(currentWeek: currentWeek)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var weekDateRange: some View {
@@ -293,11 +369,12 @@ struct TimetableView: View {
 
     private func weekControls(currentWeek: Int?) -> some View {
         HStack(spacing: 8) {
-            if let currentWeek, currentWeek != model.week {
+            if let currentWeek, currentWeek != model.week || (dynamicTypeSize.isAccessibilitySize && chosenDay != nil) {
                 Button {
+                    chosenDay = nil
                     switchWeek(to: currentWeek)
                 } label: {
-                    Text("回到本周")
+                    Text(dynamicTypeSize.isAccessibilitySize ? "回到今天" : "回到本周")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 12)
                         .frame(minHeight: Self.compactButtonHeight)
@@ -310,7 +387,7 @@ struct TimetableView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
 
-            weekStepper
+            if !dynamicTypeSize.isAccessibilitySize { weekStepper }
         }
     }
 
@@ -355,8 +432,8 @@ struct TimetableView: View {
             switchWeek(to: next)
         } label: {
             Image(systemName: icon)
-                .font(.footnote.weight(.bold))
-                .frame(width: Self.arrowWidth, height: Self.compactButtonHeight)
+                .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 18, weight: .semibold) : .footnote.bold())
+                .frame(width: Self.arrowWidth, height: dynamicTypeSize.isAccessibilitySize ? Self.buttonSize : Self.compactButtonHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -364,71 +441,9 @@ struct TimetableView: View {
         .disabled(!isEnabled)
         .keyboardShortcut(shortcut(offset < 0 ? .leftArrow : .rightArrow))
         .accessibilityLabel(title)
+        .accessibilityInputLabels([Text(title), offset < 0 ? Text("上周") : Text("下周")])
         .macTooltip(title)
     }
-
-    private var termMenu: some View {
-        Menu {
-            #if os(macOS)
-            // Mac 的菜单项不一定画 Label 里的图标（macOS 26 之前默认只显示文字），自己放的勾号会看不见。
-            // 交给 Picker，由系统在选中的学期前打勾，和别的 Mac 菜单一样
-            Picker("选择学期", selection: termSelection) {
-                ForEach(model.terms, id: \.id) { term in
-                    Text(term.name).tag(term.id as String?)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            #else
-            ForEach(model.terms, id: \.id) { term in
-                Button {
-                    model.choose(term)
-                } label: {
-                    if model.selectedTerm?.id == term.id {
-                        Label(term.name, systemImage: "checkmark")
-                    } else {
-                        Text(term.name)
-                    }
-                }
-            }
-            #endif
-        } label: {
-            HStack(spacing: 6) {
-                Text(model.selectedTerm?.name ?? String(localized: "选择学期"))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(accent)
-            .padding(.horizontal, 12)
-            .frame(minHeight: Self.buttonSize)
-            .background(surface, in: Capsule())
-            .overlay { Capsule().strokeBorder(.primary.opacity(0.07)) }
-        }
-        #if os(macOS)
-        // Mac 上 Menu 默认画成带边框、自带箭头的弹出按钮，还会横向撑开，
-        // 和上面自己画的胶囊、箭头叠在一起。换成只显示这个胶囊
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        #endif
-        .accessibilityLabel("选择学期")
-        .accessibilityValue(model.selectedTerm?.name ?? "")
-    }
-
-    #if os(macOS)
-    private var termSelection: Binding<String?> {
-        Binding {
-            model.selectedTerm?.id
-        } set: { id in
-            if let term = model.terms.first(where: { $0.id == id }) {
-                model.choose(term)
-            }
-        }
-    }
-    #endif
 
     private var refreshButton: some View {
         let problem = model.problem
@@ -439,7 +454,7 @@ struct TimetableView: View {
                     .controlSize(.small)
             } else {
                 Image(systemName: signInRequired ? "exclamationmark.triangle.fill" : "arrow.clockwise")
-                    .font(.body.weight(.semibold))
+                    .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 19, weight: .semibold) : .body.weight(.semibold))
             }
         }
         .frame(width: Self.buttonSize, height: Self.buttonSize)
@@ -452,7 +467,9 @@ struct TimetableView: View {
             #if os(visionOS)
             fallback
             #else
-            if signInRequired, #available(iOS 26.0, macOS 26.0, *) {
+            if dynamicTypeSize.isAccessibilitySize && model.visibleTimetable != nil && !signInRequired {
+                label.contentShape(Rectangle())
+            } else if signInRequired, #available(iOS 26.0, macOS 26.0, *) {
                 label.glassEffect(.regular.tint(.yellow).interactive(), in: .circle)
             } else {
                 fallback
@@ -485,7 +502,7 @@ struct TimetableView: View {
                 .contentShape(Rectangle())
                 .gesture(timetableDragGesture(allowsWeekSwipe: false), including: stripGestureMask)
 
-            if model.visibleTimetable != nil {
+            if model.visibleTimetable != nil && !dynamicTypeSize.isAccessibilitySize {
                 revealingStrip(currentWeek: currentWeek, today: today)
             }
         }
@@ -543,7 +560,7 @@ struct TimetableView: View {
                 let translation = value.translation
                 if timetableDrag == nil {
                     if abs(translation.height) > abs(translation.width) {
-                        timetableDrag = pageOverflows ? .ignored : .weekStrip
+                        timetableDrag = pageOverflows || dynamicTypeSize.isAccessibilitySize ? .ignored : .weekStrip
                     } else {
                         timetableDrag = allowsWeekSwipe ? .switchWeek : .ignored
                     }
@@ -597,8 +614,8 @@ struct TimetableView: View {
         let remaining = to - from
         // 初速度以“剩下要走的距离”为单位；限一下，免得猛甩时冲得太远
         let initialVelocity = abs(remaining) > 1 ? min(max(velocity / remaining, -4), 4) : 0
-        let animation = reduceMotion
-            ? Animation.easeInOut(duration: 0.2)
+        let animation: Animation? = reduceMotion
+            ? nil
             : .interpolatingSpring(duration: 0.42, bounce: 0.16, initialVelocity: Double(initialVelocity))
 
         stripArmed = false
@@ -612,7 +629,7 @@ struct TimetableView: View {
     /// 拖到一半页面变得放不下时（小屏展开缩略图）不改，免得手势被半路掐断
     private var stripGestureMask: GestureMask {
         if isDraggingStrip { return .all }
-        return pageOverflows || model.visibleTimetable == nil ? .subviews : .all
+        return pageOverflows || dynamicTypeSize.isAccessibilitySize || model.visibleTimetable == nil ? .subviews : .all
     }
 
     private func weekStrip(currentWeek: Int?, today: Int, isRevealed: Bool) -> some View {
@@ -649,32 +666,39 @@ struct TimetableView: View {
     @ViewBuilder
     private func content(now: Date, today: Int?, textScale: CGFloat) -> some View {
         if model.visibleTimetable != nil {
-            TimetableWeekGrid(
-                meetings: model.weeklyMeetings,
-                days: weekDays(today: today),
-                week: model.week,
-                campus: campus,
-                now: now,
-                courseOrder: courseOrder,
-                accent: accent,
-                textScale: textScale,
-                onSelect: { selectedMeeting = $0 },
-                onSelectEmptySlot: { weekday, sections in
-                    guard let term = model.selectedTerm else { return }
-                    courseFormSlot = CourseFormSlot(termID: term.id, week: model.week, weekday: weekday, sections: sections)
-                }
-            )
-            .contentShape(Rectangle())
-            .simultaneousGesture(timetableDragGesture(allowsWeekSwipe: true))
-            .overlay {
-                if model.weeklyMeetings.isEmpty {
-                    Text(model.visibleTimetable?.meetings.isEmpty == true ? "这个学期没有课程安排" : "本周没有课程安排")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.regularMaterial, in: Capsule())
-                        .allowsHitTesting(false)
+            if dynamicTypeSize.isAccessibilitySize {
+                agenda(now: now, today: today)
+                    // FillingVStack 用零高度探测最小尺寸，日程必须保留完整内容高度才能滚到底。
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .top)
+            } else {
+                TimetableWeekGrid(
+                    meetings: model.weeklyMeetings,
+                    days: weekDays(today: today),
+                    week: model.week,
+                    campus: campus,
+                    now: now,
+                    courseOrder: courseOrder,
+                    accent: accent,
+                    textScale: textScale,
+                    onSelect: { selectedMeeting = $0 },
+                    onSelectEmptySlot: { weekday, sections in
+                        guard let term = model.selectedTerm else { return }
+                        courseFormSlot = CourseFormSlot(termID: term.id, week: model.week, weekday: weekday, sections: sections)
+                    }
+                )
+                .contentShape(Rectangle())
+                .simultaneousGesture(timetableDragGesture(allowsWeekSwipe: true))
+                .overlay {
+                    if model.weeklyMeetings.isEmpty {
+                        Text(model.visibleTimetable?.meetings.isEmpty == true ? "这个学期没有课程安排" : "本周没有课程安排")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.regularMaterial, in: Capsule())
+                            .allowsHitTesting(false)
+                    }
                 }
             }
         } else if let problem = model.problem {
@@ -697,10 +721,8 @@ struct TimetableView: View {
             Group {
                 if model.isLoading || !model.hasLoadedTerms || model.selectedTerm != nil {
                     ProgressView("正在加载课表")
-                } else if model.terms.isEmpty {
-                    ContentUnavailableView("暂无可用学期", systemImage: "calendar.badge.exclamationmark")
                 } else {
-                    ContentUnavailableView("请选择学期", systemImage: "calendar")
+                    ContentUnavailableView("暂无可用学期", systemImage: "calendar.badge.exclamationmark")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -713,6 +735,111 @@ struct TimetableView: View {
         case .teachingUnavailable: "教务系统暂不可用"
         case .unavailable: "暂时无法获取课表"
         }
+    }
+
+    // MARK: - 按天查看
+
+    private func agenda(now: Date, today: Int?) -> some View {
+        let day = chosenDay ?? Weekday(rawValue: (today ?? 0) + 1) ?? .monday
+        let meetings = model.weeklyMeetings.filter { $0.weekday == day }
+        let entries = meetings.flatMap { meeting in
+            TimetableWeekGrid.runs(meeting.sections).map { (meeting: meeting, sections: $0) }
+        }.sorted { $0.sections.lowerBound < $1.sections.lowerBound }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                dayArrow(day, offset: -1)
+                VStack(spacing: 2) {
+                    Text(TimetableWeekGrid.weekdayTitles[day.rawValue - 1]).font(.headline)
+                    if let date = model.date(on: day) {
+                        Text("\(date.month)月\(date.day)日").font(.subheadline)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                dayArrow(day, offset: 1)
+            }
+            .padding(6)
+            .background(surface, in: RoundedRectangle(cornerRadius: 20))
+
+            if entries.isEmpty {
+                Text("当天没有课程安排").foregroundStyle(.secondary).padding()
+            }
+            ForEach(entries.indices, id: \.self) { index in
+                let entry = entries[index]
+                agendaCard(entry.meeting, sections: entry.sections, now: now, isToday: today == day.rawValue - 1)
+            }
+
+            Button {
+                guard let term = model.selectedTerm else { return }
+                let occupied = Set(meetings.flatMap(\.sections))
+                let slot = TimetableWeekGrid.slots(for: meetings).first { occupied.isDisjoint(with: $0) }
+                courseFormSlot = CourseFormSlot(termID: term.id, week: model.week, weekday: day, sections: slot ?? 1...2)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus").font(.system(size: 18, weight: .semibold))
+                    Text("添加课程").font(.body.weight(.medium))
+                }
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(surface, in: RoundedRectangle(cornerRadius: 20))
+                .contentShape(Rectangle())
+            }
+            .disabled(model.selectedTerm == nil)
+        }
+    }
+
+    private func dayArrow(_ day: Weekday, offset: Int) -> some View {
+        let next = Weekday(rawValue: day.rawValue + offset)
+        let week = model.week + (next == nil ? offset : 0)
+        return Button {
+            switchWeek(to: week)
+            chosenDay = next ?? (offset < 0 ? .sunday : .monday)
+        } label: {
+            Image(systemName: offset < 0 ? "chevron.backward" : "chevron.forward")
+                .font(.system(size: 20, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(!(1...max(model.weekCount, 1)).contains(week))
+        .accessibilityLabel(offset < 0 ? "前一天" : "后一天")
+    }
+
+    private func agendaCard(_ meeting: CourseMeeting, sections: ClosedRange<Int>, now: Date, isToday: Bool) -> some View {
+        let interval = campus.classTime(sections: sections, location: meeting.location)
+        let clock = TimetableCampus.calendar.dateComponents([.hour, .minute], from: now)
+        let minute = (clock.hour ?? 0) * 60 + (clock.minute ?? 0)
+        let tint = CourseTint(name: meeting.name, order: courseOrder)
+        return Button {
+            selectedMeeting = meeting
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Capsule().fill(tint.dot(colorScheme)).frame(width: 6, height: 22)
+                        .accessibilityHidden(true)
+                    Text(interval.map(TimetableCampus.timeLabel) ?? String(localized: "第 \(ranges(Array(sections))) 节"))
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                }
+                if isToday, interval?.contains(minute) == true {
+                    Text("正在上课").font(.subheadline.weight(.medium))
+                }
+                Text(meeting.name).font(.title3.bold())
+                if let location = meeting.location, !location.isEmpty {
+                    Text(location).foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(surface, in: RoundedRectangle(cornerRadius: 20))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityInputLabels([Text(verbatim: meeting.name), Text("第\(sections.lowerBound)节\(meeting.name)")])
+        .accessibilityHint("查看课程详情")
     }
 
     /// `today`：今天是周几（周一 = 0）；显示的不是本周时为 nil
@@ -748,7 +875,7 @@ struct TimetableView: View {
     /// 两周都有的课不动，没有了的课淡出，新出现的课浮上来，数字滚到新的值
     private func switchWeek(to week: Int) {
         guard week != model.week, (1...max(model.weekCount, 1)).contains(week) else { return }
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Self.weekAnimation) {
+        withAnimation(reduceMotion ? nil : Self.weekAnimation) {
             model.week = week
         }
     }
@@ -762,7 +889,7 @@ struct TimetableView: View {
     /// 点标题展开或收起每周缩略图
     private func toggleWeekStrip() {
         guard model.visibleTimetable != nil else { return }
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Self.stripAnimation) {
+        withAnimation(reduceMotion ? nil : Self.stripAnimation) {
             isWeekStripVisible.toggle()
         }
     }
@@ -783,6 +910,7 @@ struct TimetableView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 24))
                     .padding(16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: 472)
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollBounceBehavior(.basedOnSize)
@@ -813,6 +941,7 @@ struct TimetableView: View {
                 Spacer(minLength: 0)
                 Button("关闭", systemImage: "xmark") { selectedMeeting = nil }
                     .labelStyle(.iconOnly)
+                    .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 18, weight: .semibold) : .body)
                     .buttonStyle(.plain)
                     .foregroundStyle(accent)
                     .frame(width: Self.buttonSize, height: Self.buttonSize)
@@ -822,12 +951,12 @@ struct TimetableView: View {
             }
             Divider()
             LabeledContent {
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                     Text("\(weekday) 第 \(ranges(meeting.sections)) 节")
                     Text(times.isEmpty ? String(localized: "时间待定") : times.joined(separator: "、"))
                         .foregroundStyle(.secondary)
                 }
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
             } label: {
                 Label("时间", systemImage: "clock")
             }
@@ -864,7 +993,7 @@ struct TimetableView: View {
     private func detailRow(_ title: LocalizedStringKey, systemImage: String, value: String) -> some View {
         LabeledContent {
             Text(value)
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
         } label: {
             Label(title, systemImage: systemImage)
         }
@@ -900,11 +1029,12 @@ struct TimetableView: View {
     }
 
     private var accent: Color {
-        palette.accent(in: colorScheme)
+        palette.accent(in: colorScheme, contrast: contrast)
     }
 }
 
 private struct ClassroomLocationRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let location: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsAlternate = false
@@ -915,13 +1045,13 @@ private struct ClassroomLocationRow: View {
                 Button {
                     showsAlternate.toggle()
                 } label: {
-                    ZStack(alignment: .trailing) {
+                    ZStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing) {
                         Text(location)
                             .opacity(showsAlternate ? 0 : 1)
                         Text(alternate)
                             .opacity(showsAlternate ? 1 : 0)
                     }
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showsAlternate)
                 }
                 .buttonStyle(.plain)
@@ -930,7 +1060,7 @@ private struct ClassroomLocationRow: View {
                 .accessibilityHint("切换教室名称和编号")
             } else {
                 Text(location)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
             }
         } label: {
             Label("地点", systemImage: "mappin.and.ellipse")
@@ -1034,5 +1164,11 @@ extension TimetableModel {
 #Preview("课表") {
     @Previewable @State var model = TimetableModel.demo
     TimetableView(model: model, onSignOut: {})
+}
+
+#Preview("课表 · 辅助功能大字号") {
+    @Previewable @State var model = TimetableModel.demo
+    TimetableView(model: model, onSignOut: {})
+        .dynamicTypeSize(.accessibility3)
 }
 #endif

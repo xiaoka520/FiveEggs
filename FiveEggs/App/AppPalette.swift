@@ -53,7 +53,14 @@ enum AppPalette: String, CaseIterable {
         }
     }
 
-    func accent(in scheme: ColorScheme) -> Color {
+    func accent(in scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            if scheme == .dark {
+                return (preset?.dark.color ?? .blue).mix(with: .white, by: 0.76, in: .device)
+            }
+            let background = preset?.light.luminance ?? 0.9
+            return (preset?.dark ?? RGB(0x0066CC)).dimmed(to: (background + 0.05) / 7 - 0.05)
+        }
         guard let preset else { return .blue }
         if scheme == .light { return preset.lightAccent }
         return preset.dark.color.mix(with: .white, by: 0.55, in: .device)
@@ -151,11 +158,12 @@ extension View {
 }
 
 private struct AppPaletteModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
     let palette: AppPalette
 
     func body(content: Content) -> some View {
-        let accent = palette.accent(in: scheme)
+        let accent = palette.accent(in: scheme, contrast: contrast)
         content
             .environment(\.appPalette, palette)
             .accentColor(accent)

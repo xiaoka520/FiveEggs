@@ -254,6 +254,7 @@ private final class ShuttlePortalNavigationPolicy: NSObject, WKNavigationDelegat
 }
 
 struct ShuttleBoard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let schedule: CampusShuttleSchedule
 
     private static let semesterNotice = URL(string: "https://www.wust.edu.cn/info/1501/474662.htm")!
@@ -345,7 +346,10 @@ struct ShuttleBoard: View {
     }
 
     private func departureLabel(_ departure: CampusShuttleDeparture) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
             Text(ShuttleDisplay.clock(departure.departureTime))
                 .font(.title3.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.tint)

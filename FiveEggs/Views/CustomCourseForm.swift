@@ -120,7 +120,7 @@ struct CustomCourseForm: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            TextField("课程名称", text: $name)
+            TextField("课程名称", text: $name, axis: dynamicTypeSize.isAccessibilitySize ? .vertical : .horizontal)
                 .textFieldStyle(.plain)
                 .font(.title2.bold())
                 .focused($focus, equals: .name)
@@ -130,6 +130,7 @@ struct CustomCourseForm: View {
 
             Button("关闭", systemImage: "xmark", action: close)
                 .labelStyle(.iconOnly)
+                .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 18, weight: .semibold) : .body)
                 .buttonStyle(.plain)
                 .foregroundStyle(accent)
                 .frame(width: Self.buttonSize, height: Self.buttonSize)
@@ -143,53 +144,121 @@ struct CustomCourseForm: View {
 
     private var timeSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            LabeledContent {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(weekdayTitle) 第 \(Self.rangeText(Array(sections))) 节")
-                    Text(timeText)
-                        .foregroundStyle(.secondary)
+            if dynamicTypeSize.isAccessibilitySize {
+                Text(timeText)
+                    .font(.headline.monospacedDigit())
+                    .accessibilityLabel("时间，\(timeText)")
+                selectionRow("星期", value: weekdayTitle) {
+                    ForEach(Self.weekdays, id: \.self) { day in
+                        Button(TimetableWeekGrid.weekdayTitles[day.rawValue - 1]) { weekday = day }
+                    }
                 }
-                .multilineTextAlignment(.trailing)
-            } label: {
-                Label("时间", systemImage: "clock")
-            }
+                selectionRow("开始节次", value: String(localized: "第 \(sections.lowerBound) 节")) {
+                    ForEach(1...sectionLimit, id: \.self) { start in
+                        Button("第 \(start) 节") { sections = start...max(start, sections.upperBound) }
+                    }
+                }
+                selectionRow("结束节次", value: String(localized: "第 \(sections.upperBound) 节")) {
+                    ForEach(sections.lowerBound...sectionLimit, id: \.self) { end in
+                        Button("第 \(end) 节") { sections = sections.lowerBound...end }
+                    }
+                }
+            } else {
+                LabeledContent {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("\(weekdayTitle) 第 \(Self.rangeText(Array(sections))) 节")
+                        Text(timeText)
+                            .foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.trailing)
+                } label: {
+                    Label("时间", systemImage: "clock")
+                }
 
-            Group {
-                WeekdayPicker(selection: $weekday, accent: accent, onInteract: endEditing)
-                SectionRuler(
-                    selection: $sections,
-                    limit: sectionLimit,
-                    campus: campus,
-                    accent: accent,
-                    spokenValue: String(localized: "第 \(Self.rangeText(Array(sections))) 节，\(timeText)"),
-                    onInteract: endEditing
-                )
+                Group {
+                    WeekdayPicker(selection: $weekday, accent: accent, onInteract: endEditing)
+                    SectionRuler(
+                        selection: $sections,
+                        limit: sectionLimit,
+                        campus: campus,
+                        accent: accent,
+                        spokenValue: String(localized: "第 \(Self.rangeText(Array(sections))) 节，\(timeText)"),
+                        onInteract: endEditing
+                    )
+                }
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             }
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }
+    }
+
+    private func selectionRow<Content: View>(_ title: LocalizedStringKey, value: String,
+                                             @ViewBuilder options: () -> Content) -> some View {
+        let label = Text(title).font(.subheadline).foregroundStyle(.secondary)
+        let selection = HStack(spacing: 6) {
+            Text(value)
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 16, weight: .semibold))
+        }
+        .foregroundStyle(accent)
+
+        return Menu {
+            options()
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    label.fixedSize()
+                    Spacer(minLength: 8)
+                    selection.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    label
+                    selection
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityInputLabels([Text(title)])
     }
 
     // MARK: - 教学周
 
     private var weekSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            LabeledContent {
+            if dynamicTypeSize.isAccessibilitySize {
+                Text("教学周").font(.headline).accessibilityAddTraits(.isHeader)
                 weekMenu
-            } label: {
-                Label("教学周", systemImage: "calendar")
+                    .frame(minHeight: 44)
+            } else {
+                LabeledContent {
+                    weekMenu
+                } label: {
+                    Label("教学周", systemImage: "calendar")
+                }
             }
 
-            Group {
-                WeekPicker(
-                    selection: $weeks,
-                    limit: weekLimit,
-                    markedWeek: initialWeek,
-                    accent: accent,
-                    onInteract: endEditing
-                )
-                note
+            if dynamicTypeSize.isAccessibilitySize {
+                WeekPicker(selection: $weeks, limit: weekLimit, markedWeek: initialWeek,
+                           accent: accent, onInteract: endEditing)
+                if let warning = weeks.isEmpty ? String(localized: "至少选择一周") : conflictText {
+                    Label(warning, systemImage: "exclamationmark.circle").font(.footnote)
+                }
+            } else {
+                Group {
+                    WeekPicker(
+                        selection: $weeks,
+                        limit: weekLimit,
+                        markedWeek: initialWeek,
+                        accent: accent,
+                        onInteract: endEditing
+                    )
+                    note
+                }
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             }
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }
     }
 
@@ -207,10 +276,11 @@ struct CustomCourseForm: View {
         } label: {
             HStack(spacing: 4) {
                 Text(weekSummary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
+                    .multilineTextAlignment(.leading)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
+                    .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 16, weight: .semibold) : .caption2.weight(.semibold))
             }
             .foregroundStyle(accent)
             .contentShape(Rectangle())
@@ -250,7 +320,7 @@ struct CustomCourseForm: View {
     private var detailFields: some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 8) {
-                fieldLabel("地点", systemImage: "mappin.and.ellipse")
+                fieldLabel("地点或教室编号", systemImage: "mappin.and.ellipse")
                 textField("地点", text: $location, field: .location, next: .teacher)
                 fieldLabel("教师", systemImage: "person")
                     .padding(.top, 6)
@@ -279,16 +349,19 @@ struct CustomCourseForm: View {
     }
 
     /// 输入框自己带着同样的无障碍名称，旁白不用再把左边的标签读一遍
-    private func fieldLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .accessibilityHidden(true)
+    @ViewBuilder private func fieldLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Text(title).font(.headline).accessibilityHidden(true)
+        } else {
+            Label(title, systemImage: systemImage).accessibilityHidden(true)
+        }
     }
 
     private func textField(
         _ title: LocalizedStringKey, text: Binding<String>, field: Field, next: Field?
     ) -> some View {
-        let placeholder: LocalizedStringKey = field == .location ? "地点或教室编号" : "选填"
-        return TextField(placeholder, text: text)
+        let placeholder: LocalizedStringKey = field == .location && !dynamicTypeSize.isAccessibilitySize ? "地点或教室编号" : "选填"
+        return TextField(placeholder, text: text, axis: dynamicTypeSize.isAccessibilitySize ? .vertical : .horizontal)
             .textFieldStyle(.plain)
             .focused($focus, equals: field)
             .submitLabel(next == nil ? .done : .next)
@@ -306,6 +379,7 @@ struct CustomCourseForm: View {
             Text(originalMeeting == nil ? LocalizedStringKey("添加课程") : LocalizedStringKey("保存修改"))
                 .font(.body.weight(.semibold))
                 .foregroundStyle(canSave ? onAccent : Color.secondary)
+                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 10 : 0)
                 .frame(maxWidth: .infinity, minHeight: Self.saveButtonHeight)
                 .background(canSave ? accent : emptyFill, in: Capsule())
                 .contentShape(Capsule())
@@ -446,6 +520,7 @@ struct CustomCourseForm: View {
 
 private extension CustomCourseForm {
     struct WeekdayPicker: View {
+        @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
         @Binding var selection: Weekday
         let accent: Color
         let onInteract: () -> Void
@@ -467,6 +542,7 @@ private extension CustomCourseForm {
                         onInteract()
                     } label: {
                         Text(TimetableWeekGrid.weekdayTitles[index])
+                            .underline(differentiate && isSelected)
                             .font(.footnote.weight(isSelected ? .semibold : .regular))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
@@ -493,6 +569,7 @@ private extension CustomCourseForm {
 private extension CustomCourseForm {
     /// 一排节次格子。点一下选中那一大节，再点同一格只留这一节；按住拖动，从起点到手指下面这一段都选上
     struct SectionRuler: View {
+        @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
         @Binding var selection: ClosedRange<Int>
         let limit: Int
         let campus: TimetableCampus
@@ -537,6 +614,7 @@ private extension CustomCourseForm {
                     ForEach(frames.indices, id: \.self) { index in
                         let isSelected = selection.contains(index + 1)
                         Text(index + 1, format: .number)
+                            .underline(differentiate && isSelected)
                             .font(.caption.weight(isSelected ? .semibold : .regular))
                             .monospacedDigit()
                             .foregroundStyle(isSelected ? onAccent : Color.secondary)
@@ -685,6 +763,7 @@ private extension CustomCourseForm {
     /// 教学周格子。点一下切换一周；按住拖动，从起点到手指下面这一段一起选上或一起取消，
     /// 看起点那一周原来选没选
     struct WeekPicker: View {
+        @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
         @Binding var selection: Set<Int>
         let limit: Int
         /// 打开表单时正在看的那一周，格子底下点一个小圆点
@@ -693,7 +772,22 @@ private extension CustomCourseForm {
         let onInteract: () -> Void
 
         @Environment(\.colorScheme) private var colorScheme
-        @ScaledMetric(relativeTo: .footnote) private var chipHeight = Chip.baseHeight
+        @Environment(\.dynamicTypeSize) private var typeSize
+        @ScaledMetric(relativeTo: .footnote) private var scaledHeight = Chip.baseHeight
+        @ScaledMetric(relativeTo: .caption) private var numberSize: CGFloat = 12
+        @State private var availableWidth: CGFloat = 0
+
+        private var chipHeight: CGFloat {
+            typeSize.isAccessibilitySize ? max(48, numberSize * 1.3 + 20) : scaledHeight
+        }
+
+        private var columnCount: Int {
+            guard typeSize.isAccessibilitySize else { return Self.columns(for: limit) }
+            let preferred = typeSize >= .accessibility4 ? 3 : (typeSize >= .accessibility2 ? 4 : 5)
+            let minimumWidth = max(44, numberSize * 1.4 + 12)
+            let fitting = Int((availableWidth + Chip.gap) / (minimumWidth + Chip.gap))
+            return min(limit, preferred, availableWidth > 0 ? max(1, fitting) : preferred)
+        }
         @State private var drag: Drag?
 
         private struct Drag {
@@ -705,7 +799,7 @@ private extension CustomCourseForm {
         }
 
         var body: some View {
-            let columns = Self.columns(for: limit)
+            let columns = columnCount
             let rows = (limit + columns - 1) / columns
             let height = CGFloat(rows) * chipHeight + CGFloat(rows - 1) * Chip.gap
             let fill = TimetableWeekGrid.emptyCellFill(colorScheme)
@@ -737,9 +831,21 @@ private extension CustomCourseForm {
                 }
                 .frame(width: proxy.size.width, height: height, alignment: .topLeading)
                 .contentShape(Rectangle())
-                .gesture(dragGesture(geometry))
+                .gesture(dragGesture(geometry), isEnabled: !typeSize.isAccessibilitySize)
+                // A tall grid must still let a vertical swipe scroll the form.
+                .gesture(LongPressGesture(minimumDuration: 0.3)
+                    .sequenced(before: dragGesture(geometry)), isEnabled: typeSize.isAccessibilitySize)
+                .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                    guard drag == nil else { return }
+                    let week = geometry.week(at: tap.location)
+                    let origin = geometry.origin(of: week)
+                    guard tap.location.x < origin.x + geometry.chipWidth + Chip.gap else { return }
+                    toggle(week)
+                    onInteract()
+                }, isEnabled: typeSize.isAccessibilitySize)
             }
             .frame(height: height)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("教学周")
         }
@@ -755,6 +861,15 @@ private extension CustomCourseForm {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .frame(width: geometry.chipWidth, height: chipHeight)
+                .overlay(alignment: .topTrailing) {
+                    if (typeSize.isAccessibilitySize || differentiate) && isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: typeSize.isAccessibilitySize ? 11 : 8, weight: .bold))
+                            .foregroundStyle(onAccent)
+                            .padding(typeSize.isAccessibilitySize ? 4 : 2)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if week == markedWeek {
                         Circle()
@@ -766,6 +881,7 @@ private extension CustomCourseForm {
                 .placed(at: geometry.origin(of: week))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(week == markedWeek ? Text("第 \(week) 周，正在查看") : Text("第 \(week) 周"))
+                .accessibilityInputLabels([Text("第 \(week) 周"), Text("\(week) 周")])
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction { toggle(week) }
         }
@@ -809,6 +925,7 @@ private extension CustomCourseForm {
         /// 选中的周先按连续段切开，再在换行处切开，每一段画成一条
         private func bands(columns: Int) -> [ClosedRange<Int>] {
             let weeks = selection.filter { (1...limit).contains($0) }.sorted()
+            if typeSize.isAccessibilitySize { return weeks.map { $0...$0 } }
             return TimetableWeekGrid.runs(weeks).flatMap { run -> [ClosedRange<Int>] in
                 var pieces: [ClosedRange<Int>] = []
                 var start = run.lowerBound

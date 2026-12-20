@@ -13,6 +13,7 @@ import UIKit
 #endif
 
 struct MeView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let student: StudentProfile
     @Binding var avatar: StudentAvatar?
     @Binding var theme: AppTheme
@@ -27,6 +28,7 @@ struct MeView: View {
     @Environment(\.colorScheme) private var colorScheme
     #endif
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showsReviewGuide = false
     @State private var showsStudentInfo = false
     @State private var needsPasskeySetup = false
     @State private var showsPasskeySettings = false
@@ -82,6 +84,25 @@ struct MeView: View {
         #endif
     }
 
+    private var demoBadge: some View {
+        Button {
+            showsReviewGuide = true
+        } label: {
+            Label("演示账号", systemImage: "info.circle")
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.1), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.accentColor)
+        .accessibilityLabel("演示账号")
+        .accessibilityHint("查看演示说明")
+        .accessibilityInputLabels([Text("演示账号"), Text("演示说明")])
+    }
+
     private var demoSettings: some View {
         SettingView(theme: $theme, studentID: "fiveeggs-review")
     }
@@ -102,6 +123,7 @@ struct MeView: View {
                 .navigationDestination(isPresented: $showsStudentInfo) {
                     StudentInfoView(student: student, avatar: $avatar)
                 }
+                .sheet(isPresented: $showsReviewGuide) { ReviewGuideView() }
                 .sheet(isPresented: $showsIdentityCode) {
                     if let campus {
                         CampusIdentityCodeView(campus: campus, student: student, avatar: avatar,
@@ -148,38 +170,55 @@ struct MeView: View {
         #else
         List {
             Section {
-                HStack(spacing: 12) {
-                    Button {
-                        showsStudentInfo = true
-                    } label: {
-                        HStack(spacing: 16) {
-                            StudentAvatarView(avatar: avatar, size: 56)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(displayName).font(.title3.bold())
-                                Text("学号 \(student.studentID)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        Button {
+                            showsStudentInfo = true
+                        } label: {
+                            let layout = typeSize.isAccessibilitySize
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                                : AnyLayout(HStackLayout(spacing: 16))
+                            layout {
+                                StudentAvatarView(avatar: avatar, size: 56)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(displayName).font(.title3.bold())
+                                    if !typeSize.isAccessibilitySize {
+                                        Text("学号 \(student.studentID)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                             }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityElement(children: .combine)
-
-                    Button {
-                        showsIdentityCode = true
-                    } label: {
-                        Image(systemName: "qrcode")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 44, height: 44)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityInputLabels([Text("个人资料"), Text(verbatim: displayName)])
+                        .accessibilityHint("查看个人资料")
+
+                        Button {
+                            showsIdentityCode = true
+                        } label: {
+                            Image(systemName: "qrcode")
+                                .font(typeSize.isAccessibilitySize ? .system(size: 26) : .title2)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("校园身份二维码")
+                        .accessibilityInputLabels([Text("校园身份二维码"), Text("校园码"), Text("身份码")])
+                        .disabled(campus == nil && !isDemo)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("校园身份二维码")
-                    .disabled(campus == nil && !isDemo)
+                    if typeSize.isAccessibilitySize {
+                        Text(student.studentID)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("学号 \(student.studentID)")
+                    }
+                    if isDemo { demoBadge }
                 }
                 .padding(.vertical, 12)
             }
@@ -248,6 +287,7 @@ struct MeView: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
 
+                    if isDemo { demoBadge }
                     HStack(spacing: 10) {
                         Button("个人资料", systemImage: "person.text.rectangle") { showsStudentInfo = true }
                             .buttonStyle(.bordered)
@@ -587,6 +627,7 @@ private struct IdentityCodeBrightness: UIViewRepresentable {
 #endif
 
 private struct IdentityPassSheet<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ViewBuilder let content: () -> Content
     let close: () -> Void
     var refresh: (() -> Void)? = nil
@@ -599,26 +640,37 @@ private struct IdentityPassSheet<Content: View>: View {
                 .frame(maxWidth: .infinity)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            Text("校园身份码")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .overlay(alignment: .leading) {
-                    Button("关闭", action: close)
-                        .buttonStyle(.bordered)
-                        .keyboardShortcut(.cancelAction)
-                        .padding(.leading, 24)
+            HStack(spacing: 8) {
+                Button(action: close) {
+                    if typeSize.isAccessibilitySize {
+                        Label("关闭", systemImage: "xmark").labelStyle(.iconOnly)
+                    } else {
+                        Text("关闭")
+                    }
                 }
-                .overlay(alignment: .trailing) {
+                .keyboardShortcut(.cancelAction)
+                .frame(width: typeSize.isAccessibilitySize ? 48 : 80, height: 44, alignment: .leading)
+
+                Text("校园身份码")
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity)
+
+                ZStack {
                     if let refresh {
                         Button("刷新校园身份码", systemImage: "arrow.clockwise", action: refresh)
                             .labelStyle(.iconOnly)
-                            .buttonStyle(.bordered)
-                            .padding(.trailing, 24)
                     }
                 }
-                .padding(.top, 8)
-                .background(.regularMaterial)
+                .frame(width: typeSize.isAccessibilitySize ? 48 : 80, height: 44, alignment: .trailing)
+            }
+            .buttonStyle(.bordered)
+            .font(typeSize.isAccessibilitySize ? .system(size: 18, weight: .semibold) : .body)
+            .padding(.horizontal, typeSize.isAccessibilitySize ? 12 : 24)
+            .padding(.top, 8)
+            .background(.regularMaterial)
         }
         .background {
             Color.fiveEggsSystemGroupedBackground
@@ -633,6 +685,8 @@ private struct IdentityPassSheet<Content: View>: View {
 }
 
 private struct IdentityPassCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.appPalette) private var palette
     let student: StudentProfile
     let avatar: StudentAvatar?
@@ -648,7 +702,7 @@ private struct IdentityPassCard: View {
             VStack(spacing: 18) {
                 Label {
                     sceneTitle
-                        .lineLimit(2)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 } icon: {
                     Image(systemName: "checkmark.shield")
                         .accessibilityHidden(true)
@@ -657,8 +711,10 @@ private struct IdentityPassCard: View {
                 .foregroundStyle(.white)
 
                 codeSurface
-                    .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: 264)
+                if typeSize.isAccessibilitySize, let code {
+                    countdownLabel(for: code)
+                }
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 24)
@@ -673,13 +729,22 @@ private struct IdentityPassCard: View {
             .shadow(color: .indigo.opacity(0.16), radius: 16, y: 8)
 
             HStack(spacing: 12) {
-                StudentAvatarView(avatar: avatar, size: 42)
-                    .accessibilityHidden(true)
+                if !typeSize.isAccessibilitySize {
+                    StudentAvatarView(avatar: avatar, size: 42)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(student.name).font(.headline)
-                    Text("学号 \(student.studentID)")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    if typeSize.isAccessibilitySize {
+                        Text(student.studentID)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("学号 \(student.studentID)")
+                    } else {
+                        Text("学号 \(student.studentID)")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -700,50 +765,53 @@ private struct IdentityPassCard: View {
     }
 
     private var codeSurface: some View {
-        RoundedRectangle(cornerRadius: 18)
-            .fill(Color.white)
-            .overlay {
-                if let code {
-                    Image(code.image, scale: 1, label: Text("校园身份二维码"))
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .padding(16)
-                } else if let failure {
-                    let message: LocalizedStringKey = failure == .authentication ? "学校登录已过期" : "暂时无法获取二维码"
-                    let action: LocalizedStringKey = failure == .authentication ? "重新登录" : "重试"
-                    VStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.circle")
-                            .font(.title2)
-                            .accessibilityHidden(true)
-                        Text(message)
-                            .font(.subheadline)
-                            .multilineTextAlignment(.center)
-                        Button(action, action: failure == .authentication ? signIn : retry)
-                            .buttonStyle(.bordered)
-                            .tint(palette.accent(in: .light))
-                    }
-                    .padding(8)
-                    .foregroundStyle(Color.black.opacity(0.82))
-                    .environment(\.colorScheme, .light)
-                } else if isLoading {
-                    ProgressView("正在获取二维码")
-                        .font(.subheadline)
-                        .environment(\.colorScheme, .light)
-                }
-            }
-            .overlay {
-                if let code {
-                    countdownBorder(for: code)
-                        .allowsHitTesting(false)
+        ZStack {
+            Color.clear.aspectRatio(1, contentMode: .fit)
+            if let code {
+                Image(code.image, scale: 1, label: Text("校园身份二维码"))
+                    .resizable()
+                    .interpolation(.none)
+                    .scaledToFit()
+                    .padding(16)
+            } else if let failure {
+                let message: LocalizedStringKey = failure == .authentication ? "学校登录已过期" : "暂时无法获取二维码"
+                let action: LocalizedStringKey = failure == .authentication ? "重新登录" : "重试"
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.title2)
                         .accessibilityHidden(true)
+                    Text(message)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                    Button(action, action: failure == .authentication ? signIn : retry)
+                        .buttonStyle(.bordered)
+                        .tint(palette.accent(in: .light))
                 }
+                .padding(8)
+                .foregroundStyle(Color.black.opacity(0.82))
+                .environment(\.colorScheme, .light)
+            } else if isLoading {
+                ProgressView("正在获取二维码")
+                    .font(.subheadline)
+                    .environment(\.colorScheme, .light)
             }
-            .overlay(alignment: .bottom) {
-                if let code {
-                    countdownLabel(for: code)
-                }
+        }
+        .background(.white, in: .rect(cornerRadius: 18))
+        .overlay {
+            if let code {
+                countdownBorder(for: code)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
+        }
+        .overlay(alignment: .bottom) {
+            if let code, !typeSize.isAccessibilitySize {
+                countdownLabel(for: code)
+                    .visualEffect { content, geometry in
+                        content.offset(y: geometry.size.height / 2 + 3)
+                    }
+            }
+        }
     }
 
     private func countdownBorder(for code: CampusIdentityCode) -> some View {
@@ -752,7 +820,7 @@ private struct IdentityPassCard: View {
 
         return outline.stroke(.white.opacity(0.25), lineWidth: 3)
             .overlay {
-                TimelineView(.animation) { context in
+                TimelineView(.animation(minimumInterval: reduceMotion ? 1 : nil)) { context in
                     let remaining = max(0, code.expiresAt.timeIntervalSince(context.date))
                     let fraction = lifetime > 0 ? min(1, remaining / lifetime) : 0
                     outline.trim(from: 0, to: fraction)
@@ -773,9 +841,6 @@ private struct IdentityPassCard: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 3)
             .background(Color(red: 0.16, green: 0.15, blue: 0.36), in: Capsule())
-            .visualEffect { content, geometry in
-                content.offset(y: geometry.size.height / 2 + 3)
-            }
             .accessibilityLabel("剩余 \(seconds) 秒")
     }
 

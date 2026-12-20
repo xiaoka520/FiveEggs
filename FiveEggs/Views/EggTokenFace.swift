@@ -216,7 +216,7 @@ struct EggTokenFace: View {
             .frame(height: 4)
             .overlay(alignment: .leading) {
                 if token.visible {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                    TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 30)) { context in
                         Capsule()
                             .fill(palette.accent(in: scheme))
                             .scaleEffect(x: token.fraction(at: context.date), y: 1, anchor: .leading)

@@ -8,6 +8,7 @@ import WUSTFoundation
 
 @MainActor
 struct LoginView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -84,6 +85,7 @@ struct LoginView: View {
     // MARK: - 流程状态
 
     @State private var showsReviewDemo = false
+    @AccessibilityFocusState(for: .voiceOver) private var errorFocused: Bool
     @State private var loginError: LocalizedStringKey?
     @State private var isSigningIn = false
     @State private var isSendingCode = false
@@ -193,6 +195,7 @@ struct LoginView: View {
                             .disabled(!canProceedWithAgreement || studentID.isEmpty || isSigningIn || isSendingCode)
                         }
                     }
+                    if typeSize.isAccessibilitySize { helpButtons }
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 32)
@@ -207,32 +210,15 @@ struct LoginView: View {
             .scrollDismissesKeyboard(.interactively)
             #endif
             .scrollBounceBehavior(.basedOnSize)
-            .contentMargins(.bottom, 52, for: .scrollContent)
+            .contentMargins(.bottom, typeSize.isAccessibilitySize ? 0 : 52, for: .scrollContent)
         }
         .overlay {
             // Only the footer extends behind the keyboard. The form still resizes and scrolls.
-            HStack(spacing: 20) {
-                Button {
-                    focusedField = nil
-                    showsPasswordRecovery = true
-                } label: {
-                    Text("忘记密码")
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                Button {
-                    focusedField = nil
-                    showsNetworkSettings = true
-                } label: {
-                    Text("网络设置")
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
+            if !typeSize.isAccessibilitySize {
+                helpButtons
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
             }
-            .font(.footnote)
-            .disabled(isSigningIn || isSendingCode)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background(AppPaletteBackground())
         #if os(iOS)
@@ -290,8 +276,8 @@ struct LoginView: View {
                 }
             }
         }
-        .animation(.snappy, value: loginOrder)
-        .animation(.snappy, value: loginError)
+        .animation(reduceMotion ? nil : .snappy, value: loginOrder)
+        .animation(reduceMotion ? nil : .snappy, value: loginError)
         #if !os(visionOS)
         .sensoryFeedback(.error, trigger: loginError) { _, newValue in
             newValue != nil
@@ -340,27 +326,59 @@ struct LoginView: View {
         acceptedPrivacyVersion = LegalDocument.privacyVersion
     }
 
-    private var agreementNotice: some View {
-        HStack(spacing: 4) {
-            if !hasAcceptedCurrentAgreements {
-                Button {
-                    agreesToPolicies.toggle()
-                } label: {
-                    Image(systemName: agreesToPolicies ? "checkmark.circle.fill" : "circle")
-                        .font(.body)
-                        .foregroundStyle(agreesToPolicies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("同意用户服务协议及隐私政策")
-                .accessibilityValue(agreesToPolicies ? "已勾选" : "未勾选")
-                .disabled(isSigningIn || isSendingCode)
+    private var helpButtons: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 20))
+        return layout {
+            Button {
+                focusedField = nil
+                showsPasswordRecovery = true
+            } label: {
+                Text("忘记密码")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            Button {
+                focusedField = nil
+                showsNetworkSettings = true
+            } label: {
+                Text("网络设置")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .font(.footnote)
+        .disabled(isSigningIn || isSendingCode)
+    }
 
-            Text(hasAcceptedCurrentAgreements ? "登录即同意" : "我已阅读并同意")
-                .foregroundStyle(.secondary)
+    private var agreementNotice: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
+            HStack(spacing: 4) {
+                if !hasAcceptedCurrentAgreements {
+                    Button {
+                        agreesToPolicies.toggle()
+                    } label: {
+                        Image(systemName: agreesToPolicies ? "checkmark.circle.fill" : "circle")
+                            .font(.body)
+                            .foregroundStyle(agreesToPolicies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("同意用户服务协议及隐私政策")
+                    .accessibilityInputLabels([Text("同意用户服务协议及隐私政策"), Text("同意协议")])
+                    .accessibilityValue(agreesToPolicies ? "已勾选" : "未勾选")
+                    .disabled(isSigningIn || isSendingCode)
+                }
+
+                Text(hasAcceptedCurrentAgreements ? "登录即同意" : "我已阅读并同意")
+                    .foregroundStyle(.secondary)
+            }
             Button { agreementPage = .terms } label: { Text("用户服务协议").foregroundStyle(.tint).underline() }
-            Text("及").foregroundStyle(.secondary)
+            if !typeSize.isAccessibilitySize { Text("及").foregroundStyle(.secondary) }
             Button { agreementPage = .privacy } label: { Text("隐私政策").foregroundStyle(.tint).underline() }
         }
         .font(.footnote)
@@ -482,6 +500,7 @@ struct LoginView: View {
             isFocused: focusedField == .phoneNumber
         ) {
             TextField("学号/手机号", text: $phoneNumber)
+                .accessibilityInputLabels([Text("学号/手机号"), Text("手机号"), Text("学号")])
                 .textContentType(.telephoneNumber)
                 .fiveEggsNoCapitalization()
                 .autocorrectionDisabled()
@@ -523,8 +542,10 @@ struct LoginView: View {
             .font(.subheadline.weight(.semibold))
             .frame(minWidth: 76)
         }
+        .accessibilityLabel("获取验证码")
+        .accessibilityValue(isSendingCode ? Text("正在发送") : remaining > 0 ? Text("\(remaining) 秒后可重新获取") : Text(""))
         .disabled(!canSendCode)
-        .animation(.snappy, value: remaining)
+        .animation(reduceMotion ? nil : .snappy, value: remaining)
     }
 
     private var signInButton: some View {
@@ -542,7 +563,7 @@ struct LoginView: View {
         .accessibilityIdentifier("login.submit")
         .buttonStyle(LoginPrimaryButtonStyle(isLoading: isSigningIn, isActive: canSignIn))
         .disabled(!canSignIn)
-        .animation(.snappy, value: isSigningIn)
+        .animation(reduceMotion ? nil : .snappy, value: isSigningIn)
     }
 
     private func errorBanner(_ message: LocalizedStringKey) -> some View {
@@ -557,7 +578,11 @@ struct LoginView: View {
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
             .transition(.move(edge: .top).combined(with: .opacity))
-            .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(message))
+            .accessibilityIdentifier("login.error")
+            .accessibilityFocused($errorFocused)
+            .onChange(of: message, initial: true) { _, _ in errorFocused = true }
     }
 
     private var smsCodeBinding: Binding<String> {
@@ -917,6 +942,7 @@ private struct OfficialTeachingLoginSheet: View {
 
 /// 输入行：前置图标 + 输入框 + 可选的尾部控件，聚焦时描边高亮
 private struct LoginInputRow<Field: View, Accessory: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let systemImage: String
     private let isFocused: Bool
     private let field: Field
@@ -942,10 +968,11 @@ private struct LoginInputRow<Field: View, Accessory: View>: View {
                 .font(.body.weight(.medium))
                 .foregroundStyle(isFocused ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(width: iconWidth)
-                .contentTransition(.symbolEffect(.replace))
+                .accessibilityHidden(true)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 // 动画只挂在图标上，不再包住整行的位置和尺寸
                 .animation(.easeOut(duration: 0.18), value: isFocused)
-                .animation(.snappy, value: systemImage)
+                .animation(reduceMotion ? nil : .snappy, value: systemImage)
                 .accessibilityHidden(true)
 
             field
@@ -979,6 +1006,7 @@ extension LoginInputRow where Accessory == EmptyView {
 
 /// 主按钮：常态实心，登录中换成原来的流光动画
 private struct LoginPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appPalette) private var palette
     let isLoading: Bool
     let isActive: Bool
@@ -1003,7 +1031,7 @@ private struct LoginPrimaryButtonStyle: ButtonStyle {
             .opacity(isActive || isLoading ? 1 : 0.45)
             // 按压动画只作用于缩放，不接管按钮的位移
             .animation(.snappy(duration: 0.2)) { content in
-                content.scaleEffect(configuration.isPressed ? 0.97 : 1)
+                content.scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             }
             .geometryGroup()
     }
@@ -1059,22 +1087,13 @@ private struct ReviewDemoView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var review = ReviewDemoState()
-    @State private var showsReviewGuide = false
     @State private var timetable = TimetableModel.demo
     @State private var laundry = LaundrySession()
     @State private var theme = AppTheme.system
     @Binding var widgetRoute: CampusWidgetKind?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("演示模式").font(.headline)
-                Spacer()
-                Button("演示说明") { showsReviewGuide = true }
-                Button("退出演示") { dismiss() }
-            }
-            .padding()
-
+        Group {
             #if os(macOS)
             ReviewAppearance { NavigationStack { tabs } }
             #else
@@ -1086,7 +1105,6 @@ private struct ReviewDemoView: View {
         #endif
         .environment(review)
         .defaultAppStorage(review.defaults)
-        .sheet(isPresented: $showsReviewGuide) { ReviewGuideView() }
         .onAppear { FiveEggsRuntime.shared.beginReviewDemo(timetable: timetable) }
         .onDisappear {
             FiveEggsRuntime.shared.endReviewDemo()

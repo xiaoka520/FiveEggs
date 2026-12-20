@@ -3,6 +3,7 @@ import SwiftUI
 import WUSTFoundation
 
 struct CampusToolsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     enum Destination: Hashable {
         case exams
         case laundry
@@ -59,11 +60,16 @@ struct CampusToolsView: View {
             .toolbar(.hidden, for: .navigationBar)
             #endif
             .navigationDestination(item: $selection.selected) { tool in
+                #if os(iOS)
+                let destination = page(for: tool).modifier(ToolTransitionInteraction())
+                if reduceMotion {
+                    destination
+                } else {
+                    destination.navigationTransition(.zoom(sourceID: tool, in: toolTransition))
+                }
+                #else
                 page(for: tool)
-                    #if os(iOS)
-                    .modifier(ToolTransitionInteraction())
-                    .navigationTransition(.zoom(sourceID: tool, in: toolTransition))
-                    #endif
+                #endif
             }
             .navigationDestination(item: $destination) { destination in
                 switch destination {
@@ -787,6 +793,7 @@ enum ReviewSamples {
 }
 
 private struct ReviewLaundryView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(ReviewDemoState.self) private var review
     private let rooms = ["学生公寓洗衣房", "南区洗衣房"]
 
@@ -794,8 +801,21 @@ private struct ReviewLaundryView: View {
         @Bindable var review = review
         List {
             Section("洗衣房") {
-                Picker("选择洗衣房", selection: $review.room) {
-                    ForEach(rooms, id: \.self) { Text($0) }
+                if typeSize.isAccessibilitySize {
+                    Menu {
+                        Picker("选择洗衣房", selection: $review.room) {
+                            ForEach(rooms, id: \.self) { Text($0) }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("选择洗衣房").font(.caption).foregroundStyle(.secondary)
+                            Text(review.room).multilineTextAlignment(.leading)
+                        }
+                    }
+                } else {
+                    Picker("选择洗衣房", selection: $review.room) {
+                        ForEach(rooms, id: \.self) { Text($0) }
+                    }
                 }
                 let first = review.room == rooms[0]
                 machine(first ? "洗衣机 08" : "洗衣机 12", room: review.room)

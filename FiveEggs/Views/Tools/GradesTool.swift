@@ -18,18 +18,23 @@ struct GradesTool: View {
     var body: some View {
         VStack(spacing: 0) {
             AcademicFilterBar {
-                CachedToolQuery(key: "grades.options", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchGradeQueryOptions() } ?? ReviewSamples.gradeOptions }) { options in
+                CachedToolQuery(key: "grades.options.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchGradeQueryOptions() } ?? ReviewSamples.gradeOptions }) { options in
                     HStack(spacing: 8) {
                         AcademicFilterMenu(
-                            title: "学期", allTitle: "全部学期",
+                            title: "学期", systemImage: "calendar", allTitle: "全部学期",
                             options: options.terms.filter { !$0.id.isEmpty },
                             id: \.id, name: \.name, selection: $term
                         )
                         AcademicFilterMenu(
-                            title: "课程性质", allTitle: "全部性质",
+                            title: "课程性质", systemImage: "line.3.horizontal.decrease", allTitle: "全部性质",
                             options: options.courseNatures.filter { !$0.id.isEmpty },
                             id: \.id, name: \.name, selection: $nature
                         )
+                    }
+                    .onChange(of: options.terms, initial: true) {
+                        if !term.isEmpty && !options.terms.contains(where: { $0.id == term }) {
+                            term = ""
+                        }
                     }
                 }
                 AcademicToggleChip(title: "只看最好成绩", isOn: $bestOnly)
@@ -316,6 +321,7 @@ private struct GradeBoard: View {
 }
 
 private struct GradeOverview: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let entries: [GradeEntry]
     let isDemo: Bool
     @ScaledMetric(relativeTo: .largeTitle) private var figureSize: CGFloat = 52
@@ -323,7 +329,10 @@ private struct GradeOverview: View {
     var body: some View {
         let summary = GradeSummary(entries)
         VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .top, spacing: 12) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            layout {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("平均学分绩点")
                         .font(.subheadline.weight(.medium))
@@ -340,8 +349,8 @@ private struct GradeOverview: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 6) {
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 6) {
                     GradeOverviewFact(value: "\(entries.count)", label: "门课程")
                     if let earned = summary.earnedCredits {
                         GradeOverviewFact(value: gradeNumber(earned, digits: 1), label: "学分")
@@ -352,7 +361,19 @@ private struct GradeOverview: View {
                 }
                 .padding(.top, 4)
             }
-            GradeHistogram(counts: summary.bandCounts)
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(ScoreBand.allCases) { band in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(band.title) · \(summary.bandCounts[band] ?? 0) 门").font(.subheadline)
+                            Text("绩点 \(band.range)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            } else {
+                GradeHistogram(counts: summary.bandCounts)
+            }
             let source: LocalizedStringKey = isDemo
                 ? "示例成绩按学校 4 分制换算"
                 : "按当前筛选结果统计，绩点取自教务系统，缺失时按学校 4 分制换算"
@@ -431,15 +452,19 @@ private struct GradeHistogram: View {
 }
 
 private struct GradeTermSection: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let group: GradeTermGroup
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+            layout {
                 Text(group.title)
                     .font(.title3.weight(.bold))
                     .foregroundStyle(Color.primary)
-                Spacer(minLength: 8)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 Text("\(group.entries.count) 门")
                 if let average = group.average {
                     Text("绩点 \(gradeNumber(average))")
@@ -466,6 +491,8 @@ private struct GradeTermSection: View {
 }
 
 private struct GradeRow: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.dynamicTypeSize) private var typeSize
     let entry: GradeEntry
 
     var body: some View {
@@ -473,13 +500,25 @@ private struct GradeRow: View {
             GradeDetail(entry: entry)
         } label: {
             HStack(spacing: 14) {
-                GradeDial(entry: entry, diameter: 46, lineWidth: 4)
+                if !typeSize.isAccessibilitySize {
+                    GradeDial(entry: entry, diameter: 46, lineWidth: 4)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(entry.course)
                         .font(.body.weight(.medium))
-                        .lineLimit(2)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         .multilineTextAlignment(.leading)
-                    AcademicMetaRow(items: entry.metaItems)
+                    if differentiate, let band = entry.band {
+                        Text(band.title).font(.caption.bold()).foregroundStyle(.primary)
+                    }
+                    if typeSize.isAccessibilitySize {
+                        Text("成绩 \(entry.score) · 绩点 \(gradePointText(entry.point))").font(.subheadline)
+                        if !entry.metaItems.isEmpty {
+                            Text(entry.metaItems.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        AcademicMetaRow(items: entry.metaItems)
+                    }
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
@@ -492,6 +531,11 @@ private struct GradeRow: View {
             .accessibilityElement(children: .combine)
         }
         .buttonStyle(AcademicPressableStyle())
+        .accessibilityLabel(Text(verbatim: entry.course))
+        .accessibilityInputLabels([Text(verbatim: entry.course), Text("\(entry.course)成绩")])
+        .accessibilityValue(Text(verbatim: ([String(localized: "成绩 \(entry.score)"),
+                                             String(localized: "绩点 \(gradePointText(entry.point))")] + [entry.band?.title].compactMap { $0 } + entry.metaItems)
+            .joined(separator: "，")))
     }
 }
 
@@ -512,7 +556,7 @@ private struct GradeDial: View {
             Text(entry.point.map { gradeNumber($0) } ?? "—")
                 .font(.system(size: diameter * 0.3, weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(entry.tone.color)
+                .foregroundStyle(AcademicInk(tint: entry.tone.color))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .padding(.horizontal, lineWidth + 2)
@@ -525,6 +569,7 @@ private struct GradeDial: View {
 // MARK: - 详情
 
 private struct GradeDetail: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let entry: GradeEntry
 
     var body: some View {
@@ -536,7 +581,10 @@ private struct GradeDetail: View {
                     .font(.title3.weight(.bold))
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
-                HStack(spacing: 6) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(spacing: 6))
+                layout {
                     if let band = entry.band {
                         AcademicTag(band.title, color: band.color)
                     }

@@ -76,11 +76,14 @@ struct CampusToolsHome: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if showsSignIn { signIn }
-                    if !shortcuts.isEmpty {
+                    if type.isAccessibilitySize && !shortcuts.isEmpty {
+                        toolGrid(shortcuts, columns: columns)
+                            .accessibilityIdentifier("tools.platforms")
+                    } else if !shortcuts.isEmpty {
                         ScrollView(.horizontal) {
                             reorderable(shortcuts) {
                                 HStack(spacing: 12) {
-                                    ForEach(shortcuts) { tool in toolLink(tool) }
+                                    ForEach(shortcuts) { tool in toolLink(tool, in: shortcuts) }
                                 }
                                 .scrollTargetLayout()
                             }
@@ -172,7 +175,7 @@ struct CampusToolsHome: View {
     private func toolGrid(_ items: [CampusTool], columns: [GridItem]) -> some View {
         reorderable(items) {
             LazyVGrid(columns: columns, spacing: 14) {
-                ForEach(items) { tool in toolLink(tool) }
+                ForEach(items) { tool in toolLink(tool, in: items) }
             }
         }
     }
@@ -204,7 +207,7 @@ struct CampusToolsHome: View {
         #endif
     }
 
-    private func toolLink(_ tool: CampusTool) -> some View {
+    private func toolLink(_ tool: CampusTool, in items: [CampusTool]) -> some View {
         let lifted = drag?.tool == tool
         let pressing = pressed == tool && drag == nil
         let feedback: Animation = pressing ? .easeOut(duration: 0.12) : .spring(duration: 0.23, bounce: 0.23)
@@ -225,7 +228,31 @@ struct CampusToolsHome: View {
             .accessibilityLabel(Text(tool.title))
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("tools." + tool.rawValue)
-            .accessibilityAction { if !editing { onSelect(tool) } }
+            .accessibilityInputLabels(tool.inputLabels)
+            .accessibilityAction {
+                guard drag == nil else { return }
+                if editing { finishEditing() } else { onSelect(tool) }
+            }
+            .accessibilityHint(editing ? Text("结束排序") : Text(""))
+            .accessibilityActions {
+                if let index = items.firstIndex(of: tool), drag == nil {
+                    if index > 0 {
+                        Button("前移一位") { moveCard(tool, in: items, to: index - 1) }
+                    }
+                    if index + 1 < items.count {
+                        Button("后移一位") { moveCard(tool, in: items, to: index + 1) }
+                    }
+                }
+            }
+    }
+
+    private func moveCard(_ tool: CampusTool, in items: [CampusTool], to index: Int) {
+        let others = items.filter { $0 != tool }
+        var order = ToolOrder(savedOrder)
+        order.move([tool], before: index < others.count ? others[index] : nil, in: items)
+        editing = true
+        savedOrder = order.stored
+        AccessibilityNotification.Announcement(String(localized: "已移至第 \(index + 1) 位，共 \(items.count) 项")).post()
     }
 
     private struct Lift {
@@ -307,6 +334,9 @@ struct CampusToolsHome: View {
 }
 
 private struct CampusToolCard: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     let tool: CampusTool
     let background: Color
 
@@ -330,18 +360,43 @@ private struct CampusToolCard: View {
     }
 
     @ViewBuilder var body: some View {
-        if tool.usesMiniCard {
+        if typeSize.isAccessibilitySize {
+            HStack(spacing: 12) {
+                icon(size: 26)
+                Text(tool.title).font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { cardBackground(RoundedRectangle(cornerRadius: 18)) }
+        } else if tool.usesMiniCard {
             miniCard
         } else {
             regularCard
         }
     }
 
+    private func cardBackground(_ shape: RoundedRectangle) -> some View {
+        shape.fill(background)
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Color.primary.opacity(0.55), lineWidth: 1)
+                }
+            }
+    }
+
+    private var iconStyle: AnyShapeStyle {
+        let color = artwork.color
+        guard contrast == .increased else { return AnyShapeStyle(color.gradient) }
+        let dark = scheme == .dark
+        return AnyShapeStyle(color.mix(with: dark ? .white : .black, by: dark ? 0.32 : 0.5, in: .device))
+    }
+
     private func icon(size: CGFloat) -> some View {
         Image(systemName: artwork.symbol)
             .font(.system(size: size, weight: .medium))
             .symbolRenderingMode(.monochrome)
-            .foregroundStyle(artwork.color.gradient)
+            .foregroundStyle(iconStyle)
             .frame(width: size + 2, height: size + 2, alignment: .leading)
             .accessibilityHidden(true)
     }
@@ -358,7 +413,7 @@ private struct CampusToolCard: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .frame(minWidth: 150, minHeight: 46, alignment: .leading)
-        .background(background, in: shape)
+        .background { cardBackground(shape) }
         .contentShape(shape)
     }
 
@@ -374,7 +429,7 @@ private struct CampusToolCard: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: 106, alignment: .leading)
-        .background(background, in: shape)
+        .background { cardBackground(shape) }
         .contentShape(shape)
     }
 }

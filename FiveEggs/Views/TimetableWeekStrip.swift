@@ -11,6 +11,7 @@ import WUSTFoundation
 /// 往下拖着展开时，外面每一帧都在重算。这里遵循 `Equatable`、外面套 `.equatable()`，
 /// 输入没变就整条跳过，不跟着每一帧把整个学期重排、重画一遍。
 struct TimetableWeekStrip: View, Equatable {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     /// 某一周的周一是几月几号
     struct WeekStart: Hashable {
         let month: Int
@@ -140,6 +141,7 @@ struct TimetableWeekStrip: View, Equatable {
         }
         .buttonStyle(CardPressStyle())
         .accessibilityLabel(accessibilityLabel(for: page, isCurrent: isCurrent))
+        .accessibilityInputLabels([Text("第 \(page.number) 周"), Text("\(page.number) 周")])
         .accessibilityValue(page.courseCount == 0 ? "没有课" : "\(page.courseCount) 次课")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -156,6 +158,9 @@ struct TimetableWeekStrip: View, Equatable {
         }
 
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if differentiate && page.number == selectedWeek {
+                Image(systemName: "checkmark").font(.caption2.bold()).accessibilityHidden(true)
+            }
             if isCurrent {
                 Text("\(number)\(week)")
                 Spacer(minLength: 2)

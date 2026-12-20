@@ -266,6 +266,7 @@ private struct TrainingPlanDocumentLoader: View {
 }
 
 private struct PlanDocument: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: TrainingPlanDocumentModel
     @Binding var scrollTarget: Int?
 
@@ -280,7 +281,7 @@ private struct PlanDocument: View {
             )
             if !model.outline.isEmpty {
                 PlanContentsCard(outline: model.outline, collapsed: model.collapsedOutline) { index in
-                    withAnimation(.easeInOut(duration: 0.35)) { scrollTarget = index }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { scrollTarget = index }
                 }
                 .padding(.top, 20)
                 .padding(.bottom, 8)
@@ -297,7 +298,7 @@ private struct PlanDocument: View {
                     Menu {
                         ForEach(model.outline) { item in
                             Button {
-                                withAnimation(.easeInOut(duration: 0.35)) { scrollTarget = item.index }
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { scrollTarget = item.index }
                             } label: {
                                 Text(String(repeating: "　", count: item.heading.level - 1) + item.heading.fullText)
                             }
@@ -312,6 +313,7 @@ private struct PlanDocument: View {
 }
 
 private struct PlanTitlePage: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let sectionCount: Int
     let tableCount: Int
@@ -326,7 +328,10 @@ private struct PlanTitlePage: View {
             Capsule()
                 .fill(Color.accentColor)
                 .frame(width: 40, height: 4)
-            HStack(spacing: 20) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                : AnyLayout(HStackLayout(spacing: 20))
+            layout {
                 if sectionCount > 0 { PlanTitleFact(value: sectionCount, unit: "个小节") }
                 if tableCount > 0 { PlanTitleFact(value: tableCount, unit: "张表格") }
                 PlanTitleFact(value: readingMinutes, unit: "分钟读完", prefix: "约")
@@ -360,6 +365,7 @@ private struct PlanTitleFact: View {
 
 /// 页内目录：默认只列一级标题，可展开看全部
 private struct PlanContentsCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let outline: [PlanOutlineItem]
     let collapsed: [PlanOutlineItem]
     let onJump: (Int) -> Void
@@ -391,7 +397,7 @@ private struct PlanContentsCard: View {
 
             if collapsed.count < outline.count {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 4) {
                         Text(toggleTitle)
@@ -410,6 +416,7 @@ private struct PlanContentsCard: View {
 }
 
 private struct PlanContentsRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let heading: PlanHeading
 
     var body: some View {
@@ -422,7 +429,7 @@ private struct PlanContentsRow: View {
             Text(heading.title)
                 .font(heading.level == 1 ? Font.subheadline.weight(.semibold) : Font.subheadline)
                 .foregroundStyle(heading.level == 1 ? Color.primary : Color.secondary)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             Spacer(minLength: 8)
         }
         .padding(.leading, CGFloat(heading.level - 1) * 14)
@@ -514,6 +521,7 @@ private struct PlanHeadingView: View {
 // MARK: - 表格
 
 private struct PlanTableCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let model: PlanTableModel
 
     var body: some View {
@@ -522,7 +530,7 @@ private struct PlanTableCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.title)
                     .font(.body.weight(.semibold))
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                 Text("\(model.rowCount) 行 × \(model.columnCount) 列")
                     .font(.caption)
@@ -591,6 +599,7 @@ private enum PlanTableDensity: CaseIterable, Hashable {
 }
 
 private struct PlanTableView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: PlanTableModel
     @State private var density: PlanTableDensity = .regular
 
@@ -611,7 +620,7 @@ private struct PlanTableView: View {
                     .strokeBorder(Color.fiveEggsSeparator, lineWidth: 0.5)
             }
             .padding()
-            .animation(.easeInOut(duration: 0.25), value: density)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: density)
             // 整表启用一次即可，避免每个单元格都安装一套文本选择修饰符。
             .textSelection(.enabled)
         }

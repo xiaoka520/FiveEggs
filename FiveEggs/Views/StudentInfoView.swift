@@ -106,6 +106,7 @@ struct StudentInfoView: View {
         } label: {
             Label(title, systemImage: icon)
         }
+        .modifier(AccessibleDetailLayout())
         .padding(.vertical, 4)
     }
 }

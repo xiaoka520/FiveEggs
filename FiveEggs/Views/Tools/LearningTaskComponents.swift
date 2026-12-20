@@ -39,6 +39,7 @@ struct LearningTaskSection<Rows: View>: View {
 }
 
 struct LearningTaskCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let course: String
     let symbol: String
     let title: String
@@ -72,7 +73,10 @@ struct LearningTaskCard: View {
     }
 
     private func dateRow(_ label: LocalizedStringKey, _ date: Date) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        return layout {
             Text(label)
             Text(date, format: .dateTime.year().month().day().hour().minute())
         }

@@ -12,7 +12,7 @@ struct CreditsTool: View {
 
     var body: some View {
         ScrollView {
-            CachedToolQuery(key: "credits", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchCreditProgress() } ?? ReviewSamples.credits() }) { progress in
+            CachedToolQuery(key: "credits.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchCreditProgress() } ?? ReviewSamples.credits() }) { progress in
                 let stats: CreditStats? = progress.pastSemesterStatistics.map { stats in
                     CreditStats(
                         completedCredits: credit(stats.completedCredits),
@@ -156,6 +156,7 @@ private struct CreditsBoard: View {
 }
 
 private struct CreditsOverview: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let stats: CreditStats?
     let categories: [CreditGoal]
 
@@ -167,8 +168,13 @@ private struct CreditsOverview: View {
         let allDone = !measurable.isEmpty && done == measurable.count
         let pendingText = allDone ? String(localized: "所有分类都已达标") : String(localized: "还有 \(measurable.count - done) 个分类未达标")
         if stats != nil || !measurable.isEmpty {
-            HStack(alignment: .center, spacing: 20) {
-                if !measurable.isEmpty {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                : AnyLayout(HStackLayout(alignment: .center, spacing: 20))
+            layout {
+                if typeSize.isAccessibilitySize && !measurable.isEmpty {
+                    Text("分类达标 \(done)/\(measurable.count)").font(.headline)
+                } else if !measurable.isEmpty {
                     AcademicRing(
                         progress: Double(done) / Double(measurable.count),
                         lineWidth: 11,
@@ -238,6 +244,7 @@ private struct CreditsFact: View {
 }
 
 private struct CreditGoalTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let goal: CreditGoal
 
     var body: some View {
@@ -259,7 +266,7 @@ private struct CreditGoalTile: View {
 
             Text(goal.name)
                 .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 0)
@@ -288,6 +295,7 @@ private struct CreditGoalTile: View {
 }
 
 private struct CreditCourseSection: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let courses: [CreditCourse]
     @State private var filter: CreditCourseFilter = .all
 
@@ -310,7 +318,7 @@ private struct CreditCourseSection: View {
                         HStack(spacing: 8) {
                             ForEach(available, id: \.self) { option in
                                 Button {
-                                    withAnimation(.easeInOut(duration: 0.2)) { filter = option }
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { filter = option }
                                 } label: {
                                     AcademicChipLabel(
                                         text: "\(option.title) \(courses.filter { option.includes($0.tone) }.count)",
@@ -339,15 +347,23 @@ private struct CreditCourseSection: View {
 }
 
 private struct CreditCourseRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let course: CreditCourse
 
     var body: some View {
-        HStack(spacing: 12) {
-            CreditCoin(value: credit(course.credits))
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            if typeSize.isAccessibilitySize {
+                Text("\(credit(course.credits)) 学分").font(.caption)
+            } else {
+                CreditCoin(value: credit(course.credits))
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(course.name)
                     .font(.body.weight(.medium))
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 AcademicMetaRow(items: [academicTermName(course.term), course.nature].compactMap { $0 })
             }
             Spacer(minLength: 8)

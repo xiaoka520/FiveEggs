@@ -7,6 +7,7 @@ import WUSTFoundation
 // 点徽章会滚到下面对应的分类卡片，卡片里拆开必修 / 选修的完成情况。
 
 struct SecondClassTool: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let campus: CampusSession?
 
     var body: some View {
@@ -32,7 +33,7 @@ struct SecondClassTool: View {
                         evaluation: academicText(transcript.evaluation),
                         categories: categories,
                         onSelect: { index in
-                            withAnimation(.easeInOut(duration: 0.35)) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                                 proxy.scrollTo(SecondClassBoard.anchor(for: index), anchor: .top)
                             }
                         }
@@ -161,11 +162,12 @@ private struct SecondClassHeadline: View {
 }
 
 private struct SecondClassBadgeWall: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let categories: [SecondClassCategory]
     let onSelect: (Int) -> Void
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 12)], spacing: 20) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 240 : 92), spacing: 12)], spacing: 20) {
             ForEach(categories.indices, id: \.self) { index in
                 Button {
                     onSelect(index)
@@ -182,6 +184,9 @@ private struct SecondClassBadgeWall: View {
 
 /// 徽章：外圈是进度，达标后内圈点亮成暖色
 private struct SecondClassBadge: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     let category: SecondClassCategory
 
     var body: some View {
@@ -191,13 +196,13 @@ private struct SecondClassBadge: View {
                 lineWidth: 4,
                 tint: category.isDone ? .orange : .accentColor
             ) {
-                Image(systemName: category.symbol)
+                Image(systemName: differentiate && category.isDone ? "checkmark" : category.symbol)
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(category.isDone ? Color.white : Color.secondary)
+                    .foregroundStyle(category.isDone ? (contrast == .increased ? Color.black : Color.white) : Color.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
                         Circle().fill(category.isDone
-                            ? AnyShapeStyle(LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            ? AnyShapeStyle(LinearGradient(colors: contrast == .increased ? [.yellow, .yellow] : [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
                             : AnyShapeStyle(Color.secondary.opacity(0.12)))
                     }
                     .padding(6)
@@ -207,7 +212,7 @@ private struct SecondClassBadge: View {
             Text(category.name)
                 .font(.caption.weight(.semibold))
                 .multilineTextAlignment(.center)
-                .lineLimit(2)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
             Text("\(credit(category.earned)) / \(credit(category.required))")
                 .font(.caption2)
@@ -221,14 +226,19 @@ private struct SecondClassBadge: View {
 }
 
 private struct SecondClassCategoryCard: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     let category: SecondClassCategory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+            layout {
                 Image(systemName: category.symbol)
-                    .font(.headline)
-                    .foregroundStyle(category.isDone ? Color.white : Color.accentColor)
+                    .font(typeSize.isAccessibilitySize ? .system(size: 21) : .headline)
+                    .foregroundStyle(category.isDone ? (contrast == .increased ? Color.black : Color.white) : Color.accentColor)
                     .frame(width: 38, height: 38)
                     .background {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -239,7 +249,7 @@ private struct SecondClassCategoryCard: View {
                         .font(.headline)
                     Text(category.statusText)
                         .font(.caption)
-                        .foregroundStyle(category.isDone ? Color.green : Color.secondary)
+                        .foregroundStyle(category.isDone ? (contrast == .increased ? Color.primary : Color.green) : Color.secondary)
                 }
                 Spacer(minLength: 8)
                 HStack(alignment: .firstTextBaseline, spacing: 2) {

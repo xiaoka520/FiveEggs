@@ -15,6 +15,8 @@ import UIKit
 /// - 表头和浅色列标记今天，正在上课的卡片可使用 HDR 辉光。
 /// - 换周时，两周都有的课留在原处，没有了的课淡出，新出现的课浮上来；表头日期像闹钟滚轮一样滚到新数字。
 struct TimetableWeekGrid: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.colorSchemeContrast) private var contrast
     nonisolated static let currentCourseHDRKey = "timetableCurrentCourseHDR"
     static let currentCourseHDRDefault = true
 
@@ -208,7 +210,11 @@ struct TimetableWeekGrid: View {
                             }
                             .accessibilityElement()
                             .accessibilityLabel(Text("\(day.title)，第 \(slots[row].lowerBound) 至 \(slots[row].upperBound) 节"))
-                            .accessibilityAction(named: Text("添加课程")) {
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint("添加课程")
+                            .accessibilityInputLabels([Text("\(day.title)第\(slots[row].lowerBound)至\(slots[row].upperBound)节"),
+                                                       Text("\(day.title)第\(slots[row].lowerBound)节添加课程")])
+                            .accessibilityAction {
                                 onSelectEmptySlot(weekday, slots[row])
                             }
                     } else {
@@ -254,11 +260,11 @@ struct TimetableWeekGrid: View {
                     Text(verbatim: location)
                         .font(compact ? .system(size: scaledSmallText * 0.9) : gridFont(.caption2, size: 11))
                         .lineLimit(compact ? 4 : 3)
-                        .opacity(0.8)
+                        .opacity(contrast == .increased ? 1 : 0.8)
                 }
             }
             .minimumScaleFactor(compact ? 0.75 : 0.85)
-            .foregroundStyle(tint.text(colorScheme))
+            .foregroundStyle(contrast == .increased ? Color.primary : tint.text(colorScheme))
             .padding(.horizontal, compact ? 3 : 4 + 8 * (textScale - 1))
             .padding(.vertical, 5 + 6 * (textScale - 1))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -266,18 +272,22 @@ struct TimetableWeekGrid: View {
             .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         }
         .buttonStyle(CardPressStyle())
-        .accessibilityLabel(accessibilityLabel(for: item, day: day.title))
+        .accessibilityLabel(accessibilityLabel(for: item, day: day))
+        .accessibilityInputLabels([
+            Text(verbatim: meeting.name),
+            Text("\(day.title)\(meeting.name)"),
+            Text("\(day.title)第\(item.sections.lowerBound)节\(meeting.name)")
+        ])
         .accessibilityHint("查看课程详情")
     }
 
     @ViewBuilder
     private func cardBackground(_ tint: CourseTint, item: Placement, day: Day) -> some View {
-        let color = tint.fill(colorScheme)
+        let color = contrast == .increased ? Color.fiveEggsSecondarySystemGroupedBackground : tint.fill(colorScheme)
+        let ongoing = day.isToday && campus.classTime(sections: item.sections, location: item.meeting.location)?.contains(minuteOfDay) == true
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *),
-           currentCourseHDR, day.isToday,
-           let time = campus.classTime(sections: item.sections, location: item.meeting.location),
-           time.contains(minuteOfDay) {
+           currentCourseHDR, ongoing, !differentiate, contrast != .increased {
             ZStack {
                 if canShowHDRGlow {
                     RoundedRectangle(cornerRadius: Self.cornerRadius + 1, style: .continuous)
@@ -296,6 +306,13 @@ struct TimetableWeekGrid: View {
             .allowedDynamicRange(.constrainedHigh)
         } else {
             shape.fill(color)
+                .overlay {
+                    if ongoing && (differentiate || contrast == .increased) {
+                        shape.strokeBorder(Color.primary, lineWidth: 2)
+                    } else if contrast == .increased {
+                        shape.strokeBorder(Color.primary.opacity(0.55), lineWidth: 1)
+                    }
+                }
         }
     }
 
@@ -304,13 +321,14 @@ struct TimetableWeekGrid: View {
         return (clock.hour ?? 0) * 60 + (clock.minute ?? 0)
     }
 
-    private func accessibilityLabel(for item: Placement, day: String) -> String {
+    private func accessibilityLabel(for item: Placement, day: Day) -> String {
         let meeting = item.meeting
-        let time = campus.classTime(sections: item.sections, location: meeting.location)
-            .map(TimetableCampus.timeLabel)
+        let interval = campus.classTime(sections: item.sections, location: meeting.location)
+        let time = interval.map(TimetableCampus.timeLabel)
             ?? String(localized: "第 \(item.sections.lowerBound)–\(item.sections.upperBound) 节")
 
-        return [day, time, meeting.name, meeting.location]
+        let ongoing = day.isToday && interval?.contains(minuteOfDay) == true
+        return [day.title, time, meeting.name, meeting.location, ongoing ? String(localized: "正在上课") : nil]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: "，")
@@ -531,6 +549,7 @@ struct CardPressStyle: ButtonStyle {
 /// 按下时缩一点、淡一点。Mac 上鼠标停在卡片上时颜色深一点（深色模式下亮一点）：
 /// 课程卡片和缩略图看上去不像按钮，不给点反馈看不出能点
 private struct CardPressBody: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let configuration: ButtonStyleConfiguration
 
     #if os(macOS)
@@ -545,9 +564,9 @@ private struct CardPressBody: View {
             .animation(.easeOut(duration: 0.12), value: isHovered)
             .onHover { isHovered = $0 }
             #endif
-            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.95 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 

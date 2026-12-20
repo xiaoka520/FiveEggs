@@ -83,6 +83,7 @@ struct ShowerSettlementView: View {
             }
             if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
         }
+        .modifier(AccessibleDetailLayout())
         .onChange(of: loginID) {
             action = nil
             cashier = nil
