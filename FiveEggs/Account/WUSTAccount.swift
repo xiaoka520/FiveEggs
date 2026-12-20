@@ -60,10 +60,27 @@ final class WUSTAccount {
         return try AccountDataVault.open(data, authenticating: avatarIdentity(studentID))
     }
 
+    // Keep distinct cookie jars inside the existing account-bound ciphertext.
+    struct SessionSnapshot: Codable {
+        var campus: [CampusCookie] = []
+        var personal: [CampusCookie] = []
+
+        static func decode(_ data: Data) throws -> Self {
+            let decoder = JSONDecoder()
+            if let legacy = try? decoder.decode([CampusCookie].self, from: data) {
+                return Self(campus: legacy)
+            }
+            return try decoder.decode(Self.self, from: data)
+        }
+    }
+
+    static func sessionSnapshot(studentID: String, in context: ModelContext) throws -> SessionSnapshot {
+        guard let data = try find(studentID: studentID, in: context)?.encryptedSession else { return .init() }
+        return try SessionSnapshot.decode(AccountDataVault.open(data, authenticating: sessionIdentity(studentID)))
+    }
+
     static func cachedSession(studentID: String, in context: ModelContext) throws -> [CampusCookie] {
-        guard let data = try find(studentID: studentID, in: context)?.encryptedSession else { return [] }
-        let plaintext = try AccountDataVault.open(data, authenticating: sessionIdentity(studentID))
-        return try JSONDecoder().decode([CampusCookie].self, from: plaintext)
+        try sessionSnapshot(studentID: studentID, in: context).campus
     }
 
     static func hasSavedPassword(studentID: String, in context: ModelContext) throws -> Bool {
@@ -86,11 +103,12 @@ final class WUSTAccount {
         return CloudAccount(studentID: studentID, lastLoginAt: date)
     }
 
-    static func cacheSession(_ cookies: [CampusCookie], studentID: String, in context: ModelContext) throws {
+    static func cacheSession(_ cookies: [CampusCookie], personal: [CampusCookie] = [], studentID: String, in context: ModelContext) throws {
         guard let account = try find(studentID: studentID, in: context) else { return }
-        account.encryptedSession = cookies.isEmpty
+        let snapshot = SessionSnapshot(campus: cookies, personal: personal.filter(\.isSchoolAuthenticationCookie))
+        account.encryptedSession = cookies.isEmpty && snapshot.personal.isEmpty
             ? nil
-            : try AccountDataVault.seal(JSONEncoder().encode(cookies), authenticating: sessionIdentity(studentID))
+            : try AccountDataVault.seal(JSONEncoder().encode(snapshot), authenticating: sessionIdentity(studentID))
         try save(in: context)
     }
 
@@ -126,9 +144,21 @@ final class WUSTAccount {
         account.lastLoginAt = .now
         if existingAccount == nil { context.insert(account) }
         try save(in: context)
-        // Only a committed real account switch invalidates local WE Learn sessions.
+        // Only a committed real account switch invalidates local platform sessions.
         // Synced items belong to the other account across all its devices.
         for previous in previousAccounts {
+            let previousSync = LearningSync(studentID: previous.studentID)
+            try? previousSync.setLocalLogin(.welearn, account: "", password: nil)
+            try? previousSync.setLocalLogin(.zhihuishu, account: "", password: nil)
+            try? previousSync.setLocalLogin(.pta, account: "", password: nil)
+            try? PTATaskCache(studentID: previous.studentID).clear()
+            if !previousSync.syncsPTA { try? PTASessionStore(studentID: previous.studentID).remove() }
+            let educg = EducgSessionStore(studentID: previous.studentID)
+            if LearningSync(studentID: previous.studentID).syncsEducg {
+                try? educg.revokeRenewal()
+            } else {
+                try? educg.remove()
+            }
             let store = LearningSessionStore<WeLearnSessionSnapshot>(service: "welearn", studentID: previous.studentID)
             if !store.sync.enabled { _ = store.deleteSnapshot() }
         }

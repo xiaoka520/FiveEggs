@@ -21,6 +21,20 @@ private final class MemoryRecords: CloudRecordStore {
 
 @MainActor
 struct CloudRecordStoreTests {
+    @Test func snapshotRequiresMatchingOwnerRecordAndServerVersion() {
+        let cache = CloudRecordCache()
+        cache.update("first", name: "a", owner: "user", tag: "1")
+        #expect(cache.value(String.self, name: "a", owner: "user", tag: "1") == "first")
+        #expect(cache.value(String.self, name: "b", owner: "user", tag: "1") == nil)
+        #expect(cache.value(String.self, name: "a", owner: "other", tag: "1") == nil)
+        #expect(cache.value(String.self, name: "a", owner: "user", tag: "2") == nil)
+        cache.update("second", name: "a", owner: "user", tag: "2")
+        #expect(cache.value(String.self, name: "a", owner: "user", tag: "1") == nil)
+        #expect(cache.value(String.self, name: "a", owner: "user", tag: "2") == "second")
+        cache.update("untagged", name: "a", owner: "user", tag: nil)
+        #expect(!cache.contains("a", owner: "user"))
+    }
+
     @Test func preferencesAreIdempotentAndStopWhenDisabled() async throws {
         let store = MemoryRecords()
         var enabled = true

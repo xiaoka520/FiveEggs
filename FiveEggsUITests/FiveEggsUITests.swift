@@ -331,13 +331,32 @@ final class FiveEggsUITests: XCTestCase {
             shot.name = title
             shot.lifetime = .keepAlways
             add(shot)
-            app.buttons["更多"].tap()
-            app.buttons["退出示例账号"].tap()
-            app.buttons["使用示例账号登录"].tap()
+            XCTAssertFalse(app.buttons["更多"].exists)
             bar.buttons.firstMatch.tap()
         }
         app.buttons["我"].tap()
         app.buttons["设置"].tap()
+        let accountButton = app.buttons["learning.weLearn"]
+        XCTAssertTrue(accountButton.waitForExistence(timeout: 5))
+        accountButton.tap()
+        app.buttons["退出登录"].tap()
+        let settingsShot = XCTAttachment(screenshot: app.screenshot())
+        settingsShot.name = "学习平台账号"
+        settingsShot.lifetime = .keepAlways
+        add(settingsShot)
+        app.buttons["工具"].tap()
+        XCTAssertTrue(app.buttons["tools.chaoxing"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["tools.weLearn"].exists)
+        let toolsShot = XCTAttachment(screenshot: app.screenshot())
+        toolsShot.name = "已登录的平台"
+        toolsShot.lifetime = .keepAlways
+        add(toolsShot)
+        app.buttons["我"].tap()
+        XCTAssertTrue(accountButton.waitForExistence(timeout: 5))
+        accountButton.tap()
+        app.buttons["工具"].tap()
+        XCTAssertTrue(app.buttons["tools.weLearn"].waitForExistence(timeout: 5))
+        app.buttons["我"].tap()
         let cloud = app.buttons["iCloud 同步"]
         for _ in 0..<3 where !cloud.isHittable { app.swipeUp() }
         cloud.tap()

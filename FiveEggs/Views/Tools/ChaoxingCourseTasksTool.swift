@@ -5,25 +5,15 @@ struct ChaoxingCourseTasksTool: View {
     let campus: CampusSession
     @State private var refreshID = 0
     @State private var loading = true
-    private static let key = "chaoxing.courseTasks"
-
-    private nonisolated struct Snapshot: Sendable {
-        let tasks: [ChaoxingCourseTask]
-        let missing: [ChaoxingCourseTasks.MissingList]
-    }
+    private typealias Snapshot = ChaoxingTaskStore.Snapshot
 
     var body: some View {
         ScrollView {
             ToolQuery(query: true, load: { _ in
-                let result = try await campus.fetchChaoxingCourseTasks()
-                return Snapshot(tasks: result.exams + result.assignments, missing: result.missingLists)
-            }, restore: { query in
-                guard let tasks = await campus.cache.read([ChaoxingCourseTask].self, key: Self.key, query: query) else { return nil }
-                return Snapshot(tasks: tasks, missing: [])
-            }, store: { query, result, token in
-                guard result.missing.isEmpty else { return }
-                await campus.cache.write(result.tasks, key: Self.key, query: query, expected: token)
-            }, cacheState: { await campus.cache.state() }, refreshID: refreshID,
+                try await campus.fetchChaoxingCourseTasks()
+            }, restore: { _ in
+                await campus.chaoxingTasks.cached()
+            }, refreshID: refreshID,
                content: { taskContent($0, loading: false) },
                loadingContent: { taskContent($0, loading: $1) })
             .frame(maxWidth: 720)

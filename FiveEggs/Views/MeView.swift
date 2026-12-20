@@ -139,7 +139,7 @@ struct MeView: View {
                 .task(id: scenePhase) {
                     guard scenePhase == .active, let campus else { return }
                     do {
-                        try await campus.refreshNickname()
+                        if let updated = try await campus.refreshDisplayProfile() { avatar = updated }
                     } catch {
                         // Keep the last available display name when a refresh fails.
                     }
@@ -237,7 +237,7 @@ struct MeView: View {
                         demoSettings
                     } else {
                         SettingView(theme: $theme, cache: campus?.cache ?? CampusCache(studentID: student.studentID),
-                                    studentID: student.studentID)
+                                    studentID: student.studentID, learningCampus: campus)
                             .onDisappear(perform: refreshPasskeySetup)
                     }
                 } label: {

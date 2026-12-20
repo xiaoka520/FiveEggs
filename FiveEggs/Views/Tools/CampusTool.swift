@@ -2,7 +2,7 @@ import SwiftUI
 
 /// These identifiers are also the values pushed by the tools navigation stack.
 enum CampusTool: String, CaseIterable, Identifiable {
-    case grades, exams, credits, training, secondClass, chaoxing, zhihuishu, weLearn
+    case grades, exams, credits, training, secondClass, chaoxing, zhihuishu, weLearn, educg, pta
     case shuttle, library, notices, laundry
 
     var id: Self { self }
@@ -21,7 +21,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
 
     var category: Category {
         switch self {
-        case .grades, .exams, .credits, .training, .secondClass, .chaoxing, .zhihuishu, .weLearn: .academics
+        case .grades, .exams, .credits, .training, .secondClass, .chaoxing, .zhihuishu, .weLearn, .educg, .pta: .academics
         case .shuttle, .library: .services
         case .notices, .laundry: .life
         }
@@ -46,6 +46,8 @@ enum CampusTool: String, CaseIterable, Identifiable {
         case .chaoxing: "超星任务"
         case .zhihuishu: "智慧树"
         case .weLearn: "WE Learn"
+        case .educg: "希冀"
+        case .pta: "PTA"
         case .grades: "课程成绩"
         case .exams: "考试安排"
         case .credits: "学分进度"
@@ -65,6 +67,8 @@ enum CampusTool: String, CaseIterable, Identifiable {
         case .exams: return [name, Text("考试")]
         case .credits: return [name, Text("学分")]
         case .chaoxing: return [name, Text("超星"), Text("学习通")]
+        case .educg: return [name, Text("Educg")]
+        case .pta: return [name, Text("拼题啊")]
         case .shuttle: return [name, Text("校车")]
         case .notices: return [name, Text("通知")]
         case .laundry: return [name, Text("洗衣机"), Text("饮水"), Text("洗衣")]
@@ -72,7 +76,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
         }
     }
 
-    var usesMiniCard: Bool { self == .chaoxing || self == .zhihuishu || self == .weLearn }
+    var usesMiniCard: Bool { self == .chaoxing || self == .zhihuishu || self == .weLearn || self == .educg || self == .pta }
 }
 
 /// Keep hidden tools in their original slots when a feature is temporarily unavailable.
@@ -100,7 +104,9 @@ struct ToolOrder {
               items.allSatisfy({ $0.category == first.category && $0.usesMiniCard == first.usesMiniCard }),
               sources.allSatisfy(items.contains) else { return }
         let slots = cards.indices.filter { items.contains(cards[$0]) }
-        var updated = slots.map { cards[$0] }.filter { !sources.contains($0) }
+        // Platform cards may already be sorted by deadline when the drag begins.
+        let visible = first.usesMiniCard ? items : slots.map { cards[$0] }
+        var updated = visible.filter { !sources.contains($0) }
         let insertion: Int
         if let target {
             guard let index = updated.firstIndex(of: target) else { return }

@@ -1,4 +1,5 @@
 import SwiftUI
+import WUSTFoundation
 #if os(iOS)
 import UIKit
 #endif
@@ -9,6 +10,7 @@ private let toolEditingHoldDuration: TimeInterval = 0.12
 struct CampusToolsHome: View {
     let toolTransition: Namespace.ID
     let tools: [CampusTool]
+    let campus: CampusSession?
     let showsSignIn: Bool
     let onSignIn: () -> Void
     let onSelect: (CampusTool) -> Void
@@ -38,7 +40,14 @@ struct CampusToolsHome: View {
     }
 
     var body: some View {
-        grid
+        TimelineView(.everyMinute) { context in
+            grid(now: max(context.date, Date.now))
+        }
+            .task(id: tools.contains(.chaoxing) ? campus.map { ObjectIdentifier($0) } : nil) {
+                guard tools.contains(.chaoxing), let store = campus?.chaoxingTasks,
+                      store.deadlines == nil else { return }
+                _ = await store.cached()
+            }
             .background(background.ignoresSafeArea())
             .safeAreaInset(edge: .bottom) {
                 if editing {
@@ -67,12 +76,34 @@ struct CampusToolsHome: View {
         editing = false
     }
 
-    private var grid: some View {
+    private func platforms(_ order: ToolOrder, now: Date) -> [CampusTool] {
+        let items = order.platforms(tools)
+        if let drag, drag.tool.usesMiniCard { return drag.items }
+        guard let campus, !editing else { return items }
+        // Stable sorting keeps the saved order for ties and undated platforms.
+        return items.map { tool -> (tool: CampusTool, due: Date) in
+            let dates: [Date]
+            switch tool {
+            case .chaoxing: dates = campus.chaoxingTasks.deadlines ?? []
+            case .zhihuishu: dates = campus.zhihuishu.tasks?.compactMap(\.deadline) ?? []
+            case .weLearn: dates = campus.weLearn.tasks?.compactMap(\.deadline) ?? []
+            case .educg: dates = campus.educg.entry?.tasks.map(\.deadline) ?? []
+            case .pta:
+                dates = campus.pta.entry?.rows.compactMap {
+                    $0.status(at: now) == .closed ? nil : ($0.submitDeadline ?? $0.deadline)
+                } ?? []
+            default: dates = []
+            }
+            return (tool, dates.lazy.filter { $0 > now }.min() ?? .distantFuture)
+        }.sorted { $0.due < $1.due }.map(\.tool)
+    }
+
+    private func grid(now: Date) -> some View {
         GeometryReader { geometry in
             let columnCount = type.isAccessibilitySize ? 1 : min(4, max(2, Int(geometry.size.width / 200)))
             let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
             let order = drag?.order ?? ToolOrder(savedOrder)
-            let shortcuts = order.platforms(tools)
+            let shortcuts = platforms(order, now: now)
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if showsSignIn { signIn }
@@ -250,6 +281,7 @@ struct CampusToolsHome: View {
         let others = items.filter { $0 != tool }
         var order = ToolOrder(savedOrder)
         order.move([tool], before: index < others.count ? others[index] : nil, in: items)
+        // Keep the manual order visible until Done restores deadline sorting.
         editing = true
         savedOrder = order.stored
         AccessibilityNotification.Announcement(String(localized: "已移至第 \(index + 1) 位，共 \(items.count) 项")).post()
@@ -347,6 +379,8 @@ private struct CampusToolCard: View {
         case .laundry: ("washer.fill", .cyan)
         case .chaoxing: ("checkmark.circle.fill", Color(red: 0.62, green: 0.32, blue: 0.98))
         case .zhihuishu: ("tree.fill", .mint)
+        case .pta: ("terminal", .indigo)
+        case .educg: ("chevron.left.forwardslash.chevron.right", .orange)
         case .weLearn: ("book.pages.fill", .blue)
         case .grades: ("chart.bar.fill", Color(red: 0.68, green: 0.36, blue: 1))
         case .exams: ("calendar", .cyan)

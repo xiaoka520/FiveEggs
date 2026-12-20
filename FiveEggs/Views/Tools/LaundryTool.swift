@@ -1274,7 +1274,7 @@ struct LaundryOrders: View {
                             ToolQuery(query: order.id, load: { id in try await session.authorized {
                                 try await LaundryOrderService().fetchOrderDetail(orderID: id, credential: $0)
                             } }) { snapshot in
-                                LaundryOrderInfo(order: snapshot.order, listCreatedAt: order.createdAt,
+                                LaundryOrderInfo(order: snapshot.order, listCreatedAt: order.createdAt, listPrice: order.payPrice,
                                                  estimatedCompletionTime: snapshot.estimatedCompletionTime)
                                 if snapshot.order.orderType == 1,
                                    snapshot.order.parentTypeId == "c9892cb4-bd78-40f6-83c2-ba73383b090a",
@@ -1342,6 +1342,7 @@ private struct LaundryOrderRow: View {
 private struct LaundryOrderInfo: View {
     let order: LaundryOrder
     let listCreatedAt: Date?
+    let listPrice: Decimal?
     let estimatedCompletionTime: Date?
 
     var body: some View {
@@ -1359,6 +1360,9 @@ private struct LaundryOrderInfo: View {
         }
         Section {
             LabeledContent("功能", value: order.machineFunctionName ?? "—")
+            if let price = order.payPrice ?? listPrice {
+                LabeledContent("订单金额", value: price.formatted(.currency(code: "CNY").precision(.fractionLength(2))))
+            }
             if let createdAt = order.createdAt ?? listCreatedAt {
                 LabeledContent("下单时间", value: laundryCreationTime(createdAt, time: .standard))
             }
@@ -1406,6 +1410,7 @@ private enum LaundryOrderSamples {
             "shopName": String(localized: shop)
         ]
         fields["createTime"] = time
+        if id == "wash" { fields["payPrice"] = "3.00" }
         return try! JSONDecoder().decode(LaundryOrder.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
@@ -1413,7 +1418,7 @@ private enum LaundryOrderSamples {
         // 淋浴样例模拟详情缺少时间，使用列表时间。
         let detail = order.id == "shower" ? sample("shower", "热水淋浴 06", "淋浴", "学生公寓浴室", nil) : order
         return List {
-            LaundryOrderInfo(order: detail, listCreatedAt: order.createdAt,
+            LaundryOrderInfo(order: detail, listCreatedAt: order.createdAt, listPrice: order.payPrice,
                              estimatedCompletionTime: order.id == "wash" ? order.createdAt?.addingTimeInterval(1800) : nil)
         }
         .navigationTitle("订单详情")

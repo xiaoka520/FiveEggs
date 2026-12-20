@@ -55,7 +55,7 @@ struct FiveEggsApp: App {
         Settings {
             NavigationStack {
                 SettingView(theme: $theme, cache: accountRuntime.session?.campus.cache,
-                            studentID: accountRuntime.session?.student.studentID)
+                            studentID: accountRuntime.session?.student.studentID, learningCampus: accountRuntime.session?.campus)
             }
             .frame(minWidth: 480, idealWidth: 540, minHeight: 460, idealHeight: 560)
             .environment(accountRuntime.cloudSync)
@@ -78,13 +78,30 @@ struct FiveEggsApp: App {
                         campus: session.campus,
                         laundry: session.laundry,
                         cachedAvatar: session.avatar,
-                        loadAvatar: { try await session.campus.fetchStudentAvatar() },
                         onReauthenticate: accountRuntime.returnToLogin
                     ) {
                         accountRuntime.signOut()
                     }
                     .task(id: scenePhase) {
                         if scenePhase == .active { await session.campus.maintainWhileActive() }
+                    }
+                    .onChange(of: scenePhase, initial: true) { _, phase in
+                        if phase != .inactive { session.campus.setLearningActive(phase == .active) }
+                        if phase == .active {
+                            session.campus.pta.resumeLogin()
+                            session.campus.educg.resumeLogin()
+                            session.campus.resumeLearningPreloads()
+                        }
+                        else { session.campus.learningPreloader.pause() }
+                    }
+                    .onChange(of: ObjectIdentifier(session.campus)) { _, _ in
+                        session.campus.setLearningActive(scenePhase == .active)
+                        if scenePhase == .active { session.campus.resumeLearningPreloads() }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+                        .receive(on: RunLoop.main)) { _ in
+                        if ProcessInfo.processInfo.isLowPowerModeEnabled { session.campus.learningPreloader.pause() }
+                        else if scenePhase == .active { session.campus.resumeLearningPreloads() }
                     }
                     #if !os(iOS)
                     .task(id: scenePhase) {
@@ -129,8 +146,12 @@ struct FiveEggsApp: App {
                 guard let session = accountRuntime.session,
                       notification.object as? String == session.student.studentID,
                       let state = notification.userInfo?["state"] as? CampusCache.State else { return }
+                session.campus.learningPreloader.stop()
+                session.campus.chaoxingTasks.cancel()
                 session.campus.zhihuishu.clearTasks()
                 session.campus.weLearn.clearTasks()
+                session.campus.pta.clearTasks()
+                session.campus.educg.clearTasks()
                 Task {
                     await session.timetable.reloadClearedCache(expected: state)
                     await accountRuntime.republishCompanionData()
@@ -316,9 +337,10 @@ final class FiveEggsRuntime {
         let context = accountContainer.mainContext
         if let session {
             let sameAccount = session.student.studentID == student.studentID
-            session.campus.close(preservingZhihuishuConsent: sameAccount, preservingLearningSessions: sameAccount)
+            session.campus.close(preservingZhihuishuConsent: true, preservingLearningSessions: sameAccount)
         }
         let campus = CampusSession(studentID: student.studentID, context: context, client: client)
+        campus.prepareLearningSessions()
         let timetable = TimetableModel(session: campus) { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
         }
@@ -399,12 +421,10 @@ final class FiveEggsRuntime {
 struct StudentTabs: View {
     @Environment(\.scenePhase) private var scenePhase
     private let laundry: LaundrySession
-    @Environment(\.modelContext) private var modelContext
     @Binding private var theme: AppTheme
     @Binding private var widgetRoute: CampusWidgetKind?
     @State private var toolRoute: CampusToolsView.Destination?
     @State private var avatar: StudentAvatar?
-    @State private var didRefreshAvatar = false
     @State private var selection: Destination = .timetable
     @State private var showsIdentityCode = false
     #if os(macOS)
@@ -417,7 +437,6 @@ struct StudentTabs: View {
     private let timetable: TimetableModel
     private let isDemo: Bool
     private let campus: CampusSession?
-    private let loadAvatar: (() async throws -> Data?)?
     private let onReauthenticate: () -> Void
     private let onSignOut: () -> Void
 
@@ -430,7 +449,6 @@ struct StudentTabs: View {
         laundry: LaundrySession,
         isDemo: Bool = false,
         cachedAvatar: StudentAvatar? = nil,
-        loadAvatar: (() async throws -> Data?)? = nil,
         onReauthenticate: (() -> Void)? = nil,
         onSignOut: @escaping () -> Void
     ) {
@@ -439,7 +457,6 @@ struct StudentTabs: View {
         self.isDemo = isDemo
         self.campus = campus
         self.laundry = laundry
-        self.loadAvatar = loadAvatar
         self.onReauthenticate = onReauthenticate ?? onSignOut
         self.onSignOut = onSignOut
         _theme = theme
@@ -580,19 +597,5 @@ struct StudentTabs: View {
         #else
         .task { if !isDemo { laundry.restore() } }
         #endif
-        .task {
-            guard let loadAvatar, !didRefreshAvatar else { return }
-            do {
-                let data = try await loadAvatar()
-                try Task.checkCancellation()
-                let updatedAvatar = StudentAvatar(data: data)
-                guard data == nil || updatedAvatar != nil else { return }
-                avatar = updatedAvatar
-                try WUSTAccount.cacheAvatar(data, studentID: student.studentID, in: modelContext)
-                didRefreshAvatar = true
-            } catch {
-                // The cached avatar remains available when the request fails.
-            }
-        }
     }
 }

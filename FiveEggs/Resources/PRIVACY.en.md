@@ -1,8 +1,8 @@
 # FiveEggs Privacy Policy
 
-**Last updated:** December 15, 2026
+**Last updated:** December 16, 2026
 
-**Effective date:** December 15, 2026
+**Effective date:** December 16, 2026
 
 FiveEggs (the “App”) is independently developed and maintained by Enming Cao (the “Developer”) to help Wuhan University of Science and Technology students access and manage campus information.
 
@@ -30,7 +30,7 @@ Where information qualifies as sensitive personal information under applicable l
 
 ## 2. Data Transfers and Local Storage
 
-The App relies primarily on client-side processing. When you use campus services, your device sends the relevant authentication information and queries directly to the relevant university systems or third-party services. Chaoxing and Zhihuishu results may be cached for later display. The Chaoxing task cache follows your cache sync setting. Zhihuishu tasks stay on this device.
+The App relies primarily on client-side processing. When you use campus services, your device sends the relevant authentication information and queries directly to the relevant university systems or third-party services. After you sign in to a learning platform in Settings, the app can refresh and cache your tasks automatically. The Chaoxing task cache follows your cache sync setting. Zhihuishu, WE Learn and Educg tasks stay on this device.
 
 The Developer does not use servers under their control to receive or centrally store your campus account details, password, or academic information.
 
@@ -42,7 +42,7 @@ The App does not use this information for commercial advertising, user profiling
 
 If you enable sync and your device allows iCloud access, some features may use Apple iCloud services, including CloudKit, to sync necessary App data to private cloud storage associated with your personal Apple Account. This keeps data consistent across devices.
 
-iCloud sync is turned on by default at first launch. When enabled, it syncs the most recently used student ID number and sign-in time, plus the content you select (each item can be turned off separately):
+CloudKit sync is on by default at first launch. It syncs the most recent student ID and sign-in time when enabled. The first five items below use CloudKit and can be switched off individually. The last three use independent iCloud Keychain settings that remain in effect when CloudKit is off.
 
 | Synced content | Scope |
 | --- | --- |
@@ -51,11 +51,17 @@ iCloud sync is turned on by default at first launch. When enabled, it syncs the 
 | Settings | Appearance, theme palette, default class-schedule campus, and Live Activity switch |
 | Cached content | The most recent results of grades, exams, credits, training plans, library pages, and similar |
 | IoT device account | Sign-in credentials and preferences for the device service (drinking water, laundry, showers) |
-| Learning platforms (off by default) | Chaoxing, Zhihuishu and WE Learn sessions and credentials via iCloud Keychain |
+| Learning platforms (off by default) | Chaoxing, Zhihuishu and WE Learn sessions and credentials, plus the Educg account and session |
 | Security token (OTP) | The OTP secret, synced through iCloud Keychain |
 | Silent sign-in key | Newly registered software private keys and school binding identifiers, synced through iCloud Keychain |
 
-Learning platform sync operates independently of CloudKit. Enable it separately on each device after signing in to the same campus account. It syncs the saved campus password used for Chaoxing single sign-on, platform sessions and verified Zhihuishu and SFLEP credentials. Apple sign-in syncs only the WE Learn session. The app never stores your Apple password. Campus single sign-on cookies and permission for automatic Zhihuishu sign-in stay local. Expired sessions may require verification. Turning off sync or signing out of campus leaves synced records in place. After turning off sync you can delete them on the same settings page. Signing out of Zhihuishu or WE Learn with sync enabled removes that platform’s synced session and separate credentials.
+Enable learning platform sync separately on each device using the same Apple Account and campus account. It syncs the saved campus password used for Chaoxing single sign-on, platform sessions and verified Zhihuishu and SFLEP credentials. Apple sign-in syncs only the WE Learn session. The app never stores your Apple password. Campus single sign-on cookies and permission for automatic Zhihuishu sign-in stay local. A valid session may allow access without a password on another device. After expiry, Zhihuishu may use a saved Zhihuishu or campus password with local permission. WE Learn may use saved credentials for the same SFLEP account. Apple sign-in may require authorization again.
+
+Local automatic sign-in is selected by default on the Zhihuishu, SFLEP and Educg password forms. You can turn it off before signing in. When enabled, the App saves the account and password in this device’s Keychain after successful sign-in for the same campus and platform accounts. Signing out of the platform or successfully switching campus accounts deletes the corresponding local password. The local Educg password is retained if the session expires or automatic verification fails. Sign out of Educg in Learning Platforms settings to remove it. Turning off learning platform sync alone does not disable local automatic sign-in.
+
+Turning on learning platform sync in this version includes Educg. If sync was already on in an earlier version, choose “Include Educg account and session in sync” in iCloud Sync settings. Only the Educg account and session cookies sync. When enabled, the App uses an existing synced session for that student ID if available. Otherwise it adds the local session to iCloud Keychain.
+
+Turning off learning platform sync keeps local copies of synced sessions. Turning it off or signing out of campus leaves synced records in place. After turning it off you can delete synced records for this student ID on the same settings page. Local copies remain available. Signing out of Educg clears its local task cache and removes its synced session if Educg sync is enabled. Signing out of Chaoxing with sync enabled removes its synced session and retains your campus password. Signing out of Zhihuishu or WE Learn with sync enabled removes that platform’s synced session and separate credentials.
 
 Before upload, IoT device account credentials are encrypted with a randomly generated key that syncs through iCloud Keychain. Another device must be signed in to the same Apple Account and receive the key before it can restore the credentials. You can control CloudKit sync on the sign-in screen or in "iCloud Sync" in App settings, or turn items off individually. Turning off CloudKit sync does not delete data already synced to the cloud. Separate iCloud Keychain controls manage OTP and silent sign-in key sync independently of the CloudKit switch. Turning off sign-in key sync moves the current account’s private key and binding to device-only Keychain storage and removes their synchronized records; other devices may need to register again.
 
@@ -81,7 +87,8 @@ When you choose to use a feature, your device may send relevant information to t
 | --- | --- | --- |
 | Relevant Wuhan University of Science and Technology systems | Campus authentication information, query parameters, and network and session information | Authenticate your account; retrieve student and academic data, library and shuttle information |
 | Chaoxing | Campus single sign-on result, Chaoxing session cookies, course and task queries. The campus password is submitted to the university sign-in service. | Retrieve course assignments, AI practice and exams |
-| SFLEP WE Learn | SFLEP email or phone number, separate password and any required verification codes, or the Apple authorization result. Pending tasks stay in memory. Sessions are saved in Keychain. Account credentials are saved only when learning platform sync is enabled. | Sign in and retrieve pending tasks |
+| Educg | Separate account, password, verification code and session cookies. The App reads the CAPTCHA on device and does not save the code. Only if you opt into automatic sign-in is your Educg password saved in the device-only Keychain. The Keychain session may sync as described in Section 3. The encrypted task cache stays on this device. | Sign in and retrieve homepage tasks |
+| SFLEP WE Learn | SFLEP email or phone number, separate password and any required verification codes, or the Apple authorization result. Pending tasks are encrypted and cached on this device. Sessions are saved in Keychain. Local automatic sign-in and password sync have separate controls. | Sign in and retrieve pending tasks |
 | Zhihuishu | Student ID, Zhihuishu password, verification and session data. With your permission, the app can use your saved academic password for automatic sign-in. Sign out of Zhihuishu to revoke permission. | Sign in and retrieve course assignments and exams |
 | IoT device service operator | Mobile phone number, verification codes, sign-in credentials, order and device information | Query, start, and settle drinking water, laundry, and shower devices |
 | Apple or the applicable regional iCloud service operator | App data enabled for sync and technical information necessary to provide the service | Cloud storage and cross-device sync |
@@ -92,7 +99,7 @@ Where the law requires notice and consent before providing information to anothe
 
 ## 5. Data Retention and Deletion
 
-Local authentication credentials are generally retained only until the session ends, the credentials expire, or you clear them. Any valid credentials retained to keep you signed in are kept only while the corresponding sign-in state is maintained. Cached academic information, personal settings, and user-created data are retained for as long as necessary to provide the relevant features. You may request deletion as permitted by law.
+Signing out of campus clears the local campus session. The encrypted campus password remains until you successfully sign in to a different non-demo account or clear the relevant local data. Educg and WE Learn sessions may remain available for your next sign-in with the same student ID. To remove them, sign out of each platform under Settings → Learning Platforms. See Section 3 for retention and deletion of synced credentials. Cached academic information, personal settings, and user-created data are retained for as long as necessary to provide the relevant features. You may request deletion as permitted by law.
 
 Synced iCloud data may remain in your private cloud storage until you delete it through the applicable data management features. Turning off sync, signing out of your campus account, or uninstalling the App may leave previously synced cloud data in place. These actions do not delete information independently stored by university systems.
 

@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/scinfu/SwiftSoup.git",
       "state" : {
-        "revision" : "83ccafb50878ed7ea8886f4a3b107fa4caece252",
-        "version" : "2.14.5"
+        "revision" : "0f2673d141da653f5a0747525524dbed72dbc4ff",
+        "version" : "2.15.0"
       }
     },
     {
@@ -16,7 +16,7 @@
       "location" : "https://github.com/xiaoka520/WUSTFoundation.git",
       "state" : {
         "branch" : "main",
-        "revision" : "84ef16c987d0a0cdc092b0639f9f3d857d91c3bb"
+        "revision" : "be6f3384b325f7416a9b79bb1cd33ed325371e32"
       }
     }
   ],

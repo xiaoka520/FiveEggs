@@ -12,6 +12,10 @@ enum CampusAuthentication {
     /// Call after sign-in for a known account, or restoration of its encrypted cookie cache.
     /// A teaching outage must not invalidate independent school services or force re-login.
     static func checkTeachingAccountIfAvailable(using client: WUSTLoginClient, studentID: String) async throws {
+        if let verifiedID = await client.verifiedSiteStudentID {
+            guard verifiedID == studentID else { throw WUSTLoginClientError.studentIDMismatch }
+            return
+        }
         do {
             _ = try await fetchVerifiedStudentInfo(using: client, studentID: studentID)
         } catch WUSTLoginClientError.teachingSessionUnavailable {

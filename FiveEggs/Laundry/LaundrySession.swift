@@ -156,7 +156,12 @@ final class LaundrySession {
 
     func startActivity(_ snapshot: LaundryOrderSnapshot) async throws {
         guard let credential else { return }
-        try await LaundryLiveActivities.start(snapshot)
+        do {
+            try await LaundryLiveActivities.start(snapshot)
+        } catch {
+            LaundryDiagnostics.failure("washer timer start", error)
+            throw error
+        }
         monitors[snapshot.order.id] = LaundryOrderMonitor(orderID: snapshot.order.id, credential: credential, initialSnapshot: snapshot)
         trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
     }
@@ -170,7 +175,8 @@ final class LaundrySession {
     func maintainActivities() async {
         while !Task.isCancelled, credential != nil, !trackedOrderIDs.isEmpty {
             await refreshTrackedOrders()
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            let delay = LaundryLiveActivities.nextForegroundCheck(for: trackedOrderIDs)
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
         }
     }
 
@@ -196,6 +202,7 @@ final class LaundrySession {
                     await LaundryLiveActivities.reconcile([], only: id)
                 }
             } catch {
+                if !Task.isCancelled { LaundryDiagnostics.failure("washer timer refresh", error) }
                 continue
             }
         }

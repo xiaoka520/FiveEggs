@@ -8,6 +8,7 @@ import WUSTFoundation
 
 #if os(iOS)
 import AVFoundation
+import UIKit
 import Vision
 import VisionKit
 #endif
@@ -138,10 +139,48 @@ struct LaundryScanView: View {
     @State private var unlockMessage: LocalizedStringKey?
     @State private var issue: LocalizedStringKey?
 
-    private var shouldPollWaterUsage: Bool {
-        scenePhase == .active && unlockConfirmed && session?.credential != nil && waterAction == nil
+    private var needsWaterPolling: Bool {
+        unlockConfirmed && session?.credential != nil && waterAction == nil
             && waterSettlementNumber == nil && waterOrder?.orderID == nil && waterEndState != .expired
     }
+
+    private var canProcessWater: Bool {
+        #if os(iOS)
+        scenePhase == .active || waterBackgroundTask != .invalid
+        #else
+        scenePhase == .active
+        #endif
+    }
+
+    private var shouldPollWaterUsage: Bool { needsWaterPolling && canProcessWater }
+
+    #if os(iOS)
+    @State private var waterBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+    private var needsBackgroundTime: Bool {
+        scenePhase != .active && (needsWaterPolling || waterAction != nil)
+    }
+
+    private func updateWaterBackgroundTask() {
+        guard needsBackgroundTime else {
+            endWaterBackgroundTask()
+            return
+        }
+        guard waterBackgroundTask == .invalid else { return }
+        waterBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish water settlement") {
+            LaundryDiagnostics.record("water background time expired")
+            endWaterBackgroundTask()
+        }
+        LaundryDiagnostics.record("water background time granted=\(waterBackgroundTask != .invalid)")
+    }
+
+    private func endWaterBackgroundTask() {
+        guard waterBackgroundTask != .invalid else { return }
+        let identifier = waterBackgroundTask
+        waterBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(identifier)
+    }
+    #endif
 
     private struct ScanRequest: Identifiable {
         enum Source {
@@ -256,7 +295,12 @@ struct LaundryScanView: View {
         .task(id: waterAction) {
             if let waterAction { await createWaterOrder(action: waterAction) }
         }
-        .task(id: shouldPollWaterUsage) {
+        #if os(iOS)
+        .onChange(of: needsBackgroundTime, initial: true) { updateWaterBackgroundTask() }
+        .onDisappear { endWaterBackgroundTask() }
+        #endif
+        // Restart immediately when returning from background polling.
+        .task(id: shouldPollWaterUsage ? scenePhase == .active : nil) {
             if shouldPollWaterUsage { await pollWaterUsage() }
         }
         .onChange(of: session?.credential?.firstVerifiedAt) {
@@ -422,9 +466,13 @@ struct LaundryScanView: View {
                 }
             }
         }
+        if isExample || device.isWaterDevice || device.isWasher {
+            Section("支付方式") {
+                Text("校园一卡通")
+            }
+        }
         if device.isWaterDevice, let session {
             let settlementTitle: LocalizedStringKey = device.isShower ? "热水结算" : "直饮水结算"
-            let ordersTitle: LocalizedStringKey = device.isShower ? "查看热水订单" : "查看设备订单"
             Section(device.isShower ? "热水设备" : "直饮水设备") {
                 if session.credential == nil {
                     Text("请返回物联网设备账户页面重新登录。")
@@ -438,7 +486,7 @@ struct LaundryScanView: View {
                 } else if waterEndState == .unconfirmed {
                     Label("待确认结束结果", systemImage: "clock")
                 } else if waterUsageActive {
-                    Label("用水会话进行中", systemImage: "drop")
+                    Label("正在用水", systemImage: "drop")
                 } else if unlockConfirmed {
                     Label("已解锁，请在设备上按出水", systemImage: "lock.open")
                         .foregroundStyle(.teal)
@@ -458,7 +506,7 @@ struct LaundryScanView: View {
             }
             if let orderID = waterOrder?.orderID {
                 ShowerSettlementView(session: session, orderID: orderID,
-                                     initialStatus: waterOrder?.orderStatus, title: settlementTitle)
+                                     initialStatus: waterOrder?.orderStatus, title: settlementTitle, showsPaymentMethod: false)
                     .id(orderID)
             } else if unlockConfirmed {
                 Section {
@@ -480,8 +528,6 @@ struct LaundryScanView: View {
                     if let waterMessage {
                         Text(waterMessage).foregroundStyle(.secondary)
                     }
-                    NavigationLink(ordersTitle) { LaundryOrders(session: session) }
-                        .disabled(waterAction != nil)
                 } header: {
                     Text(settlementTitle)
                 } footer: {
@@ -491,19 +537,14 @@ struct LaundryScanView: View {
                         Text("App 会自动查询结算状态。")
                     }
                 }
-            } else if device.isShower {
-                Section(settlementTitle) {
-                    NavigationLink(ordersTitle) { LaundryOrders(session: session) }
-                }
             }
         } else if !isExample, device.isWasher, let session, device.goodsID != nil {
             if case .created(let orderID, let status) = checkout {
                 ShowerSettlementView(session: session, orderID: orderID, initialStatus: status,
-                                     title: "洗衣付款", isWasherOrder: true)
+                                     title: "洗衣付款", isWasherOrder: true, showsPaymentMethod: false)
                     .id(orderID)
             } else {
                 Section("洗衣付款") {
-                    LabeledContent("支付方式", value: String(localized: "校园一卡通"))
                     if createsWasherOrder {
                         ProgressView("正在创建洗衣订单")
                             .frame(maxWidth: .infinity)
@@ -517,15 +558,9 @@ struct LaundryScanView: View {
                     if let washerOrderIssue {
                         Text(washerOrderIssue).foregroundStyle(.secondary)
                     }
-                    NavigationLink("查看洗衣订单") { LaundryOrders(session: session) }
                 }
             }
         } else {
-            if isExample {
-                Section("支付方式") {
-                    Text("校园一卡通")
-                }
-            }
             if isExample {
                 Section {
                     if simulatedSettlement {
@@ -681,8 +716,6 @@ struct LaundryScanView: View {
         let service = ShowerUnlockService()
         while !Task.isCancelled, shouldPollWaterUsage {
             do {
-                try await Task.sleep(for: .seconds(5))
-                guard shouldPollWaterUsage else { return }
                 let usage = try await session.authorized { credential in
                     try await service.waterUsage(skuID: selectedMode, credential: credential)
                 }
@@ -705,6 +738,12 @@ struct LaundryScanView: View {
                       session.credential?.firstVerifiedAt == account.firstVerifiedAt,
                       session.credential?.userID == account.userID else { return }
                 LaundryDiagnostics.failure("automatic water usage", error)
+            }
+            guard shouldPollWaterUsage else { return }
+            do {
+                try await Task.sleep(for: .seconds(3))
+            } catch {
+                return
             }
         }
     }
@@ -734,7 +773,12 @@ struct LaundryScanView: View {
               let device, device.isWaterDevice, unlockConfirmed, waterOrder?.orderID == nil,
               let selectedMode else { return }
         if action == .createAutomatically {
-            guard !automaticallySubmittedSettlement, scenePhase == .active else { return }
+            guard !automaticallySubmittedSettlement else { return }
+            guard canProcessWater else {
+                // Background time expired before submission. Query again on return.
+                waterSettlementNumber = nil
+                return
+            }
             automaticallySubmittedSettlement = true
         }
         waterMessage = nil

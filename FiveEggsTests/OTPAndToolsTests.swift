@@ -73,7 +73,7 @@ struct OTPAndToolsTests {
         #expect(CampusTool.available(signedIn: true, demo: false, shuttle: true, notices: true) == CampusTool.allCases)
         let demo = CampusTool.available(signedIn: false, demo: true, shuttle: false, notices: false)
         #expect(demo.contains(.exams))
-        #expect(demo.filter(\.usesMiniCard) == [.chaoxing, .zhihuishu, .weLearn])
+        #expect(demo.filter(\.usesMiniCard) == [.chaoxing, .zhihuishu, .weLearn, .educg, .pta])
         #expect(Set(demo).isDisjoint(with: [.shuttle, .notices]))
         #expect(CampusTool.available(signedIn: false, demo: false, notices: true) == [.notices, .laundry])
         #expect(CampusTool.available(signedIn: false, demo: false, notices: false) == [.laundry])
@@ -81,7 +81,7 @@ struct OTPAndToolsTests {
 
     @Test @MainActor func toolOrderStaysInsideEachSection() {
         let all = CampusTool.allCases
-        #expect(all.filter(\.usesMiniCard) == [.chaoxing, .zhihuishu, .weLearn])
+        #expect(all.filter(\.usesMiniCard) == [.chaoxing, .zhihuishu, .weLearn, .educg, .pta])
         var order = ToolOrder("unknown,grades,grades")
         let visible = order.visible(all.filter { $0 != .exams }, in: .academics)
         order.move([.training], before: .grades, in: visible)
@@ -94,7 +94,7 @@ struct OTPAndToolsTests {
         #expect(order.visible(all, in: .services) == [.library, .shuttle])
         #expect(order.visible(all, in: .life) == [.notices, .laundry])
         order.move([.weLearn], before: .chaoxing, in: order.platforms(all))
-        #expect(ToolOrder(order.stored).platforms(all) == [.weLearn, .chaoxing, .zhihuishu])
+        #expect(ToolOrder(order.stored).platforms(all) == [.weLearn, .chaoxing, .zhihuishu, .educg, .pta])
         #expect(order.visible(all, in: .academics) == restored.visible(all, in: .academics))
     }
 }

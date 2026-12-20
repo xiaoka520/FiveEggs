@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 import WUSTFoundation
@@ -60,6 +61,246 @@ struct LearningSyncTests {
         session.signOut()
         #expect(try sync.credential(.zhihuishu) == nil)
         #expect(try sync.credential(.welearn)?.account == "example")
+    }
+
+    @Test func weLearnExpiryUsesSameAccountOnceAndStopsForVerification() async throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let store = LearningSessionStore<WeLearnSessionSnapshot>(service: "welearn", studentID: id)
+        var calls = 0
+        let session = WeLearnSession(studentID: id) { candidate, password in
+            #expect(candidate.account == "example")
+            #expect(password == "local-password")
+            calls += 1
+            return .smsRequired
+        }
+        defer { session.signOut(); session.close() }
+        try sync.setLocalLogin(.welearn, account: "example", password: "local-password")
+        try store.save(JSONDecoder().decode(WeLearnSessionSnapshot.self,
+            from: Data(#"{"account":"example","cookies":[]}"#.utf8)))
+        session.refresh()
+        session.refresh()
+        while session.loading { await Task.yield() }
+        #expect(calls == 1)
+        #expect(session.needsLogin && session.expired)
+        #expect(try store.snapshot() == nil)
+        session.signOut()
+        #expect(try sync.localLogin(.welearn) == nil)
+    }
+
+    @Test func weLearnSkipsAppleMismatchedOrDisabledPasswordLogin() async throws {
+        for account in ["", "another", "example"] {
+            let id = UUID().uuidString
+            let sync = LearningSync(studentID: id)
+            let store = LearningSessionStore<WeLearnSessionSnapshot>(service: "welearn", studentID: id)
+            let session = WeLearnSession(studentID: id) { _, _ in
+                Issue.record("Unexpected password login")
+                return .smsRequired
+            }
+            defer { session.signOut(); session.close() }
+            sync.allowsWeLearnRenewal = account != "example"
+            try sync.setLocalLogin(.welearn, account: "example", password: "local-password")
+            try store.save(JSONDecoder().decode(WeLearnSessionSnapshot.self,
+                from: Data(#"{"account":"\#(account)","cookies":[]}"#.utf8)))
+            session.refresh()
+            while session.loading { await Task.yield() }
+            #expect(session.needsLogin)
+        }
+    }
+
+    @Test func educgRenewalStaysLocalAndRequiresMatchingAccount() throws {
+        let id = UUID().uuidString
+        let store = EducgSessionStore(studentID: id)
+        let sync = LearningSync(studentID: id)
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            try? store.remove()
+        }
+        try store.setRenewal(account: "a", password: "example")
+        #expect(try store.renewalPassword(for: "b") == nil)
+        #expect(try EducgSessionStore(studentID: UUID().uuidString).renewalPassword(for: "a") == nil)
+        try sync.setEnabled(true)
+        #expect(try store.renewalPassword(for: "a") == "example")
+        try sync.setEnabled(false)
+        try sync.removeCloudItems()
+        #expect(try store.renewalPassword(for: "a") == "example")
+        try store.remove()
+        #expect(try store.renewalPassword(for: "a") == nil)
+    }
+
+    @Test func educgColdStartWithoutSnapshotUsesLocalLoginOnce() async throws {
+        let id = UUID().uuidString
+        let store = EducgSessionStore(studentID: id)
+        try store.setRenewal(account: "independent", password: "local-password")
+        var attempts = 0
+        let session = EducgSession(studentID: id) { account, password in
+            #expect(account == "independent")
+            #expect(password == "local-password")
+            attempts += 1
+            throw URLError(.notConnectedToInternet)
+        }
+        defer { session.close(); try? store.remove() }
+        #expect(try store.read() == nil)
+        session.prepareLogin()
+        session.prepareLogin()
+        while session.loading { await Task.yield() }
+        #expect(attempts == 1)
+        #expect(session.failure != nil)
+        #expect(try store.renewalPassword(for: "independent") == "local-password")
+        session.resumeLogin()
+        session.resumeLogin()
+        while session.loading { await Task.yield() }
+        #expect(attempts == 2)
+        session.signOut()
+        #expect(try store.renewalCredential() == nil)
+        session.prepareLogin()
+        while session.loading { await Task.yield() }
+        #expect(attempts == 2)
+    }
+
+    @Test func educgSignOutCancelsMissingSnapshotRecovery() async throws {
+        let id = UUID().uuidString
+        let store = EducgSessionStore(studentID: id)
+        try store.setRenewal(account: "a", password: "example")
+        let session = EducgSession(studentID: id) { _, _ in
+            Issue.record("A cancelled startup must not submit credentials")
+            throw EducgLoginError.rejected
+        }
+        defer { session.close(); try? store.remove() }
+        session.prepareLogin()
+        #expect(session.loading)
+        session.signOut()
+        await Task.yield()
+        #expect(!session.connected && !session.loading)
+        #expect(try store.renewalCredential() == nil)
+    }
+
+    @Test(arguments: [0, 1, 2])
+    func educgRenewalFailurePreservesCredentials(_ challenge: Int) async throws {
+        let id = UUID().uuidString
+        let store = EducgSessionStore(studentID: id)
+        let snapshot = try JSONDecoder().decode(EducgSessionSnapshot.self,
+            from: Data(#"{"account":"a","cookies":[]}"#.utf8))
+        try store.save(snapshot)
+        try store.setRenewal(account: "a", password: "example")
+        var attempts = 0
+        let session = EducgSession(studentID: id) { account, password in
+            #expect(account == "a")
+            #expect(password == "example")
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            switch challenge {
+            case 0: throw EducgCaptchaRecognitionError.invalidImage
+            case 1: throw EducgLoginError.expired
+            default: throw EducgLoginError.rejected
+            }
+        }
+        defer { session.close(); try? store.remove() }
+        session.prepareLogin()
+        while session.loading { await Task.yield() }
+        #expect(attempts == 1)
+        #expect(session.failure != nil)
+        #expect(try store.matches(snapshot))
+        await session.refresh(force: true)
+        #expect(attempts == 2)
+        #expect(session.expired)
+        #expect(session.failure != nil)
+        #expect(try store.matches(snapshot))
+        #expect(try store.renewalPassword(for: "a") == "example")
+        session.signOut()
+        #expect(try store.read() == nil)
+        #expect(try store.renewalPassword(for: "a") == nil)
+    }
+
+    @Test func legacySyncRequiresEducgOptIn() throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let store = EducgSessionStore(studentID: id)
+        let key = "learning.keychain.v1." + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            try? store.remove()
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: key + ".educg")
+        }
+        let local = try JSONDecoder().decode(EducgSessionSnapshot.self,
+            from: Data(#"{"account":"local","cookies":[]}"#.utf8))
+        try store.save(local)
+        UserDefaults.standard.set(true, forKey: key)
+        #expect(sync.enabled && !sync.syncsEducg)
+        try sync.setEnabled(false)
+        #expect(try store.matches(local))
+        UserDefaults.standard.set(true, forKey: key)
+        try sync.includeEducg()
+        #expect(sync.syncsEducg)
+        #expect(try store.matches(local))
+    }
+
+    @Test func educgStaleRestoreCannotDeleteReplacement() throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let store = EducgSessionStore(studentID: id)
+        let session = EducgSession(studentID: id)
+        defer {
+            session.close()
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            try? store.remove()
+        }
+        try sync.setEnabled(true)
+        try store.save(JSONDecoder().decode(EducgSessionSnapshot.self,
+            from: Data(#"{"account":"old","cookies":[]}"#.utf8)))
+        session.prepareLogin()
+        #expect(session.connected)
+        let replacement = try JSONDecoder().decode(EducgSessionSnapshot.self,
+            from: Data(#"{"account":"new","cookies":[]}"#.utf8))
+        try store.save(replacement)
+        session.signOut()
+        #expect(try store.matches(replacement))
+        session.signOut()
+        #expect(try store.read() == nil)
+        #expect(!session.connected)
+    }
+
+    @Test func educgMigrationConflictAndDeletion() throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let store = EducgSessionStore(studentID: id)
+        func snapshot(_ account: String) throws -> EducgSessionSnapshot {
+            try JSONDecoder().decode(EducgSessionSnapshot.self,
+                from: Data(#"{"account":"\#(account)","cookies":[]}"#.utf8))
+        }
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            try? store.remove()
+        }
+        #expect(!sync.syncsEducg)
+        let original = try snapshot("original")
+        try store.save(original)
+        try sync.setEnabled(true)
+        #expect(sync.syncsEducg)
+        #expect(try store.matches(original))
+        #expect(try EducgSessionStore(studentID: UUID().uuidString).read() == nil)
+        try store.save(snapshot("synced"))
+        try sync.setEnabled(false)
+        #expect(try store.read()?.account == "synced")
+        try store.save(original)
+        try sync.setEnabled(true)
+        #expect(try !store.matches(original))
+        #expect(try store.read()?.account == "synced")
+        try sync.setEnabled(false)
+        try sync.removeCloudItems()
+        #expect(try store.read()?.account == "synced")
+        try store.remove()
+        try sync.setEnabled(true)
+        #expect(try store.read() == nil)
+        try store.save(original)
+        try store.remove()
+        try sync.setEnabled(false)
+        #expect(try store.read() == nil)
     }
 
     @Test func chaoxingScopeAndExpiry() throws {

@@ -5,6 +5,10 @@ import WUSTFoundation
 struct CloudSyncSettingsView: View {
     let sync: CloudSync
     var studentID: String? = nil
+    var pta: PTASession? = nil
+    var educg: EducgSession? = nil
+    @State private var includesPTA = false
+    @State private var includesEducg = false
     @AppStorage(CloudSync.enabledKey) private var enabled = true
     @AppStorage(CampusNetworkPreference.otpICloudSyncKey) private var otpSyncEnabled = true
     @Environment(\.scenePhase) private var scenePhase
@@ -99,18 +103,40 @@ struct CloudSyncSettingsView: View {
                                 let password = value ? try WUSTAccount.savedPassword(studentID: studentID, in: modelContext) : nil
                                 try LearningSync(studentID: studentID).setEnabled(value, campusPassword: password)
                                 learningEnabled = value
+                                includesPTA = value
+                                pta?.reloadIfChanged()
+                                includesEducg = value
+                                educg?.reloadIfChanged()
                             } catch { learningFailed = true }
                         }
                     ))
+                    if learningEnabled && !includesPTA {
+                        Button("将 PTA 账号和会话加入同步") {
+                            do {
+                                try LearningSync(studentID: studentID).includePTA()
+                                includesPTA = true
+                                pta?.reloadIfChanged()
+                            } catch { learningFailed = true }
+                        }
+                    }
+                    if learningEnabled && !includesEducg {
+                        Button("将希冀账号和会话加入同步") {
+                            do {
+                                try LearningSync(studentID: studentID).includeEducg()
+                                includesEducg = true
+                                educg?.reloadIfChanged()
+                            } catch { learningFailed = true }
+                        }
+                    }
                     if !learningEnabled {
                         Button("删除已同步的学习平台凭据", role: .destructive) { removeLearning = true }
                     }
                 } header: {
                     Text("学习任务")
                 } footer: {
-                    Text("在每台设备上为同一学号开启。同步超星、智慧树和 WE Learn 的登录状态与账密。超星使用校园密码。Apple 登录仅同步 WE Learn 会话。此开关独立于 CloudKit，关闭后保留云端记录。")
+                    Text("在每台设备上为同一学号开启。同步超星、智慧树和 WE Learn 的会话与账密，包括超星使用的校园密码。Apple 登录仅同步 WE Learn 会话。开启时也会同步希冀和 PTA 的账号与会话，优先使用已有的同步会话，希冀和 PTA 密码不同步。此开关独立于 CloudKit，关闭后保留云端记录。")
                 }
-                .confirmationDialog("删除当前学号在 iCloud 钥匙串中的三个学习平台会话和密码？", isPresented: $removeLearning, titleVisibility: .visible) {
+                .confirmationDialog("删除当前学号在 iCloud 钥匙串中的所有学习平台会话和已保存的账密？", isPresented: $removeLearning, titleVisibility: .visible) {
                     Button("删除", role: .destructive) {
                         do { try LearningSync(studentID: studentID).removeCloudItems() }
                         catch { learningFailed = true }
@@ -125,6 +151,8 @@ struct CloudSyncSettingsView: View {
             Text("尚未更改同步设置，请稍后重试。")
         }
         .task(id: studentID) {
+            includesPTA = studentID.map { LearningSync(studentID: $0).syncsPTA } ?? false
+            includesEducg = studentID.map { LearningSync(studentID: $0).syncsEducg } ?? false
             learningEnabled = studentID.map { LearningSync(studentID: $0).enabled } ?? false
             if let studentID { passkeySyncEnabled = SchoolPasskey.synchronizationEnabled(studentID: studentID) }
         }

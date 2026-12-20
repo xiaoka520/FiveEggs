@@ -185,6 +185,65 @@ struct CampusAuthenticationTests {
         #expect(try WUSTAccount.cachedSession(studentID: id, in: ModelContext(container)).isEmpty)
     }
 
+    @Test func chaoxingRenewalDoesNotReplaySSOButTasksUseRenewedClient() async throws {
+        let original = try makeClient(protocolClass: ChaoxingLoginFormProtocol.self)
+        let renewed = try makeClient(protocolClass: ChaoxingLoginFormProtocol.self)
+        let sites = SchoolSiteSessions(username: "test-account")
+        defer { sites.close() }
+        try await CampusSession.prepareChaoxing(using: original, sites: sites) { destination in
+            #expect(destination == .chaoxing)
+            return renewed
+        }
+        #expect(sites.client(for: .chaoxing) === renewed)
+        let tasks = try await sites.read(.chaoxing, using: original, authenticate: { _ in
+            Issue.record("A second login was attempted")
+            throw ChaoxingInboxError.loginForm
+        }) { client in
+            #expect(client === renewed)
+            return try await client.fetchChaoxingCourseTasks()
+        }
+        #expect(tasks.missingLists.isEmpty)
+    }
+
+    @Test func chaoxingRequiresLocalSignInThenRestoresUntilDisconnected() async throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        defer { sync.restoresChaoxing = false }
+        let container = try ModelContainer(for: WUSTAccount.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        func open() throws -> CampusSession {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [AlignmentProtocol.self]
+            let client = try WUSTLoginClient(username: id, sessionConfiguration: configuration, allowsIPv6: true)
+            let campus = CampusSession(studentID: id, context: container.mainContext, client: client)
+            campus.prepareLearningSessions()
+            return campus
+        }
+        let first = try open()
+        #expect(!first.chaoxingBusy)
+        #expect(!first.isLearningSignedIn(.chaoxing))
+        #expect(!first.isLearningSignedIn(.weLearn))
+        #expect(!first.isLearningSignedIn(.zhihuishu))
+        first.connectChaoxing(manual: true)
+        while first.chaoxingBusy { await Task.yield() }
+        #expect(first.isLearningSignedIn(.chaoxing))
+        #expect(sync.restoresChaoxing)
+        #expect(!LearningSync(studentID: UUID().uuidString).restoresChaoxing)
+        first.close()
+        let reopened = try open()
+        while reopened.chaoxingBusy { await Task.yield() }
+        #expect(reopened.isLearningSignedIn(.chaoxing))
+        await reopened.cache.write([ChaoxingCourseTask](), key: ChaoxingTaskStore.key, query: true)
+        reopened.disconnectChaoxing()
+        while reopened.chaoxingBusy { await Task.yield() }
+        #expect(!reopened.isLearningSignedIn(.chaoxing))
+        #expect(!sync.restoresChaoxing)
+        #expect(await reopened.chaoxingTasks.cached() == nil)
+        reopened.close()
+        let last = try open()
+        #expect(!last.chaoxingBusy)
+        last.close()
+    }
+
     private func makeClient(protocolClass: URLProtocol.Type) throws -> WUSTLoginClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [protocolClass]
@@ -212,6 +271,7 @@ nonisolated private class AlignmentProtocol: URLProtocol, @unchecked Sendable {
         let body: String
         var status = 200
         switch url.path {
+        case "/cassso/whkjdx": body = "ok"
         case "/meta-local/opac/users/stats":
             guard url.host == "libsys.wust.edu.cn", request.value(forHTTPHeaderField: "Cookie") == "reader=fixture" else {
                 client?.urlProtocol(self, didFailWithError: URLError(.userAuthenticationRequired))
@@ -254,4 +314,22 @@ nonisolated private class MaintenanceAlignmentProtocol: AlignmentProtocol, @unch
 
 nonisolated private final class UnconfirmedSchoolProtocol: MaintenanceAlignmentProtocol, @unchecked Sendable {
     override class var confirmsSchoolSession: Bool { false }
+}
+
+/// The SSO entry always requires campus login even when the course session works.
+nonisolated private final class ChaoxingLoginFormProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let entry = url.path == "/cassso/whkjdx"
+        let destination = entry ? URL(string: "https://auth.wust.edu.cn/authserver/login")! : url
+        if !entry { #expect(url.path == "/mooc2-ans/visit/courselistdata") }
+        let body = entry ? "<form id='pwdFromId'></form>" : "暂无课程"
+        let response = HTTPURLResponse(url: destination, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }

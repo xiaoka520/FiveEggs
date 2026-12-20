@@ -104,6 +104,26 @@ struct FiveEggsTests {
         #expect(try store.snapshot() == nil)
     }
 
+    @Test func personalSessionIsSeparateAndLegacyCookiesRemainCampusOnly() throws {
+        let context = container.mainContext
+        let id = UUID().uuidString
+        context.insert(WUSTAccount(studentID: id))
+        let teaching = try #require(HTTPCookie(properties: [
+            .name: "JSESSIONID", .value: "campus", .domain: "bkjx.wust.edu.cn", .path: "/jsxsd"
+        ]).flatMap(CampusCookie.init))
+        let personal = try #require(HTTPCookie(properties: [
+            .name: "JSESSIONID", .value: "personal", .domain: "auth.wust.edu.cn", .path: "/personalInfo"
+        ]).flatMap(CampusCookie.init))
+        let legacy = try WUSTAccount.SessionSnapshot.decode(JSONEncoder().encode([teaching]))
+        #expect(legacy.campus == [teaching] && legacy.personal.isEmpty)
+        try WUSTAccount.cacheSession([teaching], personal: [personal, teaching], studentID: id, in: context)
+        let saved = try WUSTAccount.sessionSnapshot(studentID: id, in: ModelContext(container))
+        #expect(saved.campus == [teaching] && saved.personal == [personal])
+        try WUSTAccount.clearSignIn(studentID: id, in: context)
+        let cleared = try WUSTAccount.sessionSnapshot(studentID: id, in: ModelContext(container))
+        #expect(cleared.campus.isEmpty && cleared.personal.isEmpty)
+    }
+
     @Test func passwordSurvivesSignOutUntilAnotherAccountSignsIn() throws {
         let student = StudentProfile(studentID: UUID().uuidString)
         let context = container.mainContext

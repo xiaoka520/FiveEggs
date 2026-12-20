@@ -299,6 +299,8 @@ private enum GradePointTable {
 // MARK: - 列表
 
 private struct GradeBoard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var widePad = false
     let entries: [GradeEntry]
     let isDemo: Bool
 
@@ -313,9 +315,16 @@ private struct GradeBoard: View {
             LazyVStack(alignment: .leading, spacing: 24) {
                 GradeOverview(entries: entries, isDemo: isDemo)
                 ForEach(GradeTermGroup.make(from: entries)) { group in
-                    GradeTermSection(group: group)
+                    GradeTermSection(group: group, twoColumns: widePad && typeSize <= .xLarge)
                 }
             }
+            #if os(iOS)
+            .onGeometryChange(for: Bool.self) { geometry in
+                geometry.size.width >= 700
+            } action: { wide in
+                widePad = wide && UIDevice.current.userInterfaceIdiom == .pad
+            }
+            #endif
         }
     }
 }
@@ -454,6 +463,7 @@ private struct GradeHistogram: View {
 private struct GradeTermSection: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let group: GradeTermGroup
+    let twoColumns: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -477,15 +487,25 @@ private struct GradeTermSection: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
 
-            VStack(spacing: 0) {
-                ForEach(group.entries.indices, id: \.self) { index in
-                    if index > 0 {
-                        AcademicHairline().padding(.leading, 74)
+            if twoColumns {
+                let column = GridItem(.flexible(), spacing: 14, alignment: .top)
+                LazyVGrid(columns: [column, column], spacing: 12) {
+                    ForEach(group.entries.indices, id: \.self) { index in
+                        GradeRow(entry: group.entries[index])
+                            .academicCard(padding: 0)
                     }
-                    GradeRow(entry: group.entries[index])
                 }
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(group.entries.indices, id: \.self) { index in
+                        if index > 0 {
+                            AcademicHairline().padding(.leading, 74)
+                        }
+                        GradeRow(entry: group.entries[index])
+                    }
+                }
+                .academicCard(padding: 0)
             }
-            .academicCard(padding: 0)
         }
     }
 }

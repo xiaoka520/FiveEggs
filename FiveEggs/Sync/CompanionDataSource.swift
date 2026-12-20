@@ -152,7 +152,7 @@ final class CompanionDataSource {
             let cache = campus.cache
             let token = await cache.state()
             let options = try await campus.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() }
-            await cache.write(options, key: "exams.options", query: true, expected: token)
+            await cache.write(options, key: "exams.options.v2", query: true, expected: token)
             if let query = Self.examQuery(options) {
                 let result = try await campus.request(replay: .readOnly) { try await $0.fetchExamSchedule(query: query) }
                 guard await cache.write(result, key: "exams.schedule", query: query, expected: token) else { return }
@@ -184,7 +184,7 @@ final class CompanionDataSource {
         guard let campus else { return }
         companionSchedule = await timetable.companionSchedule()
         let cache = campus.cache
-        guard let options = await cache.read(ExamQueryOptions.self, key: "exams.options", query: true),
+        guard let options = await cache.read(ExamQueryOptions.self, key: "exams.options.v2", query: true),
               let query = Self.examQuery(options) else {
             cachedExams = nil
             return

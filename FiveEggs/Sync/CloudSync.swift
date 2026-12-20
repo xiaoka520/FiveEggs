@@ -315,6 +315,10 @@ nonisolated struct CloudTimetable: Codable, Equatable, Sendable {
             laundry: CloudLaundry.merge(laundry, cloud.laundry),
             caches: caches.map { local in
                 var merged = local.value.merging(cloud.caches?.value ?? CampusCache.Export(entries: [:], exportedAt: .distantPast))
+                // A fresh export time alone is not a new version. Keep entry dates and
+                // the clear epoch in the comparison, even when payload bytes match.
+                if let remote = cloud.caches, merged.epoch == remote.value.epoch,
+                   merged.entries == remote.value.entries { return remote }
                 merged.exportedAt = max(local.modifiedAt, cloud.caches?.modifiedAt ?? .distantPast)
                 return Version(value: merged, modifiedAt: merged.exportedAt)
             } ?? cloud.caches,
@@ -437,6 +441,7 @@ final class CloudSync {
     /// cancellation that has not been observed yet.
     @ObservationIgnored private var isSynchronizing = false
     @ObservationIgnored private var synchronizationWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    @ObservationIgnored private var recordCache = CloudRecordCache()
     var options = CloudSyncOptions.load() {
         didSet { options.save(); requestID += 1 }
     }
@@ -448,11 +453,13 @@ final class CloudSync {
     /// Call when the campus session is replaced or closed. Any pass still running for the
     /// previous session stops before its next check and before it uploads or applies anything.
     func sessionChanged() {
+        recordCache = CloudRecordCache()
         sessionToken = UUID()
         requestID += 1
     }
 
     func reset() {
+        recordCache = CloudRecordCache()
         account = nil
         status = .waiting
         UserDefaults.standard.removeObject(forKey: Self.ownerKey)
@@ -462,6 +469,7 @@ final class CloudSync {
     }
 
     func appleAccountChanged() {
+        recordCache = CloudRecordCache()
         account = nil
         status = .waiting
         requestSync()
@@ -534,7 +542,8 @@ final class CloudSync {
             }
             defaults.set(owner, forKey: Self.ownerKey)
             let check = { try self.checkActive(context) }
-            let store = CloudKitRecordStore(database: container.privateCloudDatabase, checkActive: check)
+            let store = CloudKitRecordStore(database: container.privateCloudDatabase, owner: owner,
+                                            cache: recordCache, checkActive: check)
             let tasks = CloudSyncTasks(store: store, checkActive: check)
             stage = "campus account"
             account = try await tasks.syncAccount(localAccount)

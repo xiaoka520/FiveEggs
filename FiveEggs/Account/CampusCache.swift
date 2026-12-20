@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Synchronization
 
@@ -51,6 +52,11 @@ actor CampusCache {
     ) async -> Value? {
         guard !Task.isCancelled else { return nil }
         return storage.read(type, key: key, query: query)
+    }
+
+    func removeChaoxingTasks() async throws {
+        try storage.removeChaoxingTasks()
+        await postWriteNotification()
     }
 
     func modificationDate<Query: Encodable & Sendable>(key: String, query: Query) async -> Date? {
@@ -341,24 +347,41 @@ nonisolated struct CampusCacheStorage: Sendable {
         var metadata = try syncMetadata()
         metadata.clearedAt = .now
         if allSynced { metadata.pendingClear = UUID() }
-        try removeEntries()
-        try saveMetadata(metadata)
+        try publish(metadata, replacingAll: true, entries: [:])
     }
 
-    private mutating func removeEntries() throws {
-        // Invalidate old writers even if a disk error interrupts deletion.
-        clearGeneration &+= 1
-        invalidateExport()
-        queryDigests.removeAll()
-        do {
-            let entries = try FileManager.default.contentsOfDirectory(
-                at: accountDirectory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
-            )
-            for entry in entries { try FileManager.default.removeItem(at: entry) }
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain &&
-            [CocoaError.fileReadNoSuchFile.rawValue, CocoaError.fileNoSuchFile.rawValue].contains(error.code) {
-            // The cache can be empty on first use.
+    /// Prepare a complete sibling directory before publishing it. On APFS a swap
+    /// commits the epoch, clear acknowledgement and all entries in one operation.
+    private mutating func publish(_ metadata: CampusCache.SyncMetadata, replacingAll: Bool,
+                                  entries: [String: Export.Entry]) throws {
+        let manager = FileManager.default
+        let directory = accountDirectory
+        let staged = root.appending(path: "." + UUID().uuidString, directoryHint: .isDirectory)
+        let exists = manager.fileExists(atPath: directory.path)
+        defer { try? manager.removeItem(at: staged) }
+        if exists && !replacingAll {
+            try manager.copyItem(at: directory, to: staged)
+        } else {
+            try manager.createDirectory(at: staged, withIntermediateDirectories: true)
         }
+        try JSONEncoder().encode(metadata).write(to: staged.appending(path: metadataURL.lastPathComponent))
+        for (relative, incoming) in entries {
+            try Task.checkCancellation()
+            let file = staged.appending(path: relative)
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let ciphertext = try AccountDataVault.seal(incoming.data, authenticating: identity(for: file))
+            try ciphertext.write(to: file)
+            try manager.setAttributes([.modificationDate: incoming.modifiedAt], ofItemAtPath: file.path)
+        }
+        try Task.checkCancellation()
+        guard renamex_np(staged.path, directory.path, UInt32(exists ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if replacingAll {
+            clearGeneration &+= 1
+            queryDigests.removeAll()
+        }
+        invalidateExport()
     }
 
     private mutating func invalidateExport() {
@@ -389,6 +412,14 @@ nonisolated struct CampusCacheStorage: Sendable {
               let ciphertext = try? Data(contentsOf: file),
               let data = try? AccountDataVault.open(ciphertext, authenticating: identity(for: file)) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
+    }
+
+    mutating func removeChaoxingTasks() throws {
+        let file = try location(key: ChaoxingTaskStore.key, query: true)
+        if FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+            invalidateExport()
+        }
     }
 
     mutating func modificationDate<Query: Encodable & Sendable>(key: String, query: Query) -> Date? {
@@ -440,41 +471,37 @@ nonisolated struct CampusCacheStorage: Sendable {
         guard export.epoch >= metadata.epoch else { return false }
         if let pending = metadata.pendingClear, pending != acknowledgedClear { return false }
 
-        var imported = false
-        if export.epoch > metadata.epoch {
-            try removeEntries()
-            metadata.epoch = export.epoch
-            imported = true
-        }
-        if imported || metadata.pendingClear != nil {
-            metadata.pendingClear = nil
-            try saveMetadata(metadata)
-            imported = true
-        }
-        let clearedAt = metadata.clearedAt
+        let replacingAll = export.epoch > metadata.epoch
+        var changes: [String: Export.Entry] = [:]
         for (relative, incoming) in export.entries {
-            guard !Self.isTimetablePath(relative),
-                  !relative.contains(".."), !relative.hasPrefix("/") else { continue }
-            // An entry the user already cleared on this device stays cleared; only a genuinely
-            // newer fetch from another device may bring that path back.
-            if let clearedAt, incoming.modifiedAt <= clearedAt { continue }
-            guard !Task.isCancelled else { break }
-            let file = accountDirectory.appending(path: relative)
-            if FileManager.default.fileExists(atPath: file.path), let local = entry(at: file),
+            try Task.checkCancellation()
+            let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
+                  relative.hasSuffix(".cache"), !relative.contains(".."), !relative.utf8.contains(0),
+                  !Self.isTimetablePath(relative) else { continue }
+            if let clearedAt = metadata.clearedAt, incoming.modifiedAt <= clearedAt { continue }
+            if !replacingAll, let local = entry(at: accountDirectory.appending(path: relative)),
                Export.Entry.merge(local, incoming) == local { continue }
-            do {
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let ciphertext = try AccountDataVault.seal(incoming.data, authenticating: identity(for: file))
-                try ciphertext.write(to: file, options: .atomic)
-                // Preserve the origin's timestamp: it is this entry's version on every device.
-                try FileManager.default.setAttributes([.modificationDate: incoming.modifiedAt], ofItemAtPath: file.path)
-                imported = true
-            } catch {
-                // 迁移是尽力而为；失败的条目会由下次正常请求补上。
-            }
+            changes[relative] = incoming
         }
-        if imported { invalidateExport() }
-        return imported
+        guard replacingAll || metadata.pendingClear != nil || !changes.isEmpty else { return false }
+        metadata.epoch = export.epoch
+        metadata.pendingClear = nil
+        try publish(metadata, replacingAll: replacingAll, entries: changes)
+        return true
+    }
+
+    /// The file date is its sync version. Publish bytes and version in one rename
+    /// so a failed timestamp update never leaves a new file with the wrong version.
+    private static func commit(_ data: Data, to file: URL, modifiedAt: Date?) throws {
+        guard let modifiedAt else { return try data.write(to: file, options: .atomic) }
+        let staged = file.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        try data.write(to: staged, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: staged.path)
+        guard rename(staged.path, file.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     /// The on-disk version of one entry, read without decrypting its payload.
@@ -504,10 +531,7 @@ nonisolated struct CampusCacheStorage: Sendable {
             attributes.isExcludedFromBackup = true
             try? cacheRoot.setResourceValues(attributes)
             let ciphertext = try AccountDataVault.seal(plaintext, authenticating: identity(for: file))
-            try ciphertext.write(to: file, options: .atomic)
-            if let modifiedAt {
-                try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: file.path)
-            }
+            try Self.commit(ciphertext, to: file, modifiedAt: modifiedAt)
             _ = prune(directory, keeping: file)
             revision &+= 1
             cachedExport = nil

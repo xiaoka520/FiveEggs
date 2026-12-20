@@ -9,8 +9,37 @@ protocol CloudRecordStore {
     ) async throws -> Value?
 }
 
+/// Keep one immutable snapshot per record. Never retain a mutable CKRecord or an
+/// asset URL. A tag and its decoded value are published together on the main actor.
+@MainActor
+final class CloudRecordCache {
+    private struct Snapshot {
+        let owner: String
+        let tag: String
+        let value: any Sendable
+    }
+    private var records: [String: Snapshot] = [:]
+
+    func contains(_ name: String, owner: String) -> Bool {
+        records[name]?.owner == owner
+    }
+
+    func value<Value>(_ type: Value.Type, name: String, owner: String, tag: String?) -> Value? {
+        guard let snapshot = records[name], snapshot.owner == owner, snapshot.tag == tag else { return nil }
+        return snapshot.value as? Value
+    }
+
+    func update(_ value: any Sendable, name: String, owner: String, tag: String?) {
+        records[name] = tag.map { Snapshot(owner: owner, tag: $0, value: value) }
+    }
+
+    func remove(_ name: String) { records[name] = nil }
+}
+
 struct CloudKitRecordStore: CloudRecordStore {
     let database: CKDatabase
+    let owner: String
+    let cache: CloudRecordCache
     let checkActive: () throws -> Void
     private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "CloudSync")
 
@@ -23,24 +52,39 @@ struct CloudKitRecordStore: CloudRecordStore {
         let id = CKRecord.ID(recordName: name)
 
         for attempt in 0..<3 {
-            let existing: CKRecord?
+            var existing: CKRecord?
+            var cloud: Value?
             do {
-                existing = try await database.record(for: id)
+                // Read the server tag without downloading the asset on every poll.
+                // A conflict always retries from a full, current server snapshot.
+                if attempt == 0, cache.contains(name, owner: owner) {
+                    let results = try await database.records(for: [id], desiredKeys: [])
+                    try checkActive()
+                    guard let result = results[id] else { throw CKError(.internalError) }
+                    let metadata = try result.get()
+                    cloud = cache.value(type, name: name, owner: owner, tag: metadata.recordChangeTag)
+                    existing = metadata
+                }
+                if cloud == nil {
+                    let record = try await database.record(for: id)
+                    try checkActive()
+                    guard let asset = record["payload"] as? CKAsset, let url = asset.fileURL else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    let decoded = try await CloudPayloadCrypto.decode(type, from: url)
+                    try checkActive()
+                    cache.update(decoded, name: name, owner: owner, tag: record.recordChangeTag)
+                    existing = record
+                    cloud = decoded
+                }
             } catch let error as CKError where error.code == .unknownItem {
+                try checkActive()
+                cache.remove(name)
                 existing = nil
+                cloud = nil
             } catch {
                 logger.error("CloudKit record fetch failed")
                 throw error
-            }
-            try checkActive()
-            let cloud: Value?
-            if let existing {
-                guard let asset = existing["payload"] as? CKAsset, let url = asset.fileURL else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                cloud = try await CloudPayloadCrypto.decode(type, from: url)
-            } else {
-                cloud = nil
             }
             try checkActive()
             let merged = try await merge(cloud)
@@ -59,12 +103,10 @@ struct CloudKitRecordStore: CloudRecordStore {
             do {
                 let result = try await database.modifyRecords(saving: [record], deleting: [],
                                                               savePolicy: .ifServerRecordUnchanged, atomically: true)
-                if let saved = result.saveResults[id] {
-                    _ = try saved.get()
-                } else {
-                    throw CKError(.internalError)
-                }
+                guard let saved = result.saveResults[id] else { throw CKError(.internalError) }
+                let committed = try saved.get()
                 try checkActive()
+                cache.update(merged, name: name, owner: owner, tag: committed.recordChangeTag)
                 return merged
             } catch let error as CKError where attempt < 2 && (
                 error.code == .serverRecordChanged ||

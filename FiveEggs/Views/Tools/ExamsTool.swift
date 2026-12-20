@@ -264,6 +264,19 @@ private struct ExamBoardContent: View {
     let exams: [ExamEntry]
     let now: Date
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var widePad = false
+
+    private func tickets(_ entries: [ExamEntry], highlightFirst: Bool = false) -> some View {
+        let count = widePad && typeSize <= .xLarge ? 2 : 1
+        let column = GridItem(.flexible(), spacing: 14, alignment: .top)
+        return LazyVGrid(columns: Array(repeating: column, count: count), spacing: 14) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { index, exam in
+                ExamTicket(exam: exam, now: now, prominent: highlightFirst && index == 0)
+            }
+        }
+    }
+
     var body: some View {
         let upcoming = exams
             .filter { exam in exam.timing.map { $0.end > now } ?? false }
@@ -276,29 +289,29 @@ private struct ExamBoardContent: View {
         LazyVStack(alignment: .leading, spacing: 14) {
             ExamSeasonHeader(finished: finished.count, total: exams.count)
 
-            if let next = upcoming.first {
-                ExamTicket(exam: next, now: now, prominent: true)
-            }
-            ForEach(Array(upcoming.dropFirst().enumerated()), id: \.offset) { _, exam in
-                ExamTicket(exam: exam, now: now)
+            if !upcoming.isEmpty {
+                tickets(upcoming, highlightFirst: true)
             }
 
             if !undated.isEmpty {
                 AcademicSectionHeader(title: "时间待定", detail: String(localized: "\(undated.count) 场"))
                     .padding(.top, 10)
-                ForEach(Array(undated.enumerated()), id: \.offset) { _, exam in
-                    ExamTicket(exam: exam, now: now)
-                }
+                tickets(undated)
             }
 
             if !finished.isEmpty {
                 AcademicSectionHeader(title: "已结束", detail: String(localized: "\(finished.count) 场"))
                     .padding(.top, 10)
-                ForEach(Array(finished.enumerated()), id: \.offset) { _, exam in
-                    ExamTicket(exam: exam, now: now)
-                }
+                tickets(finished)
             }
         }
+        #if os(iOS)
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width >= 700
+        } action: { wide in
+            widePad = wide && UIDevice.current.userInterfaceIdiom == .pad
+        }
+        #endif
     }
 }
 

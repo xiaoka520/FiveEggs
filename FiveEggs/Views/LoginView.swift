@@ -152,72 +152,36 @@ struct LoginView: View {
     // MARK: - Body
 
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                VStack(spacing: 24) {
-                    header
-                        .padding(.bottom, 8)
-
-                    formCard
-
-                    VStack(spacing: 14) {
-                        agreementNotice
-                        signInButton
-                        if let account = passkeyLookupAccount, silentPasskeyAccount == account {
-                            Button {
-                                isSigningIn = true
-                                loginError = nil
-                                focusedField = nil
-                                Task {
-                                    defer { isSigningIn = false }
-                                    await signInWithPasskey(account: account)
-                                }
-                            } label: {
-                                Image(systemName: LoginBiometrics.symbol)
-                                    .font(.system(size: 30))
-                                    .frame(minWidth: 52, minHeight: 52)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel(LoginBiometrics.title)
-                            .help(LoginBiometrics.title)
-                            .disabled(!canProceedWithAgreement || isSigningIn || isSendingCode)
-                        }
-                        if let loginError {
-                            errorBanner(loginError)
-                        }
-                        if let studentID = webLoginStudentID {
-                            Button("打开学校网页登录") {
-                                // Preparing the sheet must remain cheap. Its browser is
-                                // created only when the sheet content is displayed.
-                                coordinator.pending = nil
-                                webLogin = OfficialTeachingLogin(studentID: studentID)
-                            }
-                            .disabled(!canProceedWithAgreement || studentID.isEmpty || isSigningIn || isSendingCode)
-                        }
+        VStack(spacing: 0) {
+            GeometryReader { proxy in
+                let compact = proxy.size.width >= 500 && proxy.size.height < 500 && !typeSize.isAccessibilitySize
+                let layout = compact ? AnyLayout(HStackLayout(spacing: 20)) : AnyLayout(VStackLayout(spacing: 24))
+                ScrollView {
+                    layout {
+                        header
+                            .frame(maxWidth: compact ? min(220, proxy.size.width * 0.33) : nil)
+                            .padding(.bottom, compact ? 0 : 8)
+                        loginFields(compact: compact)
+                            .frame(maxWidth: 392)
                     }
-                    if typeSize.isAccessibilitySize { helpButtons }
+                    .padding(.horizontal, compact ? 16 : 24)
+                    .padding(.vertical, compact ? 10 : (proxy.size.height < 620 ? 12 : 32))
+                    .frame(maxWidth: compact ? 664 : 440)
+                    // 键盘弹出/收起会改变可用高度，内容需要重新居中。SwiftUI 默认把这种位移
+                    // 下放给每个叶子视图各自插值（灰底、描边、输入框、按钮底色……），
+                    // 动画来源不一致时就会互相错开；几何分组让整块内容作为一个整体平移
+                    .geometryGroup()
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 32)
-                .frame(maxWidth: 440)
-                // 键盘弹出/收起会改变可用高度，内容需要重新居中。SwiftUI 默认把这种位移
-                // 下放给每个叶子视图各自插值（灰底、描边、输入框、按钮底色……），
-                // 动画来源不一致时就会互相错开；几何分组让整块内容作为一个整体平移
-                .geometryGroup()
-                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                #if !os(visionOS)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
+                .scrollBounceBehavior(.basedOnSize)
             }
-            #if !os(visionOS)
-            .scrollDismissesKeyboard(.interactively)
-            #endif
-            .scrollBounceBehavior(.basedOnSize)
-            .contentMargins(.bottom, typeSize.isAccessibilitySize ? 0 : 52, for: .scrollContent)
-        }
-        .overlay {
-            // Only the footer extends behind the keyboard. The form still resizes and scrolls.
             if !typeSize.isAccessibilitySize {
                 helpButtons
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 8)
             }
         }
         .background(AppPaletteBackground())
@@ -395,6 +359,49 @@ struct LoginView: View {
 
     // MARK: - 页面分区
 
+    private func loginFields(compact: Bool) -> some View {
+        VStack(spacing: compact ? 12 : 24) {
+            formCard
+
+            VStack(spacing: compact ? 8 : 14) {
+                agreementNotice
+                signInButton
+                if let account = passkeyLookupAccount, silentPasskeyAccount == account {
+                    Button {
+                        isSigningIn = true
+                        loginError = nil
+                        focusedField = nil
+                        Task {
+                            defer { isSigningIn = false }
+                            await signInWithPasskey(account: account)
+                        }
+                    } label: {
+                        Image(systemName: LoginBiometrics.symbol)
+                            .font(.system(size: 30))
+                            .frame(minWidth: 52, minHeight: 52)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(LoginBiometrics.title)
+                    .help(LoginBiometrics.title)
+                    .disabled(!canProceedWithAgreement || isSigningIn || isSendingCode)
+                }
+                if let loginError {
+                    errorBanner(loginError)
+                }
+                if let studentID = webLoginStudentID {
+                    Button("打开学校网页登录") {
+                        // Preparing the sheet must remain cheap. Its browser is
+                        // created only when the sheet content is displayed.
+                        coordinator.pending = nil
+                        webLogin = OfficialTeachingLogin(studentID: studentID)
+                    }
+                    .disabled(!canProceedWithAgreement || studentID.isEmpty || isSigningIn || isSendingCode)
+                }
+            }
+            if typeSize.isAccessibilitySize { helpButtons }
+        }
+    }
+
     private var header: some View {
         VStack(spacing: 18) {
             LoginBrandMark()
@@ -430,11 +437,7 @@ struct LoginView: View {
                 smsFields
             }
         }
-        .padding(16)
-        .background(
-            Color.fiveEggsSecondarySystemGroupedBackground,
-            in: RoundedRectangle(cornerRadius: 30, style: .continuous)
-        )
+        .loginFormCard()
     }
 
     @ViewBuilder
@@ -940,8 +943,19 @@ private struct OfficialTeachingLoginSheet: View {
     }
 }
 
+extension View {
+    func loginFormCard() -> some View {
+        self
+            .padding(16)
+            .background(
+                Color.fiveEggsSecondarySystemGroupedBackground,
+                in: RoundedRectangle(cornerRadius: 30, style: .continuous)
+            )
+    }
+}
+
 /// 输入行：前置图标 + 输入框 + 可选的尾部控件，聚焦时描边高亮
-private struct LoginInputRow<Field: View, Accessory: View>: View {
+struct LoginInputRow<Field: View, Accessory: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let systemImage: String
     private let isFocused: Bool
@@ -1005,7 +1019,7 @@ extension LoginInputRow where Accessory == EmptyView {
 }
 
 /// 主按钮：常态实心，登录中换成原来的流光动画
-private struct LoginPrimaryButtonStyle: ButtonStyle {
+struct LoginPrimaryButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appPalette) private var palette
     let isLoading: Bool

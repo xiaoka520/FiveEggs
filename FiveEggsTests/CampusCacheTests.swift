@@ -35,6 +35,46 @@ nonisolated struct CampusCacheTests {
         return "\(keyDigest)/\(queryDigest).cache"
     }
 
+    @Test(arguments: [UInt64(0), UInt64(1)])
+    func failedBatchKeepsOldFilesAndEpoch(epoch: UInt64) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: "atomic", root: root)
+        let old = CachePayload(value: "old")
+        #expect(await cache.write(old, key: "key", query: true))
+        let state = await cache.state()
+        let path = try relativePath(key: "key", query: true)
+        let next = payload("new", modifiedAt: .distantFuture)
+        // Exceed NAME_MAX to force a real filesystem error during staging.
+        let badPath = "test/" + String(repeating: "a", count: 300) + ".cache"
+        let batch = CampusCache.Export(entries: [path: next, badPath: next], exportedAt: .now, epoch: epoch)
+        await #expect(throws: (any Error).self) {
+            try await cache.importFromSync(batch, expected: state)
+        }
+        #expect(await cache.state() == state)
+        let reopened = CampusCache(studentID: "atomic", root: root)
+        #expect(await reopened.read(CachePayload.self, key: "key", query: true) == old)
+        #expect(await reopened.exportForSync()?.epoch == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 1)
+    }
+
+    @Test func reexportDoesNotChangeCloudVersionOrMaskRealEdits() throws {
+        let before = Date(timeIntervalSinceReferenceDate: 100)
+        let after = before.addingTimeInterval(10)
+        let entry = payload("same", modifiedAt: before)
+        let remote = CloudTimetable(caches: .init(
+            value: .init(entries: ["a": entry], exportedAt: before, epoch: 1), modifiedAt: before))
+        var local = CloudTimetable(caches: .init(
+            value: .init(entries: ["a": entry], exportedAt: after, epoch: 1), modifiedAt: after))
+        #expect(local.merging(cloud: remote) == remote)
+        let changed = payload("changed", modifiedAt: after)
+        local.caches = .init(value: .init(entries: ["a": changed], exportedAt: after, epoch: 1), modifiedAt: after)
+        #expect(local.merging(cloud: remote).caches?.value.entries["a"] == changed)
+        var cleared = remote
+        try cleared.applyCacheClear(UUID(), localEpoch: 1)
+        #expect(local.merging(cloud: cleared) == cleared)
+    }
+
     @Test func roundTripPreservesEncryptionPathsAndAccountIsolation() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

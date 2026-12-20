@@ -19,6 +19,15 @@ struct CampusToolsView: View {
     @Binding var destination: Destination?
     @State private var selection = ToolSelection()
     @Namespace private var toolTransition
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
+
+    private var availableTools: [CampusTool] {
+        CampusTool.available(signedIn: campus != nil, demo: isDemo).filter { tool in
+            guard tool.usesMiniCard else { return true }
+            if isDemo { return review?.disconnectedPlatforms.contains(tool) == false }
+            return campus?.isLearningSignedIn(tool) == true
+        }
+    }
 
     var body: some View {
         #if os(iOS)
@@ -34,7 +43,8 @@ struct CampusToolsView: View {
         NavigationStack {
             CampusToolsHome(
                 toolTransition: toolTransition,
-                tools: CampusTool.available(signedIn: campus != nil, demo: isDemo),
+                tools: availableTools,
+                campus: isDemo ? nil : campus,
                 showsSignIn: campus == nil && !isDemo,
                 onSignIn: onReauthenticate,
                 onSelect: { tool in
@@ -92,9 +102,14 @@ struct CampusToolsView: View {
         .onChange(of: destination) { _, _ in selection.cancelReturn() }
         .task(id: selection.next) {
             guard !Task.isCancelled, destination == nil else { return }
-            selection.openNext(available: CampusTool.available(signedIn: campus != nil, demo: isDemo))
+            selection.openNext(available: availableTools)
         }
         #endif
+        .onChange(of: availableTools) { _, tools in
+            if let selected = selection.selected, !tools.contains(selected) {
+                selection.selected = nil
+            }
+        }
         .environment(\.toolReauthenticate, onReauthenticate)
         .environment(\.libraryCampus, campus)
         .environment(\.campusCache, campus?.cache)
@@ -109,6 +124,12 @@ struct CampusToolsView: View {
         case .zhihuishu:
             if isDemo { ReviewLearningTool(tool: tool) }
             else if let campus { ZhihuishuTool(campus: campus).id(ObjectIdentifier(campus)) }
+        case .pta:
+            if isDemo { ReviewLearningTool(tool: tool) }
+            else if let campus { PTATool(session: campus.pta).id(ObjectIdentifier(campus)) }
+        case .educg:
+            if isDemo { ReviewLearningTool(tool: tool) }
+            else if let campus { EducgTool(session: campus.educg).id(ObjectIdentifier(campus)) }
         case .weLearn:
             if isDemo { ReviewLearningTool(tool: tool) }
             else if let campus { WeLearnTool(session: campus.weLearn).id(ObjectIdentifier(campus)) }

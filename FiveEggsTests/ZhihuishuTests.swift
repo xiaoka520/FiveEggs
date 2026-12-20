@@ -5,6 +5,95 @@ import WUSTFoundation
 
 @MainActor
 struct ZhihuishuTests {
+    @Test func startupWithoutConsentDefersCacheAndPasswordUntilPage() async throws {
+        let id = UUID().uuidString
+        let store = ZhihuishuStore(studentID: id)
+        let session = ZhihuishuSession(studentID: id)
+        defer { session.close() }
+        try store.cache([], missing: [])
+        session.prepareLogin {
+            Issue.record("Startup read a password without consent")
+            return nil
+        }
+        while session.loading { await Task.yield() }
+        #expect(session.needsLogin)
+        #expect(session.tasks == nil)
+        session.refreshOnAppear()
+        #expect(session.tasks?.isEmpty == true)
+    }
+
+    @Test func pageJoinsStartupWhenSnapshotExpired() async throws {
+        let id = UUID().uuidString
+        let store = ZhihuishuStore(studentID: id)
+        let session = ZhihuishuSession(studentID: id)
+        defer { session.close() }
+        store.allowsAutomaticLogin = true
+        try store.cache([], missing: [])
+        try store.save(JSONDecoder().decode(ZhihuishuSessionSnapshot.self,
+            from: Data(#"{"studentID":"\#(id)","cookies":[]}"#.utf8)))
+        var reads = 0
+        session.prepareLogin { reads += 1; return nil }
+        session.refreshOnAppear()
+        #expect(session.tasks?.isEmpty == true)
+        while session.loading { await Task.yield() }
+        #expect(reads == 1)
+        #expect(session.needsLogin)
+        #expect(try store.snapshot() == nil)
+    }
+
+    @Test func refreshUsesAuthorizedPasswordProviderUntilLogout() async throws {
+        let id = UUID().uuidString
+        let store = ZhihuishuStore(studentID: id)
+        let session = ZhihuishuSession(studentID: id)
+        defer { session.close() }
+        var reads = 0
+        session.prepareLogin { reads += 1; return nil }
+        while session.loading { await Task.yield() }
+        #expect(reads == 0)
+        session.grantAutomaticLogin()
+        try store.save(JSONDecoder().decode(ZhihuishuSessionSnapshot.self,
+            from: Data(#"{"studentID":"\#(id)","cookies":[]}"#.utf8)))
+        session.refresh()
+        session.refresh()
+        while session.loading { await Task.yield() }
+        #expect(reads == 1)
+        #expect(session.needsLogin)
+        session.signOut()
+        session.refresh()
+        while session.loading { await Task.yield() }
+        #expect(reads == 1)
+    }
+
+    @Test func weLearnStartupWithoutCredentialsRequiresLogin() async {
+        let session = WeLearnSession(studentID: UUID().uuidString)
+        defer { session.close() }
+        session.prepareLogin()
+        while session.loading { await Task.yield() }
+        #expect(session.needsLogin)
+        #expect(session.tasks == nil)
+        #expect(!session.failed)
+    }
+
+    @Test func consentDuringRestorePersistsForNextLaunch() async {
+        let id = UUID().uuidString
+        let first = ZhihuishuSession(studentID: id)
+        first.prepareLogin { nil }
+        #expect(first.loading)
+        first.grantAutomaticLogin()
+        while first.loading { await Task.yield() }
+        first.close(preservingConsent: true)
+
+        let next = ZhihuishuSession(studentID: id)
+        defer { next.signOut() }
+        #expect(next.allowsAutomaticLogin)
+        #if os(iOS) || os(macOS)
+        var reads = 0
+        next.prepareLogin { reads += 1; return nil }
+        while next.loading { await Task.yield() }
+        #expect(reads == 1)
+        #endif
+    }
+
     @Test func savedPasswordConsentIsLocalToAccountAndRevokedOnLogout() {
         let id = UUID().uuidString
         let store = ZhihuishuStore(studentID: id)

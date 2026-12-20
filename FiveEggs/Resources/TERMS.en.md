@@ -1,13 +1,13 @@
 # FiveEggs Terms of Service
 
-**Last updated:** December 15, 2026
-**Effective date:** December 15, 2026
+**Last updated:** December 16, 2026
+**Effective date:** December 16, 2026
 
 Welcome to FiveEggs (the “App”). These Terms are an agreement between you and the independent developer Enming Cao (the “Developer”). They govern your use of campus support services through the App. Please read these Terms carefully before using the App, especially the provisions on third-party services, data accuracy, and limitations of liability.
 
 ## 1. Open-Source Licensing and Scope of These Terms
 
-FiveEggs code released under the GNU Affero General Public License version 3 (AGPL-3.0) is governed by the project’s [LICENSE](LICENSE). You may run, copy, study, modify, and redistribute the relevant software under that license and must comply with its applicable obligations.
+FiveEggs code released under the GNU Affero General Public License version 3 (AGPL-3.0) is governed by the project’s [AGPL-3.0](AGPL-3.0.txt). You may run, copy, study, modify, and redistribute the relevant software under that license and must comply with its applicable obligations.
 
 The corresponding source code and build instructions are available in the [FiveEggs GitHub repository](https://github.com/xiaoka520/FiveEggs). See Releases for the corresponding release version.
 
@@ -23,7 +23,7 @@ Accepting, declining, changing, or terminating these Terms does not revoke softw
 
 Depending on the version released, the App may provide access to student profiles, course timetables, exam schedules, and grades, along with personal scheduling and cross-device sync features. The App does not offer separate FiveEggs account registration.
 
-You can connect Chaoxing, Zhihuishu and WE Learn to view course tasks. FiveEggs is independent of these platforms. Use only accounts you own or are authorized to access, and follow each provider’s terms and verification requirements. The App does not complete or submit assignments or exams for you. Lists may be incomplete or cached. Confirm deadlines, submission status and exam details on the original platform.
+You can connect Chaoxing, Zhihuishu, WE Learn and Educg to view course tasks. FiveEggs is independent of these platforms. Use only accounts you own or are authorized to access, and follow each provider’s terms and verification requirements. The App does not complete or submit assignments or exams for you. Lists may be incomplete or cached. Confirm deadlines, submission status and exam details on the original platform.
 
 ## 3. Campus Accounts and Acceptable Use
 
@@ -52,7 +52,7 @@ You can manage sync through the applicable settings. Keep your Apple Account and
 
 The [iCloud Terms and Conditions](https://www.apple.com/legal/internet-services/icloud/) and applicable regional rules also apply to iCloud services.
 
-Learning platform sync is off by default. If you enable it, iCloud Keychain can provide platform sessions and passwords, including the campus password used for Chaoxing, to your other devices. Enable it only on trusted devices. Turning it off does not delete existing records. You can delete them separately in iCloud Sync settings.
+Learning platform sync is off by default. If you enable it, iCloud Keychain can provide platform sessions and selected passwords, including the campus password used for Chaoxing, to your other devices. Educg sync includes only the account and session. You can disable automatic sign-in before signing in. Educg passwords are stored only in this device’s Keychain. A valid session may allow access without entering a password again. Enable sync only on trusted devices. Turning it off does not delete existing records. You can delete them separately in iCloud Sync settings.
 
 ## 6. Privacy
 

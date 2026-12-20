@@ -22,7 +22,7 @@
 "界面外观" = "Color Scheme";
 "主题配色" = "Theme Colors";
 "单色" = "Single Color";
-"用水会话进行中" = "Water session in progress";
+"正在用水" = "Water in use";
 "正在生成结算订单" = "Creating settlement order";
 "重试生成订单" = "Retry creating order";
 "在设备上按「结算」后，App 会自动查询。" = "After you settle on the device, the app checks automatically.";
@@ -334,6 +334,7 @@
 "等待 iCloud 钥匙串同步物联网账户密钥" = "Waiting for iCloud Keychain to sync the IoT account key";
 "获取验证码" = "Get Verification Code";
 "订单获取失败，下拉即可重试" = "Could not load orders. Pull down to retry.";
+"订单金额" = "Order Amount";
 "订单详情" = "Order Details";
 "设为我的洗衣房" = "Set as My Laundry Room";
 "设备出现在空闲名单后会记录在这里，之后可以随时关注。" = "Machines appear here once they become available. You can add them to your favorites later.";
@@ -1308,8 +1309,8 @@
 "同步学习平台登录状态和账密" = "Sync Learning Platform Sessions and Passwords";
 "学习平台 · iCloud 钥匙串" = "Learning Platforms · iCloud Keychain";
 "删除已同步的学习平台凭据" = "Delete Synced Learning Platform Credentials";
-"在每台设备上为同一学号开启。同步超星、智慧树和 WE Learn 的登录状态与账密。超星使用校园密码。Apple 登录仅同步 WE Learn 会话。此开关独立于 CloudKit，关闭后保留云端记录。" = "Enable on each device for the same student ID. Syncs Chaoxing, Zhihuishu and WE Learn sessions and credentials, including the campus password used by Chaoxing. Apple sign-in syncs only the WE Learn session. This setting is independent of CloudKit. Turning it off keeps synced records.";
-"删除当前学号在 iCloud 钥匙串中的三个学习平台会话和密码？" = "Remove the sessions and passwords for all three platforms for this student ID from iCloud Keychain?";
+"在每台设备上为同一学号开启。同步超星、智慧树和 WE Learn 的会话与账密，包括超星使用的校园密码。Apple 登录仅同步 WE Learn 会话。开启时也会同步希冀和 PTA 的账号与会话，优先使用已有的同步会话，希冀和 PTA 密码不同步。此开关独立于 CloudKit，关闭后保留云端记录。" = "Enable for the same student ID on each device. Syncs Chaoxing, Zhihuishu and WE Learn sessions and credentials, including the campus password for Chaoxing. Apple sign-in syncs only the WE Learn session. Turning this on includes Educg and PTA accounts and sessions. An existing synced session takes priority. Educg and PTA passwords never sync. This setting is independent of CloudKit. Turning it off keeps synced records.";
+"删除当前学号在 iCloud 钥匙串中的所有学习平台会话和已保存的账密？" = "Delete all synced platform sessions and saved credentials for this student ID from iCloud Keychain?";
 "学习平台钥匙串操作失败，请重试。" = "Could not update learning platform credentials. Try again.";
 "智慧树密码" = "Zhihuishu Password";
 "登录成功后，智慧树账号和密码将保存到 iCloud 钥匙串。" = "After sign-in, your Zhihuishu credentials will be saved in iCloud Keychain.";
@@ -1432,6 +1433,54 @@
 "成绩页面超过大小限制。" = "The grades page exceeded the size limit.";
 "考试安排页面超过大小限制。" = "The exam schedule page exceeded the size limit.";
 "个人中心响应超过大小限制。" = "The personal center response exceeded the size limit.";
+
+"希冀" = "Educg";
+"首页任务" = "Homepage tasks";
+"将删除本机保存的希冀密码、会话和任务缓存。若希冀已加入同步，也会移除同步的会话。" = "This deletes the saved Educg password, session and cached tasks on this device. If Educg sync is enabled, it also removes the synced session.";
+"希冀登录已失效，请重新登录。" = "Your Educg session has expired. Sign in again in Settings.";
+"希冀会话或缓存读写失败，请重试。" = "Couldn’t read or save the Educg session or cache. Try again.";
+"希冀首页暂无未截止的任务。" = "No tasks with upcoming deadlines on the Educg homepage.";
+"时间均为北京时间。希冀首页不显示提交状态。" = "All times are Beijing time. The Educg homepage doesn’t show submission status.";
+"工具 → 超星任务、智慧树、WE Learn 或希冀：查看示例待办、刷新任务，在「我 → 设置 → 学习平台」退出或登录示例账号。学习平台同步开关仅作演示。" = "Open Chaoxing, Zhihuishu, WE Learn or Educg in Tools to view and refresh sample tasks. Sign in or out under Me → Settings → Learning Platforms. Sync is simulated.";
+"使用希冀独立账号登录。开启同步后，希冀账号和会话可通过 iCloud 钥匙串同步。勾选自动续登后，密码仅存入本机钥匙串，退出希冀时删除。" = "Use your Educg account. With sync enabled, iCloud Keychain can sync your Educg account and session. If you enable automatic sign-in, the password stays in this device’s Keychain until you sign out of Educg.";
+"希冀账号（学号）" = "Educg account (student ID)";
+"希冀密码" = "Educg password";
+"希冀登录未通过，请核对账号和密码后重试。" = "Educg sign-in failed. Check your account and password and try again.";
+"希冀自动验证失败，请重试。" = "Automatic verification failed. Please try again.";
+"使用当前学号和智慧树密码登录。自动续登使用本机钥匙串，退出智慧树时删除本机密码。" = "Use your current student ID and Zhihuishu password. Automatic sign-in uses this device’s Keychain. Signing out of Zhihuishu removes the local password.";
+"在智慧树官网处理账号问题" = "Get account help on the Zhihuishu website";
+"将希冀账号和会话加入同步" = "Include Educg account and session in sync";
+"允许本机保存希冀密码并自动续登" = "Save my Educg password and sign in automatically on this device";
+"允许本机保存智慧树密码并自动续登" = "Save my Zhihuishu password and sign in automatically on this device";
+"允许本机保存外教社密码并自动续登" = "Save my SFLEP password and sign in automatically on this device";
+
+"使用 PTA 独立账号登录。开启同步后，PTA 账号和会话可通过 iCloud 钥匙串同步。勾选自动续登后，密码仅存入本机钥匙串，退出 PTA 时删除。" = "Sign in with your PTA account. If enabled, iCloud Keychain syncs your account and session. Automatic sign-in stores your password only on this device until you sign out of PTA.";
+"PTA 邮箱或手机号" = "PTA email or phone number";
+"PTA 密码" = "PTA password";
+"允许本机保存 PTA 密码并自动续登" = "Save the PTA password on this device and sign in automatically";
+"使用 PTA 官方登录" = "Sign in on the PTA website";
+"官方登录仅保存会话，无法使用密码自动续登。" = "Website sign-in saves only the session. Sign in again when it expires.";
+"暂无未截止的题目集。" = "No active or upcoming problem sets.";
+"仅显示武汉科技大学题目集，包含已提交的题目集。时间均为北京时间。" = "Only WUST problem sets are shown, including those already submitted. All times are in Beijing time.";
+"将 PTA 账号和会话加入同步" = "Include PTA account and session in sync";
+"将删除本机 PTA 密码、会话和任务缓存。开启 PTA 同步时也会移除同步会话。" = "This removes the PTA password, session and task cache from this device. If PTA sync is enabled, the synced session is also removed.";
+"请重新登录 PTA。" = "Sign in to PTA again.";
+"PTA 要求人机验证，自动续登已暂停。" = "Automatic PTA sign-in paused because a CAPTCHA is required.";
+"PTA 要求人机验证。请在官方页面完成登录。" = "PTA requires a CAPTCHA. Continue on the PTA website.";
+"请在 PTA 官网继续登录。五颗蛋仅保存本次会话。" = "Continue on the PTA website. FiveEggs saves only this session.";
+"PTA 要求多因素身份验证。请在官方页面完成登录。" = "PTA requires multi-factor authentication. Sign in on the PTA website.";
+"PTA 要求多因素身份验证，自动续登已暂停。" = "Automatic PTA sign-in paused because multi-factor authentication is required.";
+"继续官方验证" = "Continue on PTA";
+"重试密码登录" = "Retry password sign-in";
+
+/* PTA automatic CAPTCHA fallback */
+"PTA 自动验证未完成，自动续登已暂停。" = "Automatic PTA verification could not finish. Automatic sign-in has been paused.";
+"PTA 自动验证未完成，请重试或使用官方登录。" = "Automatic PTA verification could not finish. Try again or use the official sign-in page.";
+"在本机保存密码并自动续登" = "Save password on this device and sign in automatically";
+"密码仅保存在本机，会话可通过 iCloud 同步。" = "Passwords stay on this device. Sessions can sync via iCloud.";
+"开启同步后，账号和密码会存入 iCloud 钥匙串。" = "When sync is on, your account and password are saved in iCloud Keychain.";
+"使用当前学号和智慧树密码登录。" = "Use your current student ID and Zhihuishu password.";
+"官方登录仅保存会话。" = "Website sign-in saves only the session.";
 "开始节次" = "Start period";
 "结束节次" = "End period";
 "时间，%@" = "Time, %@";

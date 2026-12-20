@@ -13,7 +13,7 @@ enum LegalDocument {
     /// Bump when a change to the privacy policy needs fresh notice or consent. Existing users
     /// are asked to agree again; a value that never changes would leave an old acceptance
     /// looking valid forever.
-    static let privacyVersion = "2026-12-13"
+    static let privacyVersion = "2026-12-16"
 }
 
 /// 协议页统一从 bundle 读 Markdown / 纯文本，再用原生控件排版
@@ -71,8 +71,37 @@ struct LegalDocumentView: View {
 }
 
 struct TermsView: View {
+    private enum Reference: String, Identifiable {
+        case privacy, license
+        var id: Self { self }
+    }
+    @State private var reference: Reference?
+
     var body: some View {
         LegalDocumentView(title: "用户服务协议", resource: "TERMS.md", englishResource: "TERMS.en.md")
+            .environment(\.openURL, OpenURLAction { url in
+                switch url.absoluteString {
+                case "PRIVACY.md", "PRIVACY.en.md": reference = .privacy
+                case "AGPL-3.0.txt": reference = .license
+                default: return .systemAction
+                }
+                return .handled
+            })
+            .sheet(item: $reference) { item in
+                NavigationStack {
+                    Group {
+                        switch item {
+                        case .privacy: PrivacyPolicyView()
+                        case .license: AGPLLicenseView()
+                        }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { reference = nil }
+                        }
+                    }
+                }
+            }
     }
 }
 

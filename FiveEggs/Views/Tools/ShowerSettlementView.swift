@@ -9,14 +9,16 @@ struct ShowerSettlementView: View {
     let initialStatus: Int?
     let title: LocalizedStringKey
     let isWasherOrder: Bool
+    let showsPaymentMethod: Bool
 
     init(session: LaundrySession, orderID: String, initialStatus: Int?, title: LocalizedStringKey = "热水结算",
-         isWasherOrder: Bool = false) {
+         isWasherOrder: Bool = false, showsPaymentMethod: Bool = true) {
         self.session = session
         self.orderID = orderID
         self.initialStatus = initialStatus
         self.title = title
         self.isWasherOrder = isWasherOrder
+        self.showsPaymentMethod = showsPaymentMethod
     }
 
     @State private var orderStatus: Int?
@@ -36,7 +38,7 @@ struct ShowerSettlementView: View {
     private var status: Int? { orderStatus ?? initialStatus }
     private var loginID: Date? { session.credential?.firstVerifiedAt }
     private var shouldPollPaymentStatus: Bool {
-        !isWasherOrder && scenePhase == .active && loginID != nil && action == nil && cashier == nil
+        scenePhase == .active && loginID != nil && action == nil && cashier == nil
             && (status == nil || status == 0 || status == 1)
     }
 
@@ -63,7 +65,9 @@ struct ShowerSettlementView: View {
                 }
             } else {
                 if Self.isPayable(status: status, isWasherOrder: isWasherOrder) || (isWasherOrder && status == nil) {
-                    LabeledContent("支付方式", value: String(localized: "校园一卡通"))
+                    if showsPaymentMethod {
+                        LabeledContent("支付方式", value: String(localized: "校园一卡通"))
+                    }
                     if isWasherOrder {
                         Text("洗衣订单已创建，请关好洗衣机门。")
                         Button("已关门，继续付款") { action = .pay }
@@ -111,9 +115,13 @@ struct ShowerSettlementView: View {
     private func pollPaymentStatus() async {
         guard let account = session.credential else { return }
         let service = ShowerPaymentService()
+        var queryImmediately = isWasherOrder
         while !Task.isCancelled, shouldPollPaymentStatus {
             do {
-                try await Task.sleep(for: .seconds(5))
+                if !queryImmediately {
+                    try await Task.sleep(for: .seconds(isWasherOrder ? 1 : 5))
+                }
+                queryImmediately = false
                 guard shouldPollPaymentStatus else { return }
                 let snapshot = try await session.authorized { credential in
                     try await fetchStatus(service: service, credential: credential, account: account)
@@ -124,6 +132,7 @@ struct ShowerSettlementView: View {
                     orderStatus = latest
                     message = nil
                     LaundryDiagnostics.record("automatic payment status: \(latest)")
+                    if isWasherOrder { await updateWasher(snapshot) }
                 }
             } catch {
                 guard !Task.isCancelled, shouldPollPaymentStatus,
@@ -131,6 +140,19 @@ struct ShowerSettlementView: View {
                 LaundryDiagnostics.failure("automatic payment status", error)
             }
         }
+    }
+
+    private func updateWasher(_ snapshot: LaundryOrderSnapshot) async {
+        let status = snapshot.order.orderStatus
+        if isWasherOrder, status == 2 || status == 3 {
+            session.recordWasherPayment(orderID: orderID, status: status)
+        }
+        #if os(iOS)
+        if LaundryLiveActivities.autoStart, snapshot.order.isRunningWasher,
+           let end = snapshot.estimatedEnd, end > .now {
+            try? await session.startActivity(snapshot)
+        }
+        #endif
     }
 
     private func perform(_ action: Action) async {
@@ -151,15 +173,7 @@ struct ShowerSettlementView: View {
 
                 orderStatus = snapshot.order.orderStatus
                 LaundryDiagnostics.record("payment status: \(snapshot.order.orderStatus)")
-                if isWasherOrder, let status, status == 2 || status == 3 {
-                    session.recordWasherPayment(orderID: orderID, status: status)
-                }
-                #if os(iOS)
-                if LaundryLiveActivities.autoStart, snapshot.order.isRunningWasher,
-                   let end = snapshot.estimatedEnd, end > .now {
-                    try? await session.startActivity(snapshot)
-                }
-                #endif
+                await updateWasher(snapshot)
                 guard status != 2 && status != 3 else { return }
                 guard Self.isPayable(status: status, isWasherOrder: isWasherOrder) else {
                     if isWasherOrder || action == .pay { message = "该订单当前无法支付。" }
@@ -179,7 +193,11 @@ struct ShowerSettlementView: View {
             }
         } catch {
             guard !Task.isCancelled, loginID == account.firstVerifiedAt else { return }
-            LaundryDiagnostics.failure(step, error)
+            if let paymentError = error as? ShowerPaymentError {
+                LaundryDiagnostics.record("\(step) failed: \(paymentError)")
+            } else {
+                LaundryDiagnostics.failure(step, error)
+            }
             message = action == .verify
                 ? "暂时无法查询订单状态，请稍后重试。"
                 : "暂时无法打开一卡通收银台，请稍后重试。"

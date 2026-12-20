@@ -72,11 +72,13 @@ nonisolated private struct CampusOTPSecretStore: OTPSecretStore {
     }
 }
 
-nonisolated func makeCampusLoginClient(username: String) throws -> WUSTLoginClient {
+nonisolated func makeCampusLoginClient(username: String, site: SchoolLoginDestination = .teaching) throws -> WUSTLoginClient {
+    let verifyProfile = site == .personalCenter || site == .chaoxing
     let allowsIPv6 = UserDefaults.standard.bool(forKey: CampusNetworkPreference.allowsIPv6Key)
     #if DEBUG
     let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
-    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusOTPSecretStore(), sessionDiagnostics: { event in
+    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, reuseTeachingReads: true,
+                               verifySiteLoginWithProfile: verifyProfile, otpSecretStore: CampusOTPSecretStore(), sessionDiagnostics: { event in
         if event.stage == .authenticationResponse || event.stage == .authenticationRedirect {
             let line = "\(event.stage.rawValue) HTTP=\(event.statusCode.map(String.init) ?? "-") host=\(event.host ?? "-") redirect=\(event.redirectHost ?? "-")"
             Task { @MainActor in LoginDiagnostics.record(line) }
@@ -137,7 +139,8 @@ nonisolated func makeCampusLoginClient(username: String) throws -> WUSTLoginClie
         logger.debug("[WUSTSession] \(fields.joined(separator: " "), privacy: .public)")
     })
     #else
-    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, otpSecretStore: CampusOTPSecretStore())
+    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, reuseTeachingReads: true,
+                               verifySiteLoginWithProfile: verifyProfile, otpSecretStore: CampusOTPSecretStore())
     #endif
 }
 
@@ -306,11 +309,15 @@ final class CampusSession {
 
     @ObservationIgnored let cache: CampusCache
     @ObservationIgnored let zhihuishu: ZhihuishuSession
+    @ObservationIgnored let pta: PTASession
+    @ObservationIgnored let educg: EducgSession
     @ObservationIgnored let weLearn: WeLearnSession
     @ObservationIgnored private let studentID: String
     @ObservationIgnored private let context: ModelContext
     private var session: AuthenticatedSession?
     @ObservationIgnored private var cookies: [CampusCookie]
+    @ObservationIgnored private var personalCookies: [CampusCookie]
+    @ObservationIgnored private var personalRestore: Task<Void, Error>?
     @ObservationIgnored private var shuttlePortalStore: WKWebsiteDataStore?
     @ObservationIgnored private var recovery: Task<AuthenticatedSession, Error>?
     /// A login whose password was accepted but the school demands a second factor. The client
@@ -342,14 +349,17 @@ final class CampusSession {
         sites = SchoolSiteSessions(username: studentID)
         cache = CampusCache(studentID: studentID)
         zhihuishu = ZhihuishuSession(studentID: studentID)
+        pta = PTASession(studentID: studentID)
+        educg = EducgSession(studentID: studentID)
         weLearn = WeLearnSession(studentID: studentID)
         self.context = context
         profile = CampusProfileService(cached: try? WUSTAccount.cachedNickname(studentID: studentID, in: context)) {
             try WUSTAccount.cacheNickname($0, studentID: studentID, in: context)
         }
         session = client.map { AuthenticatedSession(client: $0, renewedWithCredential: false) }
-        let cached = (try? WUSTAccount.cachedSession(studentID: studentID, in: context)) ?? []
-        cookies = client == nil ? cached : cached.filter(\.isLibraryCookie)
+        let cached = (try? WUSTAccount.sessionSnapshot(studentID: studentID, in: context)) ?? .init()
+        cookies = client == nil ? cached.campus : cached.campus.filter(\.isLibraryCookie)
+        personalCookies = client == nil ? cached.personal : []
         #if DEBUG
         do {
             let mode = try SchoolPasskey.mode(studentID: studentID)
@@ -366,6 +376,11 @@ final class CampusSession {
     ) async throws -> Value {
         try checkOpen()
         guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
+        if site == .personalCenter, pendingVerification == nil {
+            try await restorePersonalCenterIfNeeded()
+            try checkOpen()
+            guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
+        }
         let current: WUSTLoginClient
         if let client = sites.client(for: site) {
             current = client
@@ -392,6 +407,9 @@ final class CampusSession {
         try checkOpen()
         do {
             let value = try await body(current)
+            if site == .personalCenter, let owner = sites.client(for: site) {
+                await updatePersonalCookies(using: owner)
+            }
             try checkOpen()
             return value
         } catch AuthServerCredentialError.accountFrozen {
@@ -405,18 +423,18 @@ final class CampusSession {
         _ query: @Sendable (WUSTLoginClient) async throws -> Value
     ) async throws -> Value {
         try await withSiteClient(site) { current in
-            try await sites.read(site, using: current, authenticate: authenticateSite, perform: query)
+            try await sites.read(site, using: current, authenticate: { try await self.authenticateSite($0) }, perform: query)
         }
     }
 
-    func fetchStudentAvatar() async throws -> Data? {
-        try await siteRead(.personalCenter) { try await $0.fetchStudentAvatar() }
-    }
-
-    func refreshNickname() async throws {
-        try await profile.refresh {
-            try await siteRead(.personalCenter) { try await $0.fetchStudentNickname() }
-        }
+    // The timetable and tools only need local data. Read the photo with the nickname on the profile tab.
+    func refreshDisplayProfile() async throws -> StudentAvatar? {
+        let display = try await siteRead(.personalCenter) { try await $0.fetchStudentDisplayProfile() }
+        try checkOpen()
+        try await profile.refresh { display.nickname }
+        guard let image = StudentAvatar(data: display.avatar) else { return nil }
+        try WUSTAccount.cacheAvatar(display.avatar, studentID: studentID, in: context)
+        return image
     }
 
     var cachedIdentityCode: CampusIdentityCode? { identityCodes.cached }
@@ -533,7 +551,184 @@ final class CampusSession {
         }
     }
 
-    func fetchChaoxingCourseTasks() async throws -> ChaoxingCourseTasks {
+    @ObservationIgnored let learningPreloader = LearningPreloader()
+    @ObservationIgnored lazy var chaoxingTasks = ChaoxingTaskStore(cache: cache)
+    private(set) var chaoxingReady = false
+    private(set) var chaoxingBusy = false
+    private(set) var chaoxingFailure: String?
+    @ObservationIgnored private var chaoxingPreparation: Task<Void, Never>?
+
+    @ObservationIgnored private let chaoxingRetry = LearningLoginRetry(platform: "chaoxing")
+
+    func setLearningActive(_ active: Bool) {
+        chaoxingRetry.setActive(active)
+        zhihuishu.loginRetry.setActive(active)
+        weLearn.loginRetry.setActive(active)
+    }
+
+    func prepareLearningSessions() {
+        guard !closed else { return }
+        zhihuishu.prepareLogin { [weak self] in
+            try self?.teachingPasswordForZhihuishuAfterConsent()
+        }
+        weLearn.prepareLogin()
+        pta.resumeLogin()
+        educg.prepareLogin()
+        if LearningSync(studentID: studentID).restoresChaoxing { connectChaoxing(manual: false) }
+        else { LearningLoginRetry.log("chaoxing", "restoreDisabled") }
+    }
+
+    func isLearningSignedIn(_ tool: CampusTool) -> Bool {
+        guard !closed else { return false }
+        switch tool {
+        case .chaoxing: return chaoxingReady
+        case .zhihuishu: return zhihuishu.isSignedIn
+        case .pta: return pta.connected
+        case .educg: return educg.connected
+        case .weLearn: return weLearn.client != nil && !weLearn.needsLogin
+        default: return false
+        }
+    }
+
+    func connectChaoxing(manual: Bool) {
+        guard !closed, !chaoxingBusy, !chaoxingReady else { return }
+        chaoxingRetry.cancel()
+        LearningLoginRetry.log("chaoxing", manual ? "manual" : "restore")
+        chaoxingBusy = true
+        chaoxingFailure = nil
+        chaoxingPreparation = Task { [self] in
+            defer { chaoxingPreparation = nil; chaoxingBusy = false }
+            do {
+                try await Self.$isManualRefresh.withValue(manual) {
+                    if manual { retryFailedRecovery() }
+                    _ = try await readySession()
+                    try checkOpen()
+                    let completingVerification = pendingVerification != nil && verificationSite == .chaoxing
+                    LearningLoginRetry.log("chaoxing", "campusReady")
+                    try await withChaoxingSession { current in
+                        // Completing the site's challenge already followed its SSO callback.
+                        guard !completingVerification else { return }
+                        if !manual, try await current.restoreChaoxingCourses() {
+                            LearningLoginRetry.log("chaoxing", "snapshotRestored")
+                            return
+                        }
+                        LearningLoginRetry.log("chaoxing", "ssoStarted")
+                        try await Self.prepareChaoxing(using: current, sites: sites) {
+                            try await self.authenticateSite($0)
+                        }
+                    }
+                }
+                try checkOpen()
+                LearningSync(studentID: studentID).restoresChaoxing = true
+                chaoxingReady = true
+                LearningLoginRetry.log("chaoxing", "connected")
+            } catch {
+                guard !closed, !Task.isCancelled else { return }
+                chaoxingFailure = campusErrorMessage(error)
+                LearningLoginRetry.log("chaoxing", "failed", error: error)
+                guard !manual else { return }
+                chaoxingRetry.failed(error) { [weak self] in
+                    guard let self, !self.closed, LearningSync(studentID: self.studentID).restoresChaoxing,
+                          self.pendingVerification == nil else { return }
+                    if let failure = self.lastRecoveryError, LearningLoginRetry.transient(failure.error) {
+                        self.retryFailedRecovery()
+                    }
+                    self.connectChaoxing(manual: false)
+                    Task {
+                        await self.chaoxingPreparation?.value
+                        guard self.chaoxingReady, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+                        _ = try? await self.fetchChaoxingCourseTasks()
+                    }
+                }
+            }
+        }
+    }
+
+    func disconnectChaoxing() {
+        guard !closed, !chaoxingBusy else { return }
+        chaoxingRetry.cancel()
+        LearningSync(studentID: studentID).restoresChaoxing = false
+        LearningLoginRetry.log("chaoxing", "signOut")
+        chaoxingReady = false
+        chaoxingBusy = true
+        chaoxingFailure = nil
+        chaoxingTasks.cancel()
+        sites.invalidate(.chaoxing)
+        let store = LearningSessionStore<[ChaoxingCookie]>(service: "chaoxing", studentID: studentID)
+        let removed = store.deleteSnapshot()
+        Task {
+            defer { chaoxingBusy = false }
+            do {
+                try await cache.removeChaoxingTasks()
+                if !removed { throw CocoaError(.fileWriteUnknown) }
+            } catch { chaoxingFailure = String(localized: "未能清除全部超星缓存。") }
+        }
+    }
+
+    func resumeLearningPreloads() {
+        guard !closed else { return }
+        learningPreloader.resume { [weak self] platform in
+            guard let self, !self.closed else { return }
+            switch platform {
+            case .chaoxing:
+                await self.chaoxingPreparation?.value
+                guard self.chaoxingReady, !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+                _ = try? await self.fetchChaoxingCourseTasks()
+            case .pta: await self.pta.refresh(preload: true)
+            case .educg:
+                await self.educg.refresh(preload: true)
+            case .weLearn:
+                await self.weLearn.preload()
+            case .zhihuishu:
+                await self.zhihuishu.preload()
+            }
+        }
+    }
+
+    func fetchChaoxingCourseTasks() async throws -> ChaoxingTaskStore.Snapshot {
+        try checkOpen()
+        guard chaoxingReady else { throw ChaoxingInboxError.loginForm }
+        return try await chaoxingTasks.load(force: Self.isManualRefresh) {
+            try self.checkOpen()
+            guard self.chaoxingReady else { throw CancellationError() }
+            do {
+                let result = try await self.withChaoxingSession { current in
+                    try await self.sites.read(.chaoxing, using: current, authenticate: { try await self.authenticateSite($0) }) {
+                        try await $0.fetchChaoxingCourseTasks()
+                    }
+                }
+                return .init(tasks: result.exams + result.assignments, missing: result.missingLists)
+            } catch {
+                try self.checkOpen()
+                switch error {
+                case ChaoxingInboxError.authenticationRequired, ChaoxingInboxError.loginForm, is SecondaryVerificationRequired:
+                    self.chaoxingReady = false
+                    self.chaoxingFailure = campusErrorMessage(error)
+                default: break
+                }
+                throw error
+            }
+        }
+    }
+
+    // A site renewal signs in at the Chaoxing destination itself. Replaying the
+    // SSO entry after that can return a fresh campus login form on a valid session.
+    static func prepareChaoxing(
+        using current: WUSTLoginClient, sites: SchoolSiteSessions,
+        authenticate: @escaping @MainActor @Sendable (SchoolLoginDestination) async throws -> WUSTLoginClient
+    ) async throws {
+        do {
+            try await current.prepareChaoxingSession()
+        } catch ChaoxingInboxError.loginForm {
+            _ = try await sites.renew(.chaoxing, replacing: current) {
+                try await authenticate(.chaoxing)
+            }
+        }
+    }
+
+    private func withChaoxingSession<Value: Sendable>(
+        _ operation: (WUSTLoginClient) async throws -> Value
+    ) async throws -> Value {
         let store = LearningSessionStore<[ChaoxingCookie]>(service: "chaoxing", studentID: studentID)
         return try await withSiteClient(.chaoxing) { current in
             let original = store.sync.enabled ? try? store.snapshot() : nil
@@ -547,9 +742,7 @@ final class CampusSession {
                 }
                 try checkOpen()
             }
-            let result = try await sites.read(.chaoxing, using: current, authenticate: authenticateSite) {
-                try await $0.fetchChaoxingCourseTasks()
-            }
+            let result = try await operation(current)
             try checkOpen()
             let verified = sites.client(for: .chaoxing) ?? current
             if store.sync.enabled, let cookies = try? await verified.withSchoolSession(perform: { transport in
@@ -588,6 +781,14 @@ final class CampusSession {
         try checkOpen()
         guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
         do {
+            if destination == .chaoxing, let personal = sites.client(for: .personalCenter) {
+                let candidate = try makeCampusLoginClient(username: studentID, site: destination)
+                if try await candidate.tryChaoxingSSO(from: personal) {
+                    try checkOpen()
+                    guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
+                    return candidate
+                }
+            }
             let renewed = try await recover(tryCachedTeachingSession: false, forceCredential: true,
                                             destination: destination)
             try checkOpen()
@@ -595,6 +796,10 @@ final class CampusSession {
             #if DEBUG
             LoginDiagnostics.record("\(destination) renewal succeeded")
             #endif
+            if destination == .personalCenter, let snapshot = await cookieSnapshot(using: renewed.client) {
+                try checkOpen()
+                savePersonalCookies(snapshot)
+            }
             return renewed.client
         } catch AuthServerCredentialError.accountFrozen {
             accountFrozen = true
@@ -708,25 +913,34 @@ final class CampusSession {
     func hasSavedTeachingPassword() throws -> Bool {
         guard !closed else { throw CancellationError() }
         let sync = LearningSync(studentID: studentID)
-        return try sync.credential(.zhihuishu) != nil || WUSTAccount.hasSavedPassword(studentID: studentID, in: context)
+        return try sync.localLogin(.zhihuishu) != nil || sync.credential(.zhihuishu) != nil || WUSTAccount.hasSavedPassword(studentID: studentID, in: context)
             || sync.credential(.chaoxing) != nil
     }
 
     func teachingPasswordForZhihuishuAfterConsent() throws -> String? {
         guard !closed else { throw CancellationError() }
         let sync = LearningSync(studentID: studentID)
-        return try sync.credential(.zhihuishu)?.password ?? WUSTAccount.savedPassword(studentID: studentID, in: context)
+        return try sync.localLogin(.zhihuishu)?.password ?? sync.credential(.zhihuishu)?.password ?? WUSTAccount.savedPassword(studentID: studentID, in: context)
             ?? sync.credential(.chaoxing)?.password
     }
 
     func close(preservingZhihuishuConsent: Bool = false, preservingLearningSessions: Bool = false) {
         closed = true
         zhihuishu.close(preservingConsent: preservingZhihuishuConsent, preservingSnapshot: preservingLearningSessions)
+        chaoxingRetry.cancel()
+        learningPreloader.stop()
+        chaoxingTasks.cancel()
+        chaoxingPreparation?.cancel()
         weLearn.close()
+        pta.close()
+        educg.close()
         recovery?.cancel()
         if !preservingLearningSessions, !LearningSync(studentID: studentID).enabled {
             _ = LearningSessionStore<[ChaoxingCookie]>(service: "chaoxing", studentID: studentID).deleteSnapshot()
         }
+        personalRestore?.cancel()
+        personalRestore = nil
+        personalCookies = []
         sites.close()
         if let client = abandonPendingVerificationNow() {
             Task { await client.cancelReAuthLogin() }
@@ -927,7 +1141,7 @@ final class CampusSession {
             LoginDiagnostics.record("\(destination) passkey started")
             #endif
             ShuttleDiagnostics.record("passkey authentication started")
-            let candidate = try makeCampusLoginClient(username: studentID)
+            let candidate = try makeCampusLoginClient(username: studentID, site: destination)
             var passkeyAuthenticated = false
             do {
                 return try await withTaskCancellationHandler {
@@ -981,7 +1195,7 @@ final class CampusSession {
         let limit = destination == .teaching ? Self.maximumRenewalAttempts : 1
         for attempt in 1...limit {
             try checkOpen()
-            let candidate = try makeCampusLoginClient(username: studentID)
+            let candidate = try makeCampusLoginClient(username: studentID, site: destination)
             do {
                 return try await withTaskCancellationHandler {
                     guard (try await candidate.loginWithAuthServer(password: password, maxSliderAttempts: 1, destination: destination)).isSignedIn else {
@@ -1086,7 +1300,7 @@ final class CampusSession {
         // login in between and `abandon` can still find this model.
         do {
             try await CampusAuthentication.checkTeachingAccountIfAvailable(using: model.client, studentID: studentID)
-            let snapshot = verificationSite == .teaching ? await cookieSnapshot(using: model.client) : nil
+            let snapshot = (verificationSite == .teaching || verificationSite == .personalCenter) ? await cookieSnapshot(using: model.client) : nil
             try checkOpen()
             guard pendingVerification === model, model.id == id else { return }
             let renewed = AuthenticatedSession(client: model.client, renewedWithCredential: true)
@@ -1097,6 +1311,7 @@ final class CampusSession {
                 lastRecoveryError = nil
             } else {
                 try sites.install(model.client, for: verificationSite)
+                if verificationSite == .personalCenter, let snapshot { savePersonalCookies(snapshot) }
             }
             pendingVerification = nil
             verificationWaiters.finish(.success(renewed))
@@ -1202,6 +1417,44 @@ final class CampusSession {
         guard sites.client(for: .library) == nil, session?.client === client else { throw CancellationError() }
     }
 
+    // Avatar, nickname and identity code may all start before the first profile GET returns.
+    private func restorePersonalCenterIfNeeded() async throws {
+        if let personalRestore { return try await personalRestore.value }
+        guard sites.client(for: .personalCenter) == nil, !personalCookies.isEmpty else { return }
+        let saved = personalCookies.filter(\.isSchoolAuthenticationCookie).compactMap { $0.restore(at: .now) }
+        guard !saved.isEmpty else { savePersonalCookies([]); return }
+        let task = Task { @MainActor [self] in
+            defer { personalRestore = nil }
+            let candidate = try makeCampusLoginClient(username: studentID, site: .personalCenter)
+            let accepted: Bool
+            do {
+                accepted = try await candidate.restorePersonalCenterSession(saved)
+            } catch WUSTLoginClientError.studentIDMismatch {
+                try checkOpen()
+                savePersonalCookies([])
+                throw WUSTLoginClientError.studentIDMismatch
+            }
+            try checkOpen()
+            guard !accountFrozen, sites.client(for: .personalCenter) == nil else { return }
+            guard accepted else { savePersonalCookies([]); return }
+            try sites.install(candidate, for: .personalCenter)
+            await updatePersonalCookies(using: candidate)
+        }
+        personalRestore = task
+        try await task.value
+    }
+
+    private func updatePersonalCookies(using client: WUSTLoginClient) async {
+        guard let snapshot = await cookieSnapshot(using: client), !closed,
+              sites.client(for: .personalCenter) === client else { return }
+        savePersonalCookies(snapshot)
+    }
+
+    private func savePersonalCookies(_ snapshot: [CampusCookie]) {
+        let saved = snapshot.filter { $0.isSchoolAuthenticationCookie && $0.restore(at: .now) != nil }
+        persistCookies(cookies, personal: saved)
+    }
+
     private func updateLibrarySession(using client: WUSTLoginClient) async {
         guard let snapshot = await cookieSnapshot(using: client), !closed,
               (sites.client(for: .library) ?? session?.client) === client else { return }
@@ -1254,11 +1507,13 @@ final class CampusSession {
         persistCookies(snapshot.filter { !$0.isLibraryCookie } + cookies.filter(\.isLibraryCookie))
     }
 
-    private func persistCookies(_ snapshot: [CampusCookie]) {
-        guard snapshot != cookies else { return }
+    private func persistCookies(_ snapshot: [CampusCookie], personal: [CampusCookie]? = nil) {
+        let personal = personal ?? personalCookies
+        guard !closed, snapshot != cookies || personal != personalCookies else { return }
         do {
-            try WUSTAccount.cacheSession(snapshot, studentID: studentID, in: context)
+            try WUSTAccount.cacheSession(snapshot, personal: personal, studentID: studentID, in: context)
             cookies = snapshot
+            personalCookies = personal
         } catch {
             // Retry saving on the next foreground session check.
         }
@@ -1267,7 +1522,6 @@ final class CampusSession {
 
 @MainActor
 private final class CampusWebSession: NSObject, WKNavigationDelegate {
-    private static let teachingURL = URL(string: "https://bkjx.wust.edu.cn/jsxsd/")!
     /// Only created after `restore` has usable cookies. Its storage lives for the duration
     /// of the restore and is then discarded; no hidden WebView is kept by CampusSession.
     private lazy var webView: WKWebView? = UndergraduateWebLogin.makeWebView()
@@ -1280,23 +1534,22 @@ private final class CampusWebSession: NSObject, WKNavigationDelegate {
             .compactMap { $0.restore(at: .now) }
         guard !usable.isEmpty else { throw WUSTLoginClientError.notAuthenticated }
 
-        // This is the first access to the lazy browser: no WebKit work occurs when
-        // CampusWebSession is constructed or when there are no usable cookies.
-        guard let webView else { throw WUSTLoginClientError.notAuthenticated }
-        defer { teardown() }
-        let store = webView.configuration.websiteDataStore.httpCookieStore
-        for cookie in usable { await store.setCookie(cookie) }
-        try Task.checkCancellation()
-        let hasTeachingCookie = !exchangeTicket && cookies.contains {
-            $0.isTeachingCookie && $0.restore(at: .now) != nil
-        }
-        try await navigate(to: hasTeachingCookie ? Self.teachingURL : UndergraduateWebLogin.url)
-
         let client = try makeCampusLoginClient(username: studentID)
         do {
-            guard (try await UndergraduateWebLogin.complete(in: webView, using: client)).isSignedIn else {
-                throw WUSTLoginClientError.notAuthenticated
+            let result: WUSTLoginResult
+            if !exchangeTicket, cookies.contains(where: { $0.isTeachingCookie && $0.restore(at: .now) != nil }) {
+                // Validate directly over WF's configured transport without rendering the dashboard.
+                result = try await client.adoptUndergraduateWebSession(usable)
+            } else {
+                guard let webView else { throw WUSTLoginClientError.notAuthenticated }
+                defer { teardown() }
+                let store = webView.configuration.websiteDataStore.httpCookieStore
+                for cookie in usable { await store.setCookie(cookie) }
+                try Task.checkCancellation()
+                try await navigate(to: UndergraduateWebLogin.url)
+                result = try await UndergraduateWebLogin.complete(in: webView, using: client)
             }
+            guard result.isSignedIn else { throw WUSTLoginClientError.notAuthenticated }
             try await CampusAuthentication.checkTeachingAccountIfAvailable(using: client, studentID: studentID)
         } catch UndergraduateAuthServiceError.cookieMissing,
                 UndergraduateAuthServiceError.teachingCookieNotReceived,

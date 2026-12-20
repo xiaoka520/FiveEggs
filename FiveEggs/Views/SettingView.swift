@@ -38,6 +38,7 @@ struct SettingView: View {
     @Binding var theme: AppTheme
     var cache: CampusCache? = nil
     var studentID: String? = nil
+    var learningCampus: CampusSession? = nil
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     @Environment(\.openURL) private var openURL
     @Environment(CloudSync.self) private var cloudSync: CloudSync?
@@ -52,6 +53,12 @@ struct SettingView: View {
     #endif
 
     @State private var credentialAvailability: (studentID: String, hasPasskey: Bool, hasOTP: Bool)?
+    @State private var learningLogin: CampusTool?
+    @State private var showConsent = false
+    @State private var manualAfterConsent = false
+    @State private var automaticLogin = false
+    @State private var loginFailed = false
+
     @State private var credentialRevision = 0
 
     private struct CredentialRefresh: Equatable {
@@ -137,6 +144,14 @@ struct SettingView: View {
                     .pickerStyle(.menu)
                     silentLoginRow
                 }
+            }
+
+            if review != nil || learningCampus != nil {
+                LearningAccountSection(
+                    campus: learningCampus, review: review, login: $learningLogin,
+                    showConsent: $showConsent, automaticLogin: $automaticLogin, loginFailed: $loginFailed
+                )
+                    .id(learningCampus.map(ObjectIdentifier.init))
             }
 
             Section("外观") {
@@ -264,7 +279,7 @@ struct SettingView: View {
             } else if let cloudSync {
                 Section {
                     NavigationLink {
-                        CloudSyncSettingsView(sync: cloudSync, studentID: studentID)
+                        CloudSyncSettingsView(sync: cloudSync, studentID: studentID, pta: learningCampus?.pta, educg: learningCampus?.educg)
                             .onDisappear { credentialRevision += 1 }
                     } label: {
                         Label("iCloud 同步", systemImage: "icloud")
@@ -284,6 +299,64 @@ struct SettingView: View {
             if scenePhase == .active { await refreshCredentialAvailability() }
         }
         .fiveEggsSettingsForm()
+        // Keep presentation independent of Form rows changing as platforms finish signing in.
+        .sheet(isPresented: $showConsent, onDismiss: {
+            LearningLoginRetry.log("zhihuishu", "consentSheetDismissed")
+            if manualAfterConsent {
+                manualAfterConsent = false
+                learningLogin = .zhihuishu
+            }
+        }) {
+            ZhihuishuConsentSheet {
+                guard let campus = learningCampus else { return }
+                campus.zhihuishu.grantAutomaticLogin()
+                showConsent = false
+                automaticLogin = true
+            } onCancel: { showConsent = false } onManual: {
+                manualAfterConsent = true
+                showConsent = false
+            }
+            .onAppear { LearningLoginRetry.log("zhihuishu", "consentSheetPresented") }
+        }
+        .task(id: automaticLogin) {
+            guard automaticLogin, let campus = learningCampus else { return }
+            defer { automaticLogin = false }
+            do {
+                guard let password = try campus.teachingPasswordForZhihuishuAfterConsent() else {
+                    loginFailed = true
+                    return
+                }
+                try await campus.zhihuishu.signInWithConsent(password: password)
+            } catch {
+                if !Task.isCancelled {
+                    LearningLoginRetry.log("zhihuishu", "consentLoginFailed", error: error)
+                    loginFailed = true
+                }
+            }
+        }
+        .sheet(item: $learningLogin) { platform in
+            if let campus = learningCampus {
+                LearningSignInSheet(onCancel: { learningLogin = nil }) {
+                    switch platform {
+                    case .pta: PTASignIn(session: campus.pta)
+                    case .educg: EducgSignIn(session: campus.educg)
+                    case .weLearn: WeLearnSignIn(session: campus.weLearn)
+                    case .zhihuishu: ZhihuishuSignIn(session: campus.zhihuishu)
+                    default: EmptyView()
+                    }
+                }
+                .onChange(of: campus.isLearningSignedIn(platform)) { _, connected in
+                    if connected { learningLogin = nil }
+                }
+            }
+        }
+        .onChange(of: learningCampus.map(ObjectIdentifier.init)) { _, _ in
+            manualAfterConsent = false
+            showConsent = false
+            automaticLogin = false
+            loginFailed = false
+            learningLogin = nil
+        }
         .navigationTitle("设置")
         .fiveEggsInlineTitle()
     }
