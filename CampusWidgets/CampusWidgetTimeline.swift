@@ -4,14 +4,6 @@ import WidgetKit
 import RelevanceKit
 #endif
 
-struct CampusWidgetEvent: Equatable {
-    let name: String
-    let location: String?
-    let start: Date?
-    let end: Date?
-    var detail: String? = nil
-}
-
 struct CampusWidgetEntry: TimelineEntry {
     let date: Date
     let kind: CampusWidgetKind
@@ -21,6 +13,12 @@ struct CampusWidgetEntry: TimelineEntry {
     let relevance: TimelineEntryRelevance?
 
     var first: CampusWidgetEvent? { events.first }
+
+    #if os(watchOS)
+    var upcomingClass: CampusWidgetEvent? {
+        kind == .timetable ? CampusWidgetEvent.nextClass(in: events, at: date) : nil
+    }
+    #endif
 }
 
 struct CampusWidgetProvider: TimelineProvider {
@@ -56,10 +54,7 @@ struct CampusWidgetProvider: TimelineProvider {
         let events = allEvents(around: date, data: data)
             .filter { displayUntil($0).map { $0 > date } ?? false }
         let today = courses(on: date, schedule: data?.schedule)
-        let relevanceEnd = events.compactMap(relevanceWindow).filter { $0.start <= date && date < $0.end }.map(\.end).max()
-        let relevance = relevanceEnd.map {
-            TimelineEntryRelevance(score: kind == .exams ? 100 : 75, duration: max(0, $0.timeIntervalSince(date)))
-        }
+        let relevance = entryRelevance(events, at: date)
         let hasData = switch kind {
         case .timetable: data?.schedule != nil
         case .exams: data?.exams != nil
@@ -67,6 +62,17 @@ struct CampusWidgetProvider: TimelineProvider {
         }
         return CampusWidgetEntry(date: date, kind: kind, events: events,
                                  todayCourses: today, hasData: hasData, relevance: relevance)
+    }
+
+    private func entryRelevance(_ events: [CampusWidgetEvent], at date: Date) -> TimelineEntryRelevance? {
+        #if os(watchOS)
+        if kind == .timetable {
+            guard let start = CampusWidgetEvent.nextClass(in: events, at: date)?.start else { return nil }
+            return TimelineEntryRelevance(score: 100, duration: start.timeIntervalSince(date))
+        }
+        #endif
+        let end = events.compactMap(relevanceWindow).filter { $0.start <= date && date < $0.end }.map(\.end).max()
+        return end.map { TimelineEntryRelevance(score: kind == .exams ? 100 : 75, duration: $0.timeIntervalSince(date)) }
     }
 
     #if os(watchOS)
@@ -107,7 +113,8 @@ struct CampusWidgetProvider: TimelineProvider {
         case .laundry:
             return (data?.washers ?? []).compactMap { washer in
                 guard let end = washer.estimatedEnd else { return nil }
-                return CampusWidgetEvent(name: washer.name, location: washer.location, start: nil, end: end)
+                return CampusWidgetEvent(name: washer.name, location: washer.location, start: nil, end: end,
+                                         orderCreatedAt: washer.orderCreatedAt)
             }
             .sorted { ($0.end ?? .distantFuture, $0.name) < ($1.end ?? .distantFuture, $1.name) }
         }
@@ -134,6 +141,9 @@ struct CampusWidgetProvider: TimelineProvider {
     }
 
     private func relevanceWindow(_ event: CampusWidgetEvent) -> DateInterval? {
+        #if os(watchOS)
+        if kind == .timetable { return event.classWindow }
+        #endif
         let lead: TimeInterval = switch kind {
         case .timetable: 20 * 60
         case .exams: 60 * 60
@@ -147,7 +157,11 @@ struct CampusWidgetProvider: TimelineProvider {
 
     private func preview() -> CampusWidgetEntry {
         let now = Date.now
+        #if os(watchOS)
+        let start = now.addingTimeInterval(kind == .timetable ? 8 * 60 : 25 * 60)
+        #else
         let start = now.addingTimeInterval(25 * 60)
+        #endif
         let end = start.addingTimeInterval(95 * 60)
         let events: [CampusWidgetEvent] = switch kind {
         case .timetable:

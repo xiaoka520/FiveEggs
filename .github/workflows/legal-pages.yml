@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/legal-pages.yml"
       - "site/**"
+      - "FiveEggs/Views/LegalViews.swift"
       - "FiveEggs/Resources/PRIVACY*.md"
       - "FiveEggs/Resources/TERMS*.md"
       - "FiveEggs/Resources/AGPL-3.0.txt"

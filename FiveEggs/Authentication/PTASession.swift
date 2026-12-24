@@ -33,8 +33,8 @@ final class PTASession {
             guard try !store.matches(snapshot) else { return false }
             LearningLoginRetry.log("pta", "snapshotChanged")
             let incoming = try store.read()
-            if let incoming, let saved = try store.sync.localLogin(.pta), saved.account != incoming.account {
-                try store.sync.setLocalLogin(.pta, account: "", password: nil)
+            if !store.sync.syncsRenewal, let incoming, let saved = try store.sync.renewalLogin(.pta), saved.account != incoming.account {
+                try store.sync.setRenewalLogin(.pta, account: "", password: nil)
             }
             reset()
             snapshot = incoming
@@ -55,7 +55,7 @@ final class PTASession {
     func resumeLogin() {
         guard !closed, !reloadIfChanged(), !loading, !expired, client == nil else { return }
         do {
-            if try snapshot != nil || store.sync.localLogin(.pta) != nil { start(restoreOnly: true) }
+            if try snapshot != nil || store.sync.renewalLogin(.pta) != nil { start(restoreOnly: true) }
             else { LearningLoginRetry.log("pta", "noSavedLogin") }
         } catch {
             LearningLoginRetry.log("pta", "storageFailed", error: error)
@@ -67,11 +67,11 @@ final class PTASession {
         LearningLoginRetry.log("pta", renewalPassword == nil ? "manualWithoutRenewal" : "manualWithRenewal")
         guard !closed else { throw CancellationError() }
         let value = candidate.sessionSnapshot()
-        let previous = try store.sync.localLogin(.pta)
-        try store.sync.setLocalLogin(.pta, account: candidate.account ?? "", password: renewalPassword)
+        let previous = try store.sync.renewalLogin(.pta)
+        try store.sync.setRenewalLogin(.pta, account: candidate.account ?? "", password: renewalPassword)
         do { try store.save(value) }
         catch {
-            try store.sync.setLocalLogin(.pta, account: previous?.account ?? "", password: previous?.password)
+            try store.sync.setRenewalLogin(.pta, account: previous?.account ?? "", password: previous?.password)
             throw error
         }
         reset()
@@ -113,7 +113,7 @@ final class PTASession {
                     try Task.checkCancellation()
                     guard !reloadIfChanged() else { return }
                     client = nil
-                    guard let saved = try store.sync.localLogin(.pta),
+                    guard let saved = try store.sync.renewalLogin(.pta),
                           snapshot == nil || saved.account == snapshot?.account else {
                         LearningLoginRetry.log("pta", "credentialMissingOrMismatched")
                         throw PTAError.loginRequired
@@ -122,7 +122,7 @@ final class PTASession {
                     let renewed = try await renew(saved.account, saved.password)
                     try Task.checkCancellation()
                     guard !reloadIfChanged(), renewed.account == saved.account,
-                          try store.sync.localLogin(.pta) == saved else { return }
+                          try store.sync.renewalLogin(.pta) == saved else { return }
                     client = renewed
                     LearningLoginRetry.log("pta", "renewed")
                     if !restoreOnly { tasks = try await renewed.fetchCourseTasks() }
@@ -192,7 +192,7 @@ final class PTASession {
         reset()
         clearTasks()
         do {
-            try store.sync.setLocalLogin(.pta, account: "", password: nil)
+            try store.sync.setRenewalLogin(.pta, account: "", password: nil)
             try store.remove()
         } catch {
             LearningLoginRetry.log("pta", "storageFailed", error: error)

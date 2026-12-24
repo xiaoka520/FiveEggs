@@ -4,3 +4,4 @@
 "NSLocationUsageDescription" = "Use your location to recommend nearby laundry rooms.";
 "NSLocationWhenInUseUsageDescription" = "Use your location to recommend nearby laundry rooms.";
 "NSFaceIDUsageDescription" = "Verify your identity to create or use a university sign-in key or view your security token code.";
+"NSCalendarsFullAccessUsageDescription" = "Add classes and exams to the FiveEggs Timetable calendar and update or remove synced events.";

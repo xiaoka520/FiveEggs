@@ -1,17 +1,16 @@
-import OSLog
 import SwiftUI
 import WUSTFoundation
 
 struct CampusToolsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     enum Destination: Hashable {
-        case exams
-        case laundry
+        case tool(CampusTool)
         #if os(iOS)
         case scanLaundry(UUID)
         #endif
     }
 
+    @Binding var theme: AppTheme
     let campus: CampusSession?
     let onReauthenticate: @MainActor @Sendable () -> Void
     let laundry: LaundrySession
@@ -29,10 +28,18 @@ struct CampusToolsView: View {
         }
     }
 
+    #if os(iOS)
+    private var usesPhoneInsets: Bool { UIDevice.current.userInterfaceIdiom != .pad }
+    #endif
+
     var body: some View {
         #if os(iOS)
-        GeometryReader { container in
-            toolsStack(topInset: container.safeAreaInsets.top)
+        if usesPhoneInsets {
+            GeometryReader { container in
+                toolsStack(topInset: container.safeAreaInsets.top)
+            }
+        } else {
+            toolsStack(topInset: 0)
         }
         #else
         toolsStack(topInset: 0)
@@ -53,16 +60,16 @@ struct CampusToolsView: View {
                 }
             )
             #if os(iOS)
-            .background(ToolAppearanceObserver(willReturn: {
+            .background(ToolAppearanceObserver(backTitle: String(localized: "工具"), willReturn: {
                 selection.beginReturn()
             }, changed: { visible in
                 if visible { selection.finishReturn() }
                 else { selection.cancelReturn() }
             }))
-            // Keep a single bar through the zoom transition, but reserve only the
-            // outer safe area above the grid, not the empty navigation bar.
+            // iPad shares the top bar with the tabs. Keep its system inset even
+            // when the navigation title is empty. Phones only need the outer inset.
             .padding(.top, topInset)
-            .ignoresSafeArea(.container, edges: .top)
+            .ignoresSafeArea(.container, edges: usesPhoneInsets ? .top : [])
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -83,10 +90,23 @@ struct CampusToolsView: View {
             }
             .navigationDestination(item: $destination) { destination in
                 switch destination {
-                case .exams:
-                    if campus != nil || isDemo { ExamsTool(campus: campus) }
-                case .laundry:
-                    if isDemo { demoLaundry } else { LaundryTool(session: laundry) }
+                case .tool(let tool):
+                    if availableTools.contains(tool) {
+                        page(for: tool)
+                    } else if tool.usesMiniCard, campus != nil || isDemo {
+                        // The platform may still be restoring. Never open its task cache before sign-in.
+                        ContentUnavailableView {
+                            Label(String(localized: tool.title), systemImage: "person.crop.circle")
+                        } description: {
+                            Text("如果尚未登录，请前往设置中的「学习平台」。")
+                        } actions: {
+                            NavigationLink("学习平台设置") {
+                                SettingView(theme: $theme, cache: campus?.cache,
+                                            studentID: campus?.cache.studentID, learningCampus: campus)
+                                    .fiveEggsInlineTitle()
+                            }
+                        }
+                    }
                 #if os(iOS)
                 case .scanLaundry(let request):
                     if isDemo {
@@ -138,9 +158,20 @@ struct CampusToolsView: View {
         case .credits: CreditsTool(campus: campus)
         case .training: TrainingPlanTool(campus: campus)
         case .secondClass: SecondClassTool(campus: campus)
+        case .evaluation:
+            if isDemo {
+                if let review { EvaluationTool(source: .demo(review.evaluations)) }
+            } else if let campus {
+                EvaluationTool(source: .school(campus)).id(ObjectIdentifier(campus))
+            }
         case .library: LibraryTool(campus: campus)
         case .shuttle: ShuttleTool(campus: campus)
-        case .notices: NoticesTool()
+        case .notices:
+            if isDemo {
+                NoticesTool(reader: .demo)
+            } else if let campus {
+                NoticesTool(reader: .school(campus)).id(ObjectIdentifier(campus))
+            }
         case .laundry:
             if isDemo { demoLaundry } else { LaundryTool(session: laundry) }
         }
@@ -200,23 +231,27 @@ private struct ToolTransitionInteraction: ViewModifier {
 }
 
 private struct ToolAppearanceObserver: UIViewControllerRepresentable {
+    var backTitle: String? = nil
     var willReturn: (() -> Void)? = nil
     let changed: (Bool) -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.view.isUserInteractionEnabled = false
+        controller.backTitle = backTitle
         controller.willReturn = willReturn
         controller.changed = changed
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.backTitle = backTitle
         controller.willReturn = willReturn
         controller.changed = changed
     }
 
     final class Controller: UIViewController {
+        var backTitle: String?
         var willReturn: (() -> Void)?
         var changed: ((Bool) -> Void)?
 
@@ -227,6 +262,21 @@ private struct ToolAppearanceObserver: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            // Configure history after the pop settles. Keep the visible back
+            // button compact so its label cannot fade separately during zoom.
+            if let backTitle, let navigationController {
+                var owner: UIViewController = self
+                while let parent = owner.parent, parent !== navigationController {
+                    owner = parent
+                }
+                let item = owner.navigationItem
+                if item.backButtonDisplayMode != .minimal {
+                    item.backButtonDisplayMode = .minimal
+                }
+                if item.backButtonTitle != backTitle {
+                    item.backButtonTitle = backTitle
+                }
+            }
             changed?(true)
         }
 
@@ -371,10 +421,8 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
                 if case LibraryError.ssoFailed(let reason) = error {
                     ShuttleDiagnostics.record("library SSO failed: \(reason)")
                 }
-                let errorType = String(reflecting: type(of: error))
-                let code = (error as NSError).code
-                Logger(subsystem: "top.listfx.FiveEggs", category: "ToolQuery")
-                    .notice("Tool request failed (type: \(errorType, privacy: .public), code: \(code, privacy: .public))")
+                let resultType = String(describing: Value.self)
+                LoginDiagnostics.record("tool result=\(resultType) manual=\(isManual) \(LoginDiagnostics.failure(error))")
             }
             #endif
             issue = (query, error)
@@ -383,11 +431,12 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
 }
 
 /// 获取失败时的提示。还没有数据时占满整块并居中；已经显示着上次的数据时，只在下面放一行
-private struct ToolIssueView: View {
+struct ToolIssueView: View {
     let error: Error
     let compact: Bool
     let reauthenticate: @MainActor @Sendable () -> Void
     let retry: () -> Void
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     @Environment(\.shuttlePortalPresentation) private var shuttlePortalPresentation
     @Environment(\.libraryCampus) private var libraryCampus
     @State private var showsLibraryLogin = false
@@ -421,6 +470,28 @@ private struct ToolIssueView: View {
         case LaundryAuthError.loginRequired:
             issue("物联网设备账户登录已过期", icon: "washer", detail: "返回后重新登录物联网设备账户。") {
                 EmptyView()
+            }
+        case NoticeError.authenticationRequired:
+            if review != nil {
+                issue("该通知需要学校认证", icon: "person.badge.key", detail: "请打开原文，完成学校认证后查看。") {
+                    Button("重试", action: retry)
+                }
+            } else {
+                issue("通知认证未通过", icon: "person.badge.key", detail: "学校仍要求认证，请重新登录或打开原文查看。") {
+                    Button("重新认证", action: reauthenticate)
+                }
+            }
+        case let failure as NoticeError:
+            let detail: LocalizedStringKey = switch failure {
+            case .unexpectedStatusCode(let code): "通知请求失败（HTTP \(code)）。"
+            case .invalidDocument: "学校返回的文件不是有效的 PDF。"
+            case .documentTooLarge: "PDF 文件过大，请打开原文查看。"
+            case .unsupportedURL, .invalidURL, .unexpectedRedirect: "通知地址或跳转异常，请打开原文查看。"
+            case .invalidResponse: "通知站点响应异常，请稍后重试。"
+            default: "无法识别通知内容，请打开原文查看。"
+            }
+            issue("通知加载失败", icon: "doc.text.magnifyingglass", detail: detail) {
+                Button("重试", action: retry)
             }
         case CampusShuttleError.authenticationRequired, CampusShuttleError.unexpectedStatusCode(401):
             issue("校车门户需要登录", icon: "bus", detail: "打开校车门户完成学校认证，班次表会自动显示在 App 内。") {

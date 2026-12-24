@@ -5,10 +5,8 @@ import WUSTFoundation
 struct CloudSyncSettingsView: View {
     let sync: CloudSync
     var studentID: String? = nil
-    var pta: PTASession? = nil
-    var educg: EducgSession? = nil
-    @State private var includesPTA = false
-    @State private var includesEducg = false
+    var campus: CampusSession? = nil
+    @State private var renewalEnabled = false
     @AppStorage(CloudSync.enabledKey) private var enabled = true
     @AppStorage(CampusNetworkPreference.otpICloudSyncKey) private var otpSyncEnabled = true
     @Environment(\.scenePhase) private var scenePhase
@@ -49,6 +47,10 @@ struct CloudSyncSettingsView: View {
                         get: { sync.options.customCourses ?? sync.options.timetable },
                         set: { sync.options.customCourses = $0 }
                     ))
+                    Toggle("自定义考试", isOn: Binding(
+                        get: { sync.options.customExams == true },
+                        set: { sync.options.customExams = $0 }
+                    ))
                     Toggle("设置", isOn: optionBinding(\.preferences))
                     Toggle("缓存内容", isOn: optionBinding(\.caches))
                     #if os(iOS)
@@ -57,7 +59,7 @@ struct CloudSyncSettingsView: View {
                 } header: {
                     Text("同步内容")
                 } footer: {
-                    Text("设置包含界面外观、主题配色、默认作息校区和实时活动开关。缓存内容包含成绩、学分、考试等页面最近一次拉取的结果。")
+                    Text("自定义考试包含考场和座位号。设置包含界面外观、主题配色、默认作息校区和实时活动开关。缓存内容包含成绩、学分、考试等页面最近一次拉取的结果。")
                 }
             }
             Section {
@@ -98,34 +100,11 @@ struct CloudSyncSettingsView: View {
                 Section {
                     Toggle("同步学习平台登录状态和账密", isOn: Binding(
                         get: { learningEnabled },
-                        set: { value in
-                            do {
-                                let password = value ? try WUSTAccount.savedPassword(studentID: studentID, in: modelContext) : nil
-                                try LearningSync(studentID: studentID).setEnabled(value, campusPassword: password)
-                                learningEnabled = value
-                                includesPTA = value
-                                pta?.reloadIfChanged()
-                                includesEducg = value
-                                educg?.reloadIfChanged()
-                            } catch { learningFailed = true }
-                        }
+                        set: { updateLearningSync($0, studentID: studentID) }
                     ))
-                    if learningEnabled && !includesPTA {
-                        Button("将 PTA 账号和会话加入同步") {
-                            do {
-                                try LearningSync(studentID: studentID).includePTA()
-                                includesPTA = true
-                                pta?.reloadIfChanged()
-                            } catch { learningFailed = true }
-                        }
-                    }
-                    if learningEnabled && !includesEducg {
-                        Button("将希冀账号和会话加入同步") {
-                            do {
-                                try LearningSync(studentID: studentID).includeEducg()
-                                includesEducg = true
-                                educg?.reloadIfChanged()
-                            } catch { learningFailed = true }
+                    if learningEnabled && !renewalEnabled {
+                        Button("将自动登录授权和已保存的续登密码加入同步") {
+                            updateLearningSync(true, studentID: studentID)
                         }
                     }
                     if !learningEnabled {
@@ -134,9 +113,9 @@ struct CloudSyncSettingsView: View {
                 } header: {
                     Text("学习任务")
                 } footer: {
-                    Text("在每台设备上为同一学号开启。同步超星、智慧树和 WE Learn 的会话与账密，包括超星使用的校园密码。Apple 登录仅同步 WE Learn 会话。开启时也会同步希冀和 PTA 的账号与会话，优先使用已有的同步会话，希冀和 PTA 密码不同步。此开关独立于 CloudKit，关闭后保留云端记录。")
+                    Text("在每台设备上为同一学号开启。iCloud 钥匙串同步五个平台的会话、超星和智慧树的自动登录授权、超星使用的校园密码，以及 WE Learn、希冀和 PTA 已保存的续登账密。Apple 登录仅同步会话。退出平台会同步撤销该平台的授权和续登账密，保留校园密码。关闭同步保留本机和云端记录。")
                 }
-                .confirmationDialog("删除当前学号在 iCloud 钥匙串中的所有学习平台会话和已保存的账密？", isPresented: $removeLearning, titleVisibility: .visible) {
+                .confirmationDialog("删除当前学号在 iCloud 钥匙串中的所有学习平台会话、自动登录授权和已保存的账密？", isPresented: $removeLearning, titleVisibility: .visible) {
                     Button("删除", role: .destructive) {
                         do { try LearningSync(studentID: studentID).removeCloudItems() }
                         catch { learningFailed = true }
@@ -151,14 +130,24 @@ struct CloudSyncSettingsView: View {
             Text("尚未更改同步设置，请稍后重试。")
         }
         .task(id: studentID) {
-            includesPTA = studentID.map { LearningSync(studentID: $0).syncsPTA } ?? false
-            includesEducg = studentID.map { LearningSync(studentID: $0).syncsEducg } ?? false
+            renewalEnabled = studentID.map { LearningSync(studentID: $0).syncsRenewal } ?? false
             learningEnabled = studentID.map { LearningSync(studentID: $0).enabled } ?? false
             if let studentID { passkeySyncEnabled = SchoolPasskey.synchronizationEnabled(studentID: studentID) }
         }
         .fiveEggsSettingsForm()
         .navigationTitle("iCloud 同步")
         .fiveEggsInlineTitle()
+    }
+
+    private func updateLearningSync(_ enabled: Bool, studentID: String) {
+        let learning = LearningSync(studentID: studentID)
+        do {
+            let password = enabled ? try WUSTAccount.savedPassword(studentID: studentID, in: modelContext) : nil
+            try learning.setEnabled(enabled, campusPassword: password)
+            learningEnabled = learning.enabled
+            renewalEnabled = learning.syncsRenewal
+            if campus?.studentID == studentID { campus?.reloadLearningSync() }
+        } catch { learningFailed = true }
     }
 
     private func optionBinding(_ keyPath: WritableKeyPath<CloudSyncOptions, Bool>) -> Binding<Bool> {

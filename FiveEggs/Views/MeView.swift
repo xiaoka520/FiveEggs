@@ -24,7 +24,6 @@ struct MeView: View {
     var isDemo = false
 
     #if os(macOS)
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     #endif
     @Environment(\.scenePhase) private var scenePhase
@@ -71,17 +70,23 @@ struct MeView: View {
 
     var body: some View {
         #if os(macOS)
-        VStack(spacing: 0) {
-            profileNavigation
-                .frame(maxHeight: .infinity)
-            Divider()
-            desktopFooter
+        adaptiveProfile
+        #elseif os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            adaptiveProfile
+        } else {
+            profileNavigation()
         }
-        .frame(width: 540, height: 525)
-        .background(AppPaletteBackground())
         #else
-        profileNavigation
+        profileNavigation()
         #endif
+    }
+
+    private func profileAvatar(size: CGFloat) -> some View {
+        StudentAvatarView(avatar: avatar, size: size)
+            #if os(macOS)
+            .background(avatar == nil ? Color.accentColor : .clear, in: Circle())
+            #endif
     }
 
     private var demoBadge: some View {
@@ -107,10 +112,261 @@ struct MeView: View {
         SettingView(theme: $theme, studentID: "fiveeggs-review")
     }
 
-    private var profileNavigation: some View {
+    private enum ProfilePane { case settings, about }
+    @State private var pane: ProfilePane = .settings
+
+    #if os(iOS)
+    @State private var showsFullProfile = false
+    #endif
+    #if os(iOS) || os(macOS)
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var profileMotion
+
+    private var adaptiveProfile: some View {
+        GeometryReader { proxy in
+            #if os(macOS)
+            let wide = proxy.size.width >= 800 && !typeSize.isAccessibilitySize
+            let cardWidth = min(340, max(260, proxy.size.width * 0.30))
+            #else
+            let wide = proxy.size.width >= 940 && proxy.size.width > proxy.size.height && !typeSize.isAccessibilitySize
+            let cardWidth = min(400, max(316, proxy.size.width * 0.33))
+            #endif
+            ZStack(alignment: .topLeading) {
+                profileNavigation(wide: wide)
+                    .frame(maxWidth: wide ? .infinity : 680)
+                    .frame(maxWidth: .infinity)
+                    .padding(.leading, wide ? cardWidth + 20 : 0)
+                    .opacity(expanded ? 0 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15).delay(expanded ? 0 : 0.24), value: expanded)
+                    .allowsHitTesting(!expanded)
+                    .accessibilityHidden(expanded)
+                if wide || expanded {
+                    profileCard(compactWidth: cardWidth)
+                        .frame(width: expanded ? proxy.size.width - 40 : cardWidth)
+                        .padding(20)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(AppPaletteBackground())
+            #if os(iOS)
+            .fullScreenCover(isPresented: $showsFullProfile) { fullProfile }
+            #endif
+        }
+    }
+
+    private func expandProfile(_ value: Bool) {
+        withAnimation(reduceMotion ? nil : .timingCurve(0.4, 0, 0.2, 1, duration: 0.44)) {
+            expanded = value
+        }
+    }
+
+    #if os(iOS)
+    private var fullProfile: some View {
         NavigationStack {
-            profileContent
-                .navigationTitle("我")
+            StudentInfoView(student: student, avatar: $avatar)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭", systemImage: "xmark") { showsFullProfile = false }
+                    }
+                }
+        }
+    }
+
+    #endif
+
+    private var panelContentTransition: AnyTransition {
+        guard !reduceMotion else { return .identity }
+        return .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.24)),
+            removal: .opacity.animation(.easeOut(duration: 0.09))
+        )
+    }
+
+    private func profileCard(compactWidth: CGFloat) -> some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                // Keep a single header in the hierarchy as the card changes width.
+                Button { expandProfile(true) } label: {
+                    VStack(spacing: 12) {
+                        profileAvatar(size: 96)
+                            .scaleEffect(expanded ? 1.08 : 1)
+                            .accessibilityHidden(true)
+                        Text(expanded ? student.name : displayName)
+                            .font(.title2.bold())
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("学号 \(student.studentID)")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .opacity(expanded ? 0 : 1)
+                            .accessibilityHidden(expanded)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .allowsHitTesting(!expanded)
+                .accessibilityRemoveTraits(expanded ? .isButton : [])
+                .accessibilityHint(expanded ? Text("") : Text("查看个人资料"))
+                .frame(maxWidth: .infinity)
+                .padding(.top, expanded ? 32 : 16)
+                .padding(.bottom, expanded ? 0 : 16)
+                .background {
+                    StudentAvatarBackground(avatar: avatar)
+                        #if os(macOS)
+                        .opacity(expanded ? 1 : 0.55)
+                        #else
+                        .opacity(expanded ? 1 : 0)
+                        #endif
+                        .clipShape(RoundedRectangle(cornerRadius: 24))
+                }
+                if expanded {
+                    StudentAcademicCards(student: student)
+                        .transition(panelContentTransition)
+                } else {
+                    profileControls
+                        .frame(width: compactWidth - 32)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(panelContentTransition)
+                }
+            }
+            .padding(expanded ? 0 : 16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom) {
+            if !expanded {
+                signOutButton
+                    .frame(width: compactWidth)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 16)
+                    .transition(panelContentTransition)
+            }
+        }
+        // Keep the moving surface opaque while the settings form fades behind it.
+        .background(Color.fiveEggsSecondarySystemGroupedBackground.opacity(expanded ? 0 : 1))
+        .background(AppPaletteBackground())
+        .clipShape(RoundedRectangle(cornerRadius: expanded ? 0 : 24))
+        .overlay(alignment: .topLeading) {
+            if expanded {
+                Button("关闭", systemImage: "xmark") { expandProfile(false) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
+                    .keyboardShortcut(.cancelAction)
+                    .padding(12)
+                    .accessibilitySortPriority(1)
+            }
+        }
+        .accessibilityAction(.escape) { if expanded { expandProfile(false) } }
+    }
+
+    private var profileControls: some View {
+        VStack(spacing: 12) {
+            if isDemo { demoBadge }
+            ViewThatFits(in: .horizontal) {
+                HStack { profileActions }.fixedSize(horizontal: true, vertical: false)
+                VStack { profileActions }
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            if needsPasskeySetup { passkeySetupLink }
+            Divider().padding(.vertical, 8)
+            paneButton(.settings) { Label("设置", systemImage: "gearshape") }
+            paneButton(.about) {
+                Label { Text("关于五颗蛋") } icon: { appIcon(size: 22) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var profileActions: some View {
+        Button("个人资料", systemImage: "person.text.rectangle") { expandProfile(true) }
+        Button("校园码", systemImage: "qrcode") { showsIdentityCode = true }
+            .accessibilityLabel("校园身份二维码")
+            .disabled(campus == nil && !isDemo)
+    }
+
+    private func paneButton<Content: View>(_ target: ProfilePane, @ViewBuilder label: () -> Content) -> some View {
+        let selected = pane == target
+        return Button {
+            showsPasskeySettings = false
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) {
+                pane = target
+            }
+        } label: {
+            label()
+                .font(.body.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(Color.accentColor.opacity(0.12))
+                            .matchedGeometryEffect(id: "selectedPane", in: profileMotion)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    #endif
+
+    private var signOutButton: some View {
+        TwoTapConfirmationButton("退出登录", confirmation: "再次点击退出登录",
+                                 systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+            onSignOut()
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .tint(.red)
+    }
+
+    @ViewBuilder
+    private var settingsPage: some View {
+        if isDemo {
+            demoSettings
+        } else {
+            SettingView(theme: $theme, cache: campus?.cache ?? CampusCache(studentID: student.studentID),
+                        studentID: student.studentID, learningCampus: campus)
+                .onDisappear(perform: refreshPasskeySetup)
+        }
+    }
+
+    @ViewBuilder
+    private func profileRoot(wide: Bool) -> some View {
+        #if os(iOS) || os(macOS)
+        if wide {
+            ZStack {
+                switch pane {
+                case .settings: settingsPage
+                case .about: AboutView()
+                }
+            }
+            .id(pane)
+            .transition(reduceMotion ? .identity : .asymmetric(
+                insertion: .opacity.combined(with: .offset(x: -24)),
+                removal: .opacity.combined(with: .offset(x: 24))
+            ))
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
+        } else {
+            profileContent.navigationTitle("我")
+        }
+        #else
+        profileContent.navigationTitle("我")
+        #endif
+    }
+
+    private func profileNavigation(wide: Bool = false) -> some View {
+        NavigationStack {
+            profileRoot(wide: wide)
                 .onAppear(perform: refreshPasskeySetup)
                 .onChange(of: student.studentID) { _, _ in refreshPasskeySetup() }
                 .onChange(of: scenePhase) { _, phase in
@@ -144,23 +400,25 @@ struct MeView: View {
                         // Keep the last available display name when a refresh fails.
                     }
                 }
-            #if !os(macOS)
                 .safeAreaInset(edge: .bottom) {
-                    TwoTapConfirmationButton("退出登录", confirmation: "再次点击退出登录",
-                                             systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        onSignOut()
+                    if !wide {
+                        signOutButton
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 12)
+                            .background(AppPaletteBackground())
                     }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .tint(.red)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
-                    .background(AppPaletteBackground())
                 }
-            #endif
-
         }
+    }
+
+    private func openStudentInfo() {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            showsFullProfile = true
+            return
+        }
+        #endif
+        showsStudentInfo = true
     }
 
     @ViewBuilder
@@ -172,9 +430,7 @@ struct MeView: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 12) {
-                        Button {
-                            showsStudentInfo = true
-                        } label: {
+                        Button(action: openStudentInfo) {
                             let layout = typeSize.isAccessibilitySize
                                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                                 : AnyLayout(HStackLayout(spacing: 16))
@@ -233,13 +489,7 @@ struct MeView: View {
 
             Section {
                 NavigationLink {
-                    if isDemo {
-                        demoSettings
-                    } else {
-                        SettingView(theme: $theme, cache: campus?.cache ?? CampusCache(studentID: student.studentID),
-                                    studentID: student.studentID, learningCampus: campus)
-                            .onDisappear(perform: refreshPasskeySetup)
-                    }
+                    settingsPage.fiveEggsInlineTitle()
                 } label: {
                     Label("设置", systemImage: "gearshape")
                 }
@@ -247,7 +497,7 @@ struct MeView: View {
 
             Section {
                 NavigationLink {
-                    AboutView()
+                    AboutView().fiveEggsInlineTitle()
                 } label: {
                     Label {
                         Text("关于五颗蛋")
@@ -275,7 +525,7 @@ struct MeView: View {
         ScrollView {
             VStack(spacing: 24) {
                 VStack(spacing: 10) {
-                    StudentAvatarView(avatar: avatar, size: 84)
+                    profileAvatar(size: 84)
                         .overlay { Circle().strokeBorder(Color.primary.opacity(0.1)) }
                         .accessibilityHidden(true)
                     Text(displayName)
@@ -324,7 +574,7 @@ struct MeView: View {
                 VStack(spacing: 0) {
                     if isDemo {
                         NavigationLink {
-                            demoSettings
+                            demoSettings.fiveEggsInlineTitle()
                         } label: {
                             desktopRow("设置", symbol: "gearshape", trailingSymbol: "chevron.right")
                         }
@@ -335,7 +585,7 @@ struct MeView: View {
                     }
                     Divider().padding(.leading, 54)
                     NavigationLink {
-                        AboutView()
+                        AboutView().fiveEggsInlineTitle()
                     } label: {
                         desktopRow("关于五颗蛋", symbol: nil, trailingSymbol: "chevron.right")
                     }
@@ -377,25 +627,6 @@ struct MeView: View {
         .contentShape(Rectangle())
     }
 
-    private var desktopFooter: some View {
-        HStack {
-            TwoTapConfirmationButton("退出登录", confirmation: "再次点击退出登录",
-                                     systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                dismiss()
-                onSignOut()
-            }
-            .foregroundStyle(.red)
-            .buttonStyle(.plain)
-            Spacer()
-            Button("关闭") { dismiss() }
-                .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
-        }
-        .controlSize(.large)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
-        .background(AppPaletteBackground())
-    }
     #endif
 
 }
@@ -877,7 +1108,7 @@ private struct CampusIdentityCodePreview: View {
         filter.setValue(Data("FiveEggs preview".utf8), forKey: "inputMessage")
         let scaled = filter.outputImage!.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
         let image = CIContext().createCGImage(scaled, from: scaled.extent)!
-        return CampusIdentityCode(image: image, sceneName: String(localized: "图书馆门禁"),
+        return CampusIdentityCode(image: image, sceneName: String(localized: "扫码通行"),
                                   fetchedAt: .now, expiresAt: .now.addingTimeInterval(15))
     }
 }

@@ -18,7 +18,7 @@ struct PTASignIn: View {
         LearningSignInCard(title: "PTA", busy: request != nil) {
             LearningCredentials(
                 accountLabel: "PTA 邮箱或手机号",
-                detail: "密码仅保存在本机，会话可通过 iCloud 同步。",
+                detail: "启用学习平台账密同步后，已保存的续登密码会通过 iCloud 钥匙串同步。",
                 account: $account, password: $password,
                 automaticLogin: $automaticLogin, submit: submit
             )

@@ -75,7 +75,8 @@ struct OTPAndToolsTests {
         #expect(demo.contains(.exams))
         #expect(demo.filter(\.usesMiniCard) == [.chaoxing, .zhihuishu, .weLearn, .educg, .pta])
         #expect(Set(demo).isDisjoint(with: [.shuttle, .notices]))
-        #expect(CampusTool.available(signedIn: false, demo: false, notices: true) == [.notices, .laundry])
+        #expect(CampusTool.available(signedIn: false, demo: false, notices: true) == [.laundry])
+        #expect(CampusTool.available(signedIn: false, demo: true, notices: true).contains(.notices))
         #expect(CampusTool.available(signedIn: false, demo: false, notices: false) == [.laundry])
     }
 
@@ -86,7 +87,7 @@ struct OTPAndToolsTests {
         let visible = order.visible(all.filter { $0 != .exams }, in: .academics)
         order.move([.training], before: .grades, in: visible)
         let restored = ToolOrder(order.stored)
-        #expect(restored.visible(all, in: .academics) == [.training, .exams, .grades, .credits, .secondClass])
+        #expect(restored.visible(all, in: .academics) == [.training, .exams, .grades, .credits, .secondClass, .evaluation])
         order.move([.library], before: .grades, in: visible)
         order.move([.zhihuishu], before: .grades, in: visible)
         #expect(order.stored == restored.stored)

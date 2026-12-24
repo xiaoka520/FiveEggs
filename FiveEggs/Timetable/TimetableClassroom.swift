@@ -2,6 +2,11 @@ import Foundation
 import WUSTFoundation
 
 enum TimetableClassroom {
+    static func resolvedName(_ input: String?) -> String? {
+        guard let value = academicText(input) else { return nil }
+        return name(fromCode: value) ?? value
+    }
+
     static func name(fromCode code: String) -> String? {
         if let name = ClassroomConverter.name(fromCode: code) { return name }
 

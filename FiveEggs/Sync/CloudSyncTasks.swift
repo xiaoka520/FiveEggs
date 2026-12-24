@@ -17,6 +17,17 @@ struct CloudSyncTasks {
         return account
     }
 
+    // Separate record so older clients and cache clears cannot discard exam edits.
+    func syncCustomExams(_ exams: CustomExamStore, recordName: String) async throws {
+        try checkActive()
+        let merged = try await store.exchange(CustomExamStore.Snapshot.self, id: recordName + "-custom-exams-v1") { cloud in
+            let result = try exams.merging(cloud ?? [:])
+            return result.isEmpty ? nil : result
+        }
+        try checkActive()
+        if let merged { try exams.apply(merged) }
+    }
+
     func syncPreferences(legacy: CloudTimetable.Version<CloudPreferences>?,
                          read: () -> CloudPreferences.Fields = CloudPreferences.localFields,
                          apply: (CloudPreferences.Fields) -> Void = CloudPreferences.apply) async throws {

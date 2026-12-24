@@ -70,6 +70,7 @@ struct NoticeEntry: Identifiable {
 }
 
 struct NoticesTool: View {
+    let reader: NoticeReader
     @State private var source = NoticeSource.campus
     @State private var refreshID = 0
 
@@ -82,7 +83,7 @@ struct NoticesTool: View {
             .frame(maxWidth: 720)
             .padding(.horizontal, 16)
 
-            NoticeList(source: source, refreshID: refreshID)
+            NoticeList(reader: reader, source: source, refreshID: refreshID)
                 .id(source)
         }
         #if os(macOS)
@@ -125,14 +126,17 @@ struct NoticesTool: View {
 }
 
 private struct NoticeList: View {
+    let reader: NoticeReader
     @Environment(\.campusCache) private var cache
+    @Environment(\.toolReauthenticate) private var reauthenticate
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     @State private var feed: NoticeFeed
     @State private var requestedPage: URL?
     let refreshID: Int
 
-    init(source: NoticeSource, refreshID: Int) {
-        _feed = State(initialValue: NoticeFeed(source: source))
+    init(reader: NoticeReader, source: NoticeSource, refreshID: Int) {
+        self.reader = reader
+        _feed = State(initialValue: NoticeFeed(source: source, fetch: reader.page))
         self.refreshID = refreshID
     }
 
@@ -156,7 +160,7 @@ private struct NoticeList: View {
                                     .padding(.leading, 4)
                                     .padding(.top, 6)
                             }
-                            NoticeCard(entry: entry)
+                            NoticeCard(reader: reader, entry: entry)
                         }
                     }
                     footer.frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -215,11 +219,17 @@ private struct NoticeList: View {
 
     @ViewBuilder
     private var footer: some View {
-        if feed.failed {
-            Button("通知加载失败，点按重试") {
-                Task { await feed.load(feed.next, cache: cache) }
+        if let failure = feed.failure {
+            ToolIssueView(error: failure, compact: !feed.rows.isEmpty, reauthenticate: { reauthenticate() }) {
+                Task {
+                    await CampusSession.$isManualRefresh.withValue(true) {
+                        await feed.load(feed.next, cache: cache)
+                    }
+                }
             }
-            .buttonStyle(.bordered)
+            if failure is NoticeError {
+                Link("打开原文", destination: feed.next ?? feed.source.listURL)
+            }
         } else if feed.refreshing || !feed.hasPage {
             ProgressView("正在获取")
         } else if let next = feed.next {
@@ -239,6 +249,7 @@ private struct NoticeList: View {
 }
 
 private struct NoticeCard: View {
+    let reader: NoticeReader
     let entry: NoticeEntry
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -248,7 +259,7 @@ private struct NoticeCard: View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                              : AnyLayout(HStackLayout(spacing: 14))
         NavigationLink {
-            NoticeDetailTool(summary: notice)
+            NoticeDetailTool(reader: reader, summary: notice)
         } label: {
             layout {
                 if let date = entry.date, !stacked {
@@ -290,6 +301,7 @@ private struct NoticeCard: View {
 }
 
 private struct NoticeDetailTool: View {
+    let reader: NoticeReader
     let summary: NoticeSummary
 
     var body: some View {
@@ -307,7 +319,7 @@ private struct NoticeDetailTool: View {
                 }
                 Divider()
                 CachedToolQuery(key: "notices.detail", query: EncodableQuery(value: summary), load: {
-                    try await NoticeService().fetchDetail($0.value, using: .shared)
+                    try await reader.detail($0.value)
                 }) { detail in
                     if detail.hasText {
                         Text(detail.text)
@@ -338,10 +350,11 @@ private struct NoticeDetailTool: View {
                                 let document = detail.documents[index]
                                 NavigationLink {
                                     CachedToolQuery(key: "notices.pdf", query: document, load: {
-                                        try await NoticeService().fetchPDF($0, using: .shared)
+                                        try await reader.pdf($0)
                                     }) { data in
                                         NoticePDF(data: data).id(data)
                                     }
+                                    .toolbar { original }
                                     .navigationTitle("PDF 附件")
                                     .fiveEggsInlineTitle()
                                 } label: {

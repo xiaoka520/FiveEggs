@@ -40,6 +40,7 @@ struct SecondClassTool: View {
                     )
                 }
                 .padding(16)
+                .desktopToolWidth()
             }
             .academicPage()
         }

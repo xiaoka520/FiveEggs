@@ -40,6 +40,7 @@ struct CreditsTool: View {
                 )
             }
             .padding(16)
+            .desktopToolWidth()
         }
         .academicPage()
         .navigationTitle("学分进度")

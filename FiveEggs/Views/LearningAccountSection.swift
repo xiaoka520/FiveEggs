@@ -8,8 +8,6 @@ struct LearningAccountSection: View {
     @State private var logout: CampusTool?
     @Binding var login: CampusTool?
     @Binding var showConsent: Bool
-    @Binding var automaticLogin: Bool
-    @Binding var loginFailed: Bool
 
     var body: some View {
         Section {
@@ -44,7 +42,7 @@ struct LearningAccountSection: View {
         guard let campus, review == nil else { return false }
         switch tool {
         case .chaoxing: return campus.chaoxingBusy
-        case .zhihuishu: return automaticLogin || (!signedIn(tool) && campus.zhihuishu.loading)
+        case .zhihuishu: return !signedIn(tool) && campus.zhihuishu.loading
         case .pta: return campus.pta.loading && !signedIn(tool)
         case .educg: return campus.educg.loading && !signedIn(tool)
         case .weLearn: return !signedIn(tool) && campus.weLearn.loading
@@ -83,19 +81,13 @@ struct LearningAccountSection: View {
                         Button("取消", role: .cancel) {}
                     } message: {
                         if review != nil { Text("退出后，工具页将隐藏该示例平台。") }
-                        else if tool == .pta { Text("将删除本机 PTA 密码、会话和任务缓存。开启 PTA 同步时也会移除同步会话。") }
-                        else if tool == .educg { Text("将删除本机保存的希冀密码、会话和任务缓存。若希冀已加入同步，也会移除同步的会话。") }
-                        else if tool == .chaoxing { Text("清除本机超星任务缓存并停止自动登录，不会退出校园账号。") }
-                        else if tool == .zhihuishu { Text("将撤销自动登录授权并清除任务缓存。开启同步时，也会移除同步的智慧树会话和独立密码。") }
-                        else { Text("将清除本机任务缓存。开启同步时，也会移除同步的 WE Learn 会话和账密。") }
+                        else { Text("将清除该平台的会话、自动登录授权、续登密码和本机任务缓存。已加入同步的项目也会从 iCloud 钥匙串移除。校园账号和校园密码不受影响。") }
                     }
                 }
             }
             if let campus, review == nil {
                 if tool == .chaoxing, let failure = campus.chaoxingFailure {
                     Text(failure).font(.footnote).foregroundStyle(.secondary)
-                } else if tool == .zhihuishu && loginFailed && !connected {
-                    Text("自动登录失败。再次点「登录」可手动验证。").font(.footnote).foregroundStyle(.secondary)
                 } else if tool == .zhihuishu, !connected, let failure = campus.zhihuishu.loginFailure {
                     Text(failure).font(.footnote).foregroundStyle(.secondary)
                 } else if tool == .weLearn, !connected, let failure = campus.weLearn.loginFailure {
@@ -131,13 +123,8 @@ struct LearningAccountSection: View {
         switch tool {
         case .chaoxing: campus.connectChaoxing(manual: true)
         case .zhihuishu:
-            campus.zhihuishu.loginRetry.cancel()
-            if !loginFailed, (try? campus.hasSavedTeachingPassword()) == true {
-                if campus.zhihuishu.allowsAutomaticLogin {
-                    campus.zhihuishu.grantAutomaticLogin()
-                    automaticLogin = true
-                } else { showConsent = true }
-            } else { login = tool }
+            if campus.zhihuishu.allowsAutomaticLogin { campus.zhihuishu.connect() }
+            else { showConsent = true }
         case .weLearn:
             campus.weLearn.loginRetry.cancel()
             login = tool
@@ -151,7 +138,6 @@ struct LearningAccountSection: View {
         switch tool {
         case .chaoxing: campus?.disconnectChaoxing()
         case .zhihuishu:
-            loginFailed = false
             campus?.zhihuishu.signOut()
         case .pta: campus?.pta.signOut()
         case .educg: campus?.educg.signOut()

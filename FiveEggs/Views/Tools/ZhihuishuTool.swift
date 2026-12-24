@@ -84,83 +84,15 @@ private extension ZhihuishuCourse.Kind {
     var label: LocalizedStringKey { self == .shared ? "共享课" : "翻转课" }
 }
 
-struct ZhihuishuSignIn: View {
-    let session: ZhihuishuSession
-    @State private var password = ""
-    @State private var automaticLogin = true
-    @State private var accepted = false
-    @State private var verify = false
-    @State private var retryClient: ZhihuishuClient?
-    @State private var request: Task<Void, Never>?
-    @State private var failed = false
-
-    var body: some View {
-        LearningSignInCard(title: "智慧树", busy: request != nil) {
-            LearningCredentials(
-                accountLabel: "学号",
-                detail: session.sync.enabled
-                               ? "登录成功后，智慧树账号和密码将保存到 iCloud 钥匙串。"
-                               : "使用当前学号和智慧树密码登录。",
-                account: .constant(session.studentID), password: $password,
-                automaticLogin: $automaticLogin, accountLocked: true
-            )
-            Toggle("我已阅读并同意以下协议和隐私政策", isOn: $accepted)
-                .font(.subheadline)
-            ZhihuishuAgreements()
-            LearningSignInButton(title: "手动验证并登录",
-                                 issue: failed ? String(localized: "智慧树登录失败，请重试。") : nil,
-                                 ready: accepted && !password.isEmpty,
-                                 busy: request != nil) { retryClient = nil; verify = true }
-            Link("在智慧树官网处理账号问题", destination: URL(string: "https://login.zhihuishu.com/")!)
-                .font(.footnote)
-        }
-        .onAppear { password = (try? session.sync.credential(.zhihuishu))?.password ?? "" }
-        .sheet(isPresented: $verify) {
-            ZhihuishuCaptchaView(onVerified: { result in
-                guard verify, request == nil, accepted else { return }
-                verify = false
-                failed = false
-                request = Task {
-                    defer { request = nil }
-                    do {
-                        let client = try retryClient ?? ZhihuishuClient(studentID: session.studentID)
-                        retryClient = nil
-                        do {
-                            LearningLoginRetry.log("zhihuishu", "manualRequestStarted")
-                            try await client.login(password: password, verification: result, hasAcceptedTerms: true)
-                        } catch ZhihuishuLoginError.schoolChanged {
-                            try Task.checkCancellation()
-                            retryClient = client
-                            verify = true
-                            return
-                        }
-                        try Task.checkCancellation()
-                        session.signedIn(client, password: password, automaticLogin: automaticLogin)
-                    } catch {
-                        if !Task.isCancelled {
-                            LearningLoginRetry.log("zhihuishu", "manualFailed", error: error)
-                            failed = true
-                        }
-                    }
-                }
-            }, onCancel: { verify = false; retryClient = nil })
-            .id(retryClient != nil)
-        }
-        .onDisappear { request?.cancel(); retryClient = nil; password = "" }
-    }
-}
-
 struct ZhihuishuConsentSheet: View {
     let onAccept: () -> Void
     let onCancel: () -> Void
-    let onManual: () -> Void
 
     var body: some View {
         LearningSignInSheet(onCancel: onCancel) {
-            LearningSignInCard(title: "智慧树", detail: "同意以下协议，并允许在本机使用当前学号和已保存的智慧树密码或教务密码自动登录智慧树。退出智慧树即可撤销。") {
+            LearningSignInCard(title: "智慧树", detail: "同意以下协议，并允许通过学校统一认证自动登录智慧树。授权可随学习平台同步，退出智慧树即可撤销。") {
                 ZhihuishuAgreements()
                 LearningSignInButton(title: "同意并登录", action: onAccept)
-                LearningSignInAlternative(title: "使用智慧树密码手动登录", action: onManual)
             }
         }
     }

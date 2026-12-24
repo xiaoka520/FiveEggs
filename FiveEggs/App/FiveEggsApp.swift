@@ -6,6 +6,7 @@
 //
 
 import CloudKit
+import CoreSpotlight
 import Combine
 import SwiftUI
 import SwiftData
@@ -69,7 +70,10 @@ struct FiveEggsApp: App {
     private var mainWindow: some Scene {
         WindowGroup {
             Group {
-                if let session = accountRuntime.session {
+                if accountRuntime.pendingAgreementID != nil {
+                    LegalUpdateView(accept: { accountRuntime.resolveAgreements(accepted: true) },
+                                    decline: { accountRuntime.resolveAgreements(accepted: false) })
+                } else if let session = accountRuntime.session {
                     StudentTabs(
                         student: session.student,
                         theme: $theme,
@@ -82,14 +86,22 @@ struct FiveEggsApp: App {
                     ) {
                         accountRuntime.signOut()
                     }
+                    .onChange(of: session.timetable.customCourseSnapshot()) {
+                        session.calendarSync.refresh(automatic: true)
+                    }
                     .task(id: scenePhase) {
-                        if scenePhase == .active { await session.campus.maintainWhileActive() }
+                        if scenePhase == .active {
+                            session.calendarSync.refresh(automatic: true)
+                            await session.campus.maintainWhileActive()
+                        }
+                    }
+                    .task(id: scenePhase == .active ? ObjectIdentifier(session.campus) : nil) {
+                        if scenePhase == .active { await session.campus.awaitChaoxingSync() }
                     }
                     .onChange(of: scenePhase, initial: true) { _, phase in
                         if phase != .inactive { session.campus.setLearningActive(phase == .active) }
                         if phase == .active {
-                            session.campus.pta.resumeLogin()
-                            session.campus.educg.resumeLogin()
+                            session.campus.reloadLearningSync()
                             session.campus.resumeLearningPreloads()
                         }
                         else { session.campus.learningPreloader.pause() }
@@ -123,6 +135,15 @@ struct FiveEggsApp: App {
             .fiveEggsPalette(palette)
             .preferredColorScheme(theme.colorScheme)
             .task { accountRuntime.loadSavedAccount() }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await CampusSpotlight.indexIfNeeded() }
+            }
+            .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                guard let tool = CampusSpotlight.tool(for: activity) else { return }
+                accountRuntime.loadSavedAccount()
+                widgetRoute = nil
+                accountRuntime.shortcutDestination = .tool(tool)
+            }
             .onOpenURL { url in
                 guard let destination = CampusWidgetKind(url: url) else { return }
                 accountRuntime.loadSavedAccount()
@@ -140,6 +161,9 @@ struct FiveEggsApp: App {
                 get: { accountRuntime.signOutFailed },
                 set: { accountRuntime.signOutFailed = $0 }
             )) {}
+            .onChange(of: accountRuntime.session?.campus.customExams.entries) {
+                Task { await accountRuntime.republishCompanionData() }
+            }
             .onChange(of: timetableCampus) { Task { await accountRuntime.republishCompanionData() } }
             .onReceive(NotificationCenter.default.publisher(for: CampusCache.didClear)
                 .receive(on: RunLoop.main)) { notification in
@@ -174,7 +198,7 @@ struct FiveEggsApp: App {
                 guard scenePhase == .active, cloudSyncEnabled, accountRuntime.didLoadAccount else { return }
                 let session = accountRuntime.session
                 await accountRuntime.cloudSync.maintainWhileActive(
-                    localAccount: session?.cloudAccount, timetable: session?.timetable,
+                    localAccount: session?.cloudAccount, timetable: session?.timetable, customExams: session?.campus.customExams,
                     laundry: session?.laundry, cache: session?.campus.cache
                 )
             }
@@ -190,7 +214,42 @@ struct FiveEggsApp: App {
 }
 
 #if os(iOS)
+@MainActor
+enum PhoneOrientation {
+    static let storageKey = "iphoneAutoRotation"
+    static weak var demoDefaults: UserDefaults? {
+        didSet { update() }
+    }
+
+    static var supported: UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        return (demoDefaults ?? .standard).bool(forKey: storageKey) ? .allButUpsideDown : .portrait
+    }
+
+    static func update() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes
+            where scene.activationState == .foregroundActive {
+            for window in scene.windows {
+                var controller = window.rootViewController
+                while let current = controller {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = current.presentedViewController
+                }
+            }
+            if supported == .portrait {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+            }
+        }
+    }
+}
+
 private final class FiveEggsAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        PhoneOrientation.supported
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting session: UISceneSession,
@@ -234,7 +293,7 @@ final class FiveEggsRuntime {
     private(set) var session: Session?
     let cloudSync = CloudSync()
     private let widgets = CampusWidgetPublisher()
-    private var reviewCompanion: CompanionDataSource?
+    private(set) var reviewCompanion: CompanionDataSource?
 
     func beginReviewDemo(timetable: TimetableModel) {
         guard session == nil else { return }
@@ -262,6 +321,8 @@ final class FiveEggsRuntime {
         return true
     }
 
+    enum ShortcutDestination: Equatable { case identityCode, tool(CampusTool) }
+    var shortcutDestination: ShortcutDestination?
     #if os(iOS)
     var laundryScanRequest: UUID?
     @ObservationIgnored lazy var watch = WatchCompanion { [weak self] in self?.loadSavedAccount() }
@@ -275,6 +336,7 @@ final class FiveEggsRuntime {
         let laundry: LaundrySession
         let cloudAccount: CloudAccount?
         let companionData: CompanionDataSource
+        let calendarSync: CalendarSync
     }
 
     let accountContainer: ModelContainer = {
@@ -299,8 +361,27 @@ final class FiveEggsRuntime {
     }
     #endif
 
+    private(set) var pendingAgreementID: String?
+
+    func resolveAgreements(accepted: Bool) {
+        guard let id = pendingAgreementID else { return }
+        if accepted {
+            UserDefaults.standard.set(LegalDocument.revisions, forKey: LegalDocument.acceptanceKey)
+        } else {
+            do {
+                try WUSTAccount.clearSignIn(studentID: id, in: accountContainer.mainContext)
+                UserDefaults.standard.set(false, forKey: Self.restoreKey)
+            } catch {
+                signOutFailed = true
+                return
+            }
+        }
+        pendingAgreementID = nil
+        loadSavedAccount()
+    }
+
     func loadSavedAccount() {
-        guard !didLoadAccount else { return }
+        guard !didLoadAccount, pendingAgreementID == nil else { return }
         let shouldRestore = UserDefaults.standard.object(forKey: Self.restoreKey) as? Bool ?? true
         #if os(iOS)
         // A cold Watch Connectivity wake can occur while the phone's account data is locked.
@@ -309,8 +390,8 @@ final class FiveEggsRuntime {
         }
         #endif
         defer {
-            didLoadAccount = true
-            cloudSync.requestSync()
+            didLoadAccount = pendingAgreementID == nil
+            if didLoadAccount { cloudSync.requestSync() }
             if session == nil {
                 widgets.setSource(nil)
                 #if os(iOS)
@@ -327,6 +408,10 @@ final class FiveEggsRuntime {
         query.fetchLimit = 1
         guard let account = try? context.fetch(query).first else { return }
         let id = account.studentID
+        guard UserDefaults.standard.string(forKey: LegalDocument.acceptanceKey) == LegalDocument.revisions else {
+            pendingAgreementID = id
+            return
+        }
         let student = (try? WUSTAccount.cachedProfile(studentID: id, in: context))
             ?? StudentProfile(studentID: id)
         let avatar = try? WUSTAccount.cachedAvatar(studentID: id, in: context)
@@ -336,10 +421,16 @@ final class FiveEggsRuntime {
     func openSession(student: StudentProfile, avatar: Data?, client: WUSTLoginClient? = nil) {
         let context = accountContainer.mainContext
         if let session {
+            session.calendarSync.stop()
             let sameAccount = session.student.studentID == student.studentID
             session.campus.close(preservingZhihuishuConsent: true, preservingLearningSessions: sameAccount)
         }
         let campus = CampusSession(studentID: student.studentID, context: context, client: client)
+        campus.customExams.onLocalChange = { [cloudSync] in
+            if cloudSync.options.customExams == true && UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
+                cloudSync.requestSync()
+            }
+        }
         campus.prepareLearningSessions()
         let timetable = TimetableModel(session: campus) { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
@@ -356,7 +447,8 @@ final class FiveEggsRuntime {
             timetable: timetable,
             laundry: laundry,
             cloudAccount: try? WUSTAccount.cloudAccount(studentID: student.studentID, in: context),
-            companionData: companionData
+            companionData: companionData,
+            calendarSync: CalendarSync(timetable: timetable, cache: campus.cache, customExams: campus.customExams)
         )
         if client != nil { UserDefaults.standard.set(true, forKey: Self.restoreKey) }
         widgets.setSource(companionData)
@@ -380,6 +472,7 @@ final class FiveEggsRuntime {
         guard didLoadAccount else { return }
         await session?.companionData.refreshCompanionCache()
         widgets.republish()
+        session?.calendarSync.refresh(automatic: true)
         #if os(iOS)
         watch.republish()
         #endif
@@ -405,6 +498,8 @@ final class FiveEggsRuntime {
     }
 
     private func endSession(preservingZhihuishuConsent: Bool) {
+        shortcutDestination = nil
+        session?.calendarSync.stop()
         UserDefaults.standard.set(false, forKey: Self.restoreKey)
         session?.campus.close(preservingZhihuishuConsent: preservingZhihuishuConsent)
         session = nil
@@ -427,9 +522,6 @@ struct StudentTabs: View {
     @State private var avatar: StudentAvatar?
     @State private var selection: Destination = .timetable
     @State private var showsIdentityCode = false
-    #if os(macOS)
-    @State private var showsProfile = false
-    #endif
     /// Secondary verification the background session renewal needs a human to finish.
     @State private var verification: SecondaryVerificationModel?
 
@@ -477,6 +569,7 @@ struct StudentTabs: View {
 
     private var tools: some View {
         CampusToolsView(
+            theme: $theme,
             campus: campus,
             onReauthenticate: { onReauthenticate() },
             laundry: laundry,
@@ -495,28 +588,37 @@ struct StudentTabs: View {
     }
 
     private var timetablePage: some View {
-        TimetableView(model: timetable, onSignOut: onReauthenticate)
+        TimetableView(model: timetable, onSignOut: onReauthenticate, learningCampus: campus,
+                      companion: {
+            let runtime = FiveEggsRuntime.shared
+            if isDemo { return runtime.reviewCompanion }
+            guard let session = runtime.session, session.timetable === timetable else { return nil }
+            return session.companionData
+        }, openTool: { tool in
+            selection = .tools
+            toolRoute = .tool(tool)
+        })
     }
 
     @ViewBuilder
     private var navigation: some View {
         #if os(macOS)
         Group {
-            if selection == .tools {
-                tools
-            } else {
-                timetablePage
+            switch selection {
+            case .tools: tools
+            case .timetable: timetablePage
+            case .profile: profile
             }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 4) {
-                    navigationButton("课表", icon: "calendar", isSelected: !showsProfile && selection == .timetable,
+                    navigationButton("课表", icon: "calendar", isSelected: selection == .timetable,
                                      shortcut: "1") { selection = .timetable }
-                    navigationButton("工具", icon: "square.grid.2x2", isSelected: !showsProfile && selection == .tools,
+                    navigationButton("工具", icon: "square.grid.2x2", isSelected: selection == .tools,
                                      shortcut: "2") { selection = .tools }
-                    navigationButton("我", icon: "person.crop.circle", isSelected: showsProfile,
-                                     shortcut: "3") { showsProfile = true }
+                    navigationButton("我", icon: "person.crop.circle", isSelected: selection == .profile,
+                                     shortcut: "3") { selection = .profile }
                 }
                 .padding(4)
                 .background(.regularMaterial, in: Capsule())
@@ -524,7 +626,6 @@ struct StudentTabs: View {
                 .fixedSize()
             }
         }
-        .sheet(isPresented: $showsProfile) { profile }
         #else
         TabView(selection: $selection) {
             Tab("工具", systemImage: "square.grid.2x2", value: .tools) { tools }
@@ -565,21 +666,32 @@ struct StudentTabs: View {
         }
         .onChange(of: widgetRoute, initial: true) {
             guard let route = widgetRoute else { return }
-            #if os(macOS)
-            showsProfile = false
-            #endif
             switch route {
             case .timetable:
                 toolRoute = nil
                 selection = .timetable
             case .exams:
                 selection = .tools
-                toolRoute = .exams
+                toolRoute = .tool(.exams)
             case .laundry:
                 selection = .tools
-                toolRoute = .laundry
+                toolRoute = .tool(.laundry)
             }
             widgetRoute = nil
+        }
+        .onChange(of: FiveEggsRuntime.shared.shortcutDestination, initial: true) {
+            let runtime = FiveEggsRuntime.shared
+            guard let destination = runtime.shortcutDestination else { return }
+            runtime.shortcutDestination = nil
+            switch destination {
+            case .identityCode:
+                selection = .profile
+                showsIdentityCode = true
+            case .tool(let tool):
+                showsIdentityCode = false
+                selection = .tools
+                toolRoute = .tool(tool)
+            }
         }
         #if os(iOS)
         .onChange(of: FiveEggsRuntime.shared.laundryScanRequest, initial: true) {

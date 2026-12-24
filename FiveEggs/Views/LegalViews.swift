@@ -10,10 +10,36 @@ import SwiftUI
 // MARK: - 文档入口
 
 enum LegalDocument {
-    /// Bump when a change to the privacy policy needs fresh notice or consent. Existing users
-    /// are asked to agree again; a value that never changes would leave an old acceptance
-    /// looking valid forever.
-    static let privacyVersion = "2026-12-16"
+    // Change either revision to invalidate the pair, including legacy privacy-only approvals.
+    static let privacyVersion = "2026-12-24"
+    static let termsVersion = "2026-12-24"
+    static let acceptanceKey = "acceptedLegalRevisions"
+    static var revisions: String { "privacy=\(privacyVersion)&terms=\(termsVersion)" }
+}
+
+struct LegalUpdateView: View {
+    let accept: () -> Void
+    let decline: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("学习平台同步新增自动登录授权和已保存的续登密码。旧版用户需在「iCloud 同步」中确认加入后才会同步新增内容。")
+                    NavigationLink("用户服务协议") { TermsView() }
+                    NavigationLink("隐私政策") { PrivacyPolicyView() }
+                }
+                Section {
+                    Button("我已阅读并同意", action: accept)
+                    Button("不同意，返回登录页", action: decline)
+                } footer: {
+                    Text("同意后将恢复校园账号。返回登录页会清除本机校园会话，保留已保存的密码。")
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("协议已更新")
+        }
+    }
 }
 
 /// 协议页统一从 bundle 读 Markdown / 纯文本，再用原生控件排版

@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import StoreKit
 
 #if canImport(UIKit)
 import UIKit
@@ -16,6 +17,9 @@ import AppKit
 // MARK: - 关于
 
 struct AboutView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var versionNotice: VersionNotice?
+
     private static let repository = URL(string: "https://github.com/xiaoka520/FiveEggs")!
 
     private var version: String {
@@ -65,8 +69,28 @@ struct AboutView: View {
         .frame(maxWidth: .infinity)
         .background(AppPaletteBackground())
         #endif
+        .overlay(alignment: .bottom) {
+            if let notice = versionNotice {
+                VersionNoticeView(message: notice.message)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 24)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .task(id: notice) {
+                        AccessibilityNotification.Announcement(notice.message).post()
+                        do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+                        if versionNotice == notice { versionNotice = nil }
+                    }
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: versionNotice)
+        #if os(iOS)
+        .sensoryFeedback(.impact(weight: .medium), trigger: versionNotice) { _, notice in
+            notice != nil
+        }
+        #endif
+        .onDisappear { versionNotice = nil }
         .navigationTitle("关于五颗蛋")
-        .fiveEggsInlineTitle()
     }
 
     /// 头部：可以拖着转的 3D 图标，下面是名字、一句话介绍和版本号
@@ -86,21 +110,196 @@ struct AboutView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
 
-                // 长按可以拷贝，反馈问题时方便
-                Text("版本 \(version)")
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.fill.tertiary, in: Capsule())
-                    .padding(.top, 14)
-                    .textSelection(.enabled)
+                VersionCapsule(version: version, versionNotice: $versionNotice)
+                    .padding(.top, 7)
             }
             .frame(maxWidth: .infinity)
             .padding(.bottom, 8)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
         }
+    }
+}
+
+private struct VersionNotice: Equatable {
+    let id = UUID()
+    let message: String
+}
+
+private struct VersionNoticeView: View {
+    let message: String
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let label = Label(message, systemImage: "checkmark.circle.fill")
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline.weight(.medium))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        #if os(visionOS)
+        label.glassBackgroundEffect(in: shape)
+        #else
+        if #available(iOS 26, macOS 26, *) {
+            label.glassEffect(.regular, in: shape)
+        } else {
+            label.background(.thinMaterial, in: shape)
+                .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        }
+        #endif
+    }
+}
+
+private struct VersionCapsule: View {
+    struct Release: Decodable {
+        let bundleId: String
+        let version: String
+        let releaseNotes: String?
+        let trackId: Int
+
+        func newer(than local: String) -> Bool {
+            func parts(_ value: String) -> [Int]? {
+                let fields = value.split(separator: ".", omittingEmptySubsequences: false)
+                let numbers = fields.compactMap { Int($0) }
+                guard (1...3).contains(fields.count), numbers.count == fields.count,
+                      numbers.allSatisfy({ $0 >= 0 }) else { return nil }
+                return numbers + Array(repeating: 0, count: 3 - numbers.count)
+            }
+            guard let lhs = parts(local), let rhs = parts(version) else { return false }
+            return lhs.lexicographicallyPrecedes(rhs)
+        }
+    }
+
+    private struct Lookup: Decodable { let results: [Release] }
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
+    @State private var update: Release?
+    @State private var request = 0
+    @State private var manual = false
+    @State private var checking = true
+    @State private var showResult = false
+    @State private var message = ""
+    let version: String
+    @Binding var versionNotice: VersionNotice?
+
+    var body: some View {
+        versionControl
+            .buttonStyle(.plain)
+            .accessibilityHint(update == nil ? "检查更新" : "有新版本，查看更新详情")
+            .task(id: request) { await check() }
+            .task {
+                for await _ in Storefront.updates {
+                    guard !Task.isCancelled else { return }
+                    update = nil
+                    showResult = false
+                    request += 1
+                }
+            }
+            .alert(update.map { "发现新版本 \($0.version)" } ?? "检查更新", isPresented: $showResult) {
+                if let update, let url = URL(string: "https://apps.apple.com/app/id\(update.trackId)") {
+                    Button("前往 App Store") { openURL(url) }
+                }
+                Button("关闭", role: .cancel) {}
+            } message: {
+                Text(message)
+            }
+    }
+
+    @ViewBuilder private var versionControl: some View {
+        #if os(iOS)
+        versionLabel
+            .gesture(
+                LongPressGesture(minimumDuration: 0.5)
+                    .exclusively(before: TapGesture())
+                    .onEnded { gesture in
+                        switch gesture {
+                        case .first: copyVersion()
+                        case .second: checkManually()
+                        }
+                    }
+            )
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { checkManually() }
+            .accessibilityAction(named: Text("复制版本号")) { copyVersion() }
+        #else
+        Button(action: checkManually) { versionLabel }
+            .contextMenu {
+                Button("复制版本号", systemImage: "doc.on.doc", action: copyVersion)
+            }
+        #endif
+    }
+
+    private func checkManually() {
+        versionNotice = nil
+        manual = true
+        if !checking { request += 1 }
+    }
+
+    private var versionLabel: some View {
+        Text("版本 \(version)")
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(update == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(scheme == .dark ? Color(red: 0.64, green: 0.83, blue: 1) : Color(red: 0, green: 0.18, blue: 0.4)))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background {
+                if update == nil {
+                    Capsule().fill(.fill.tertiary)
+                } else if reduceMotion {
+                    Capsule().fill(Color.blue.opacity(0.31))
+                } else {
+                    Capsule().fill(Color.blue)
+                        .phaseAnimator([false, true]) { view, bright in
+                            view.opacity(bright ? 0.44 : 0.18)
+                        } animation: { _ in .easeInOut(duration: 1.6) }
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    private func copyVersion() {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(version, forType: .string) else { return }
+        #else
+        UIPasteboard.general.string = version
+        #endif
+        versionNotice = VersionNotice(message: String(localized: "已复制版本号"))
+    }
+
+    private func check() async {
+        checking = true
+        update = nil
+        defer { if !Task.isCancelled { checking = false } }
+        do {
+            // StoreKit supplies alpha-3. Normalize it to the lookup API’s alpha-2 region.
+            guard let storefront = await Storefront.current,
+                  let country = Locale(identifier: "en_\(storefront.countryCode)").region?.identifier.lowercased(),
+                  country.count == 2 else { throw URLError(.resourceUnavailable) }
+            try Task.checkCancellation()
+            guard let id = Bundle.main.bundleIdentifier,
+                  let local = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                  let url = URL(string: "https://itunes.apple.com/lookup?country=\(country)&bundleId=\(id)")
+            else { throw URLError(.badURL) }
+            let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 10))
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let release = try JSONDecoder().decode(Lookup.self, from: data).results.first(where: { $0.bundleId == id })
+            else { throw URLError(.badServerResponse) }
+            try Task.checkCancellation()
+            update = release.newer(than: local) ? release : nil
+            if update == nil {
+                if manual { versionNotice = VersionNotice(message: String(localized: "当前已是最新版本")) }
+                manual = false
+                return
+            }
+            message = release.releaseNotes ?? String(localized: "可前往 App Store 查看更新。")
+        } catch {
+            guard !Task.isCancelled else { return }
+            message = "暂时无法获取 App Store 版本信息，请稍后重试。"
+        }
+        showResult = manual
+        manual = false
     }
 }
 
@@ -155,6 +354,7 @@ struct LicensesView: View {
             }
         }
         .fiveEggsGroupedList()
+        .desktopToolWidth()
         .navigationTitle("开源许可")
         .fiveEggsInlineTitle()
     }

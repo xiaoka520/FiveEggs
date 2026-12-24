@@ -34,15 +34,18 @@ final class CompanionDataSource {
     }
 
     var content: WatchSnapshot.Content {
-        guard campus != nil else { return demoContent }
+        guard let campus else { return demoContent }
+        let official = (cachedExams ?? examSchedule)?.arrangements
+        let custom = campus.customExams.entries.map(\.arrangement)
+        let exams = custom.isEmpty ? official : (official ?? []) + custom
         let washers = laundry.running?.filter { $0.order.isRunningWasher }.map {
             WatchSnapshot.Washer(name: $0.order.machineName ?? String(localized: "洗衣机"), location: $0.order.shopName,
-                                 estimatedEnd: $0.estimatedEnd)
+                                 estimatedEnd: $0.estimatedEnd, orderCreatedAt: $0.order.createdAt)
         } ?? fallbackWashers
         return WatchSnapshot.Content(
             campusStatus: campusStatus,
             schedule: companionSchedule,
-            exams: (cachedExams ?? examSchedule)?.arrangements.map {
+            exams: exams?.map {
                 WatchSnapshot.Exam(name: $0.courseName, time: academicText($0.timeText),
                                    start: $0.timeRange?.start, end: $0.timeRange?.end,
                                    location: academicText($0.location), campus: academicText($0.campus),
@@ -183,13 +186,13 @@ final class CompanionDataSource {
     private func loadCompanionCache() async {
         guard let campus else { return }
         companionSchedule = await timetable.companionSchedule()
-        let cache = campus.cache
+        cachedExams = await Self.savedExams(in: campus.cache)
+    }
+
+    static func savedExams(in cache: CampusCache) async -> ExamSchedule? {
         guard let options = await cache.read(ExamQueryOptions.self, key: "exams.options.v2", query: true),
-              let query = Self.examQuery(options) else {
-            cachedExams = nil
-            return
-        }
-        cachedExams = await cache.read(ExamSchedule.self, key: "exams.schedule", query: query)
+              let query = Self.examQuery(options) else { return nil }
+        return await cache.read(ExamSchedule.self, key: "exams.schedule", query: query)
     }
 
     private static func examQuery(_ options: ExamQueryOptions) -> ExamQuery? {

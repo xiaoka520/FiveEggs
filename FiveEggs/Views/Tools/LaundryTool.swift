@@ -19,24 +19,25 @@ struct LaundryTool: View {
 
     private var preferences: LaundryPreferences { .shared }
 
-    var body: some View {
-        List {
-            scanSection
-            if previewDevice != nil {
-                Section("我的洗衣房") {
-                    Label("黄家湖 · 学生公寓洗衣房", systemImage: "building.2")
-                    Text("空闲 4 台 · 共 8 台").foregroundStyle(.secondary)
-                }
-            } else {
-                liveSections
-                #if DEBUG
-                Section {
-                    NavigationLink("用机诊断日志") { LaundryDiagnosticsView() }
-                }
-                #endif
+    @ViewBuilder private var sections: some View {
+        scanSection
+        if previewDevice != nil {
+            Section("我的洗衣房") {
+                Label("黄家湖 · 学生公寓洗衣房", systemImage: "building.2")
+                Text("空闲 4 台 · 共 8 台").foregroundStyle(.secondary)
             }
+        } else {
+            liveSections
+            #if DEBUG
+            Section {
+                NavigationLink("用机诊断日志") { LaundryDiagnosticsView() }
+            }
+            #endif
         }
-        .fiveEggsGroupedList()
+    }
+
+    var body: some View {
+        FiveEggsGroupedPage { sections }
         .navigationTitle("饮水洗衣")
         .navigationDestination(isPresented: $showsScanner) {
             LaundryScanView(session: session)
@@ -179,7 +180,11 @@ struct LaundryTool: View {
                 NavigationLink {
                     LaundryOrders(session: session)
                 } label: {
-                    Label("历史订单", systemImage: "clock.arrow.circlepath")
+                    Label {
+                        Text("历史订单")
+                    } icon: {
+                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.tint)
+                    }
                 }
                 Button("退出物联网设备账户", role: .destructive) {
                     Task {
@@ -190,6 +195,10 @@ struct LaundryTool: View {
                         }
                     }
                 }
+                #if os(macOS)
+                .buttonStyle(.plain)
+                .foregroundStyle(.red)
+                #endif
             }
         } else {
             Section {
@@ -290,7 +299,13 @@ private struct LaundryDiagnosticsView: View {
 /// 首页和手表共用已选门店的 ID，日常刷新不再查询附近门店。
 enum LaundryIdleFetcher {
     static func load(selection saved: LaundryShopSelection) async throws -> LaundryShopInventory {
-        try await LaundryDeviceService().fetchInventory(shopID: saved.id, shopName: saved.name)
+        let service = LaundryDeviceService()
+        do {
+            return try await service.fetchWasherStatus(shopID: saved.id, shopName: saved.name)
+        } catch {
+            try Task.checkCancellation()
+            return try await service.fetchInventory(shopID: saved.id, shopName: saved.name)
+        }
     }
 }
 
@@ -311,21 +326,48 @@ private struct LaundryRoomContent: View {
 
     @ViewBuilder
     private func roomContent(inventory: LaundryShopInventory?, isLoading: Bool) -> some View {
-        let idle = inventory?.availableDevices.map { LaundryMachineRef(id: $0.id, name: $0.name) }
+        let machines = inventory.map { ($0.allDevices ?? $0.availableDevices).map { LaundryMachineRef(id: $0.id, name: $0.name) } }
         Section {
-            LaundryRoomHero(name: selection.name, idleCount: idle?.count, totalCount: selection.machineCount,
-                            isLoading: isLoading)
+            LaundryRoomHero(name: selection.name, idleCount: inventory?.availableDevices.count,
+                            totalCount: inventory?.allDevices?.count ?? selection.machineCount, isLoading: isLoading)
                 .task(id: selection.id) { await preferences.backfillMachineCount(for: selection) }
-                .task(id: idle) {
-                    if let idle, preferences.shop?.id == selection.id {
-                        preferences.remember(idle)
+                .task(id: machines) {
+                    if let machines, preferences.shop?.id == selection.id {
+                        preferences.remember(machines)
                     }
                 }
         }
-        if let idle {
-            let idleIDs = Set(idle.map(\.id))
-            LaundryFollowedSection(preferences: preferences, idleIDs: idleIDs)
-            LaundryMachineSections(idle: idle, idleIDs: idleIDs, preferences: preferences)
+        if let inventory, let machines {
+            let states = LaundryMachineState.states(for: inventory)
+            LaundryFollowedSection(preferences: preferences, states: states)
+            LaundryMachineSections(machines: machines, states: states, preferences: preferences)
+        }
+    }
+}
+
+private enum LaundryMachineState: Equatable {
+    case idle, running(String?), stopped, unavailable
+
+    static func states(for inventory: LaundryShopInventory) -> [String: Self] {
+        var result: [String: Self] = [:]
+        for device in inventory.allDevices ?? [] {
+            switch device.workStatus {
+            case 20: result[device.id] = .running(device.expectedEndTime)
+            case 40: result[device.id] = .stopped
+            default: break
+            }
+        }
+        for device in inventory.availableDevices { result[device.id] = .idle }
+        return result
+    }
+
+    var description: Text {
+        switch self {
+        case .idle: Text("空闲")
+        case .running(let time?): Text("使用中，预计 \(time) 结束")
+        case .running(nil): Text("使用中")
+        case .stopped: Text("停用")
+        case .unavailable: Text("暂不可用")
         }
     }
 }
@@ -423,19 +465,20 @@ private struct LaundryCapacityStrip: View {
 
 private struct LaundryFollowedSection: View {
     let preferences: LaundryPreferences
-    let idleIDs: Set<String>
+    let states: [String: LaundryMachineState]
 
     var body: some View {
         let followed = preferences.followedMachines
-        let ordered = followed.filter { idleIDs.contains($0.id) } + followed.filter { !idleIDs.contains($0.id) }
+        let ordered = followed.filter { states[$0.id] == .idle } + followed.filter { states[$0.id] != .idle }
         Section {
             if ordered.isEmpty {
-                Text("轻点下方设备即可关注。灰色表示暂不可用。")
+                Text("轻点设备即可关注。机号下方的时间为预计结束时间。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(ordered) { machine in
-                    let isIdle = idleIDs.contains(machine.id)
+                    let state = states[machine.id] ?? .unavailable
+                    let isIdle = state == .idle
                     HStack(spacing: 12) {
                         Circle()
                             .fill(isIdle ? Color.teal : Color.secondary.opacity(0.35))
@@ -443,7 +486,7 @@ private struct LaundryFollowedSection: View {
                         Text(machine.name)
                             .foregroundStyle(isIdle ? .primary : .secondary)
                         Spacer(minLength: 8)
-                        Text(isIdle ? "空闲" : "暂不可用")
+                        state.description
                             .font(.subheadline.weight(isIdle ? .semibold : .regular))
                             .foregroundStyle(isIdle ? Color.teal : Color.secondary)
                     }
@@ -458,7 +501,7 @@ private struct LaundryFollowedSection: View {
                 Text("关注的洗衣机")
                 Spacer()
                 NavigationLink("管理") {
-                    LaundryFollowManager(preferences: preferences, idleIDs: idleIDs)
+                    LaundryFollowManager(preferences: preferences, states: states)
                 }
                 .font(.subheadline)
             }
@@ -467,15 +510,19 @@ private struct LaundryFollowedSection: View {
 }
 
 private struct LaundryMachineSections: View {
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .title3) private var tileWidth: CGFloat = 40
+    #else
     @ScaledMetric(relativeTo: .title3) private var tileWidth: CGFloat = 60
-    let idle: [LaundryMachineRef]
-    let idleIDs: Set<String>
+    #endif
+    let machines: [LaundryMachineRef]
+    let states: [String: LaundryMachineState]
     let preferences: LaundryPreferences
 
     var body: some View {
-        // The API only reports idle machines. Keep known machines in their original slots.
-        let unavailable = preferences.knownMachines.filter { !idleIDs.contains($0.id) }
-        let groups = LaundryMachineGroup.make((idle + unavailable).sorted { LaundryMachineLabel.precedes($0, $1) })
+        let currentIDs = Set(machines.map(\.id))
+        let unavailable = preferences.knownMachines.filter { !currentIDs.contains($0.id) }
+        let groups = LaundryMachineGroup.make((machines + unavailable).sorted { LaundryMachineLabel.precedes($0, $1) })
         if groups.isEmpty {
             Section("空闲设备") {
                 Text("暂时没有空闲设备，稍后下拉刷新看看。")
@@ -483,25 +530,48 @@ private struct LaundryMachineSections: View {
                     .foregroundStyle(.secondary)
             }
         } else {
+            #if os(macOS)
+            VStack(alignment: .leading, spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 14, alignment: .top)], spacing: 14) {
+                    ForEach(groups) { group in
+                        VStack(spacing: 12) {
+                            groupHeader(group).font(.headline)
+                            tiles(group)
+                        }
+                        .academicCard(padding: 12, radius: 14)
+                    }
+                }
+                Text("轻点设备即可关注或取消关注。").font(.footnote).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 10)
+            #else
             ForEach(groups) { group in
                 Section {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth), spacing: 8)], spacing: 8) {
-                        ForEach(group.machines) { machine in
-                            LaundryMachineTile(machine: machine, preferences: preferences, isIdle: idleIDs.contains(machine.id))
-                        }
-                    }
-                    .padding(.vertical, 6)
+                    tiles(group).padding(.vertical, 6)
                 } header: {
-                    HStack {
-                        Text(group.title)
-                        Spacer()
-                        Text("\(group.machines.count(where: { idleIDs.contains($0.id) })) 台空闲")
-                    }
+                    groupHeader(group)
                 } footer: {
                     if group.id == groups.last?.id {
                         Text("轻点设备即可关注或取消关注。")
                     }
                 }
+            }
+            #endif
+        }
+    }
+
+    private func groupHeader(_ group: LaundryMachineGroup) -> some View {
+        HStack {
+            Text(group.title)
+            Spacer()
+            Text("\(group.machines.count(where: { states[$0.id] == .idle })) 台空闲")
+        }
+    }
+
+    private func tiles(_ group: LaundryMachineGroup) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth), spacing: 8)], spacing: 8) {
+            ForEach(group.machines) { machine in
+                LaundryMachineTile(machine: machine, preferences: preferences, state: states[machine.id] ?? .unavailable)
             }
         }
     }
@@ -517,7 +587,8 @@ private struct LaundryMachineTile: View {
     let machine: LaundryMachineRef
     let preferences: LaundryPreferences
     /// 不可用的设备用淡灰色表示，但仍然显示出来，可以提前关注。
-    let isIdle: Bool
+    let state: LaundryMachineState
+    private var isIdle: Bool { state == .idle }
 
     var body: some View {
         let accent = isIdle ? palette.accent(in: colorScheme, contrast: contrast) : Color.secondary
@@ -535,8 +606,14 @@ private struct LaundryMachineTile: View {
                     .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.6)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(isIdle || contrast == .increased ? .primary : .secondary)
-                if differentiate {
-                    Text(isIdle ? "空闲" : "暂不可用")
+                if case .running(let time?) = state {
+                    Text(verbatim: time)
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .foregroundStyle(.primary)
+                } else if differentiate || state == .stopped || state == .running(nil) {
+                    state.description
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
@@ -568,23 +645,23 @@ private struct LaundryMachineTile: View {
         .accessibilityLabel(machine.name)
         .accessibilityInputLabels([Text(verbatim: machine.name), Text(verbatim: label.shortTitle),
                                    Text("\(label.shortTitle)号洗衣机")])
-        .accessibilityValue(Text("\(isIdle ? Text("空闲") : Text("暂不可用"))，\(followed ? Text("已关注") : Text("未关注"))"))
+        .accessibilityValue(Text("\(state.description)，\(followed ? Text("已关注") : Text("未关注"))"))
         .accessibilityHint(followed ? Text("取消关注") : Text("关注设备"))
     }
 }
 
 private struct LaundryFollowManager: View {
     let preferences: LaundryPreferences
-    let idleIDs: Set<String>
+    let states: [String: LaundryMachineState]
 
     var body: some View {
         let groups = LaundryMachineGroup.make(preferences.knownMachines)
-        List {
+        FiveEggsGroupedPage {
             if groups.isEmpty {
                 ContentUnavailableView(
                     "还没有记录到设备",
                     systemImage: "washer",
-                    description: Text("设备出现在空闲名单后会记录在这里，之后可以随时关注。")
+                    description: Text("查询到设备后，就可以在这里关注。")
                 )
                 .listRowBackground(Color.clear)
             } else {
@@ -593,7 +670,7 @@ private struct LaundryFollowManager: View {
                     Section {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 8)], spacing: 8) {
                             ForEach(group.machines) { machine in
-                                LaundryMachineTile(machine: machine, preferences: preferences, isIdle: idleIDs.contains(machine.id))
+                                LaundryMachineTile(machine: machine, preferences: preferences, state: states[machine.id] ?? .unavailable)
                             }
                         }
                         .padding(.vertical, 6)
@@ -603,7 +680,6 @@ private struct LaundryFollowManager: View {
                 }
             }
         }
-        .fiveEggsGroupedList()
         .navigationTitle("管理关注")
         .fiveEggsInlineTitle()
         .toolbar {
@@ -1264,13 +1340,13 @@ struct LaundryOrders: View {
     @State private var page = 1
 
     var body: some View {
-        List {
+        FiveEggsGroupedPage {
             ToolQuery(query: page, load: { page in try await session.authorized { account in
                 try await LaundryOrderService().fetchOrders(credential: account, page: page)
             } }) { orders in
                 ToolRows(items: orders.items) { order in
                     NavigationLink {
-                        List {
+                        FiveEggsGroupedPage {
                             ToolQuery(query: order.id, load: { id in try await session.authorized {
                                 try await LaundryOrderService().fetchOrderDetail(orderID: id, credential: $0)
                             } }) { snapshot in
@@ -1304,7 +1380,6 @@ struct LaundryOrders: View {
                               next: orders.nextPage.map { next in { page = next } })
             }
         }
-        .fiveEggsGroupedList()
         .navigationTitle("历史订单")
     }
 }

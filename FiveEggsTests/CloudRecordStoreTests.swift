@@ -110,3 +110,75 @@ struct CloudRecordStoreTests {
         #expect(model.customCourseSnapshot()["term"]?["id"]?.meeting == course)
     }
 }
+
+extension CloudRecordStoreTests {
+    @Test func customExamsMigrateMergeAndStayDeleted() async throws {
+        let suite = UUID().uuidString
+        let second = UUID().uuidString
+        let a = try #require(UserDefaults(suiteName: suite))
+        let b = try #require(UserDefaults(suiteName: second))
+        defer {
+            a.removePersistentDomain(forName: suite)
+            b.removePersistentDomain(forName: second)
+        }
+        var old = CustomExam(term: "term", campus: .qingshan)
+        old.name = "英语"
+        old.seat = "74"
+        a.set(try JSONEncoder().encode([old]), forKey: "exams.custom." + AcademicEvent.digest("A"))
+        let first = CustomExamStore(studentID: "A", defaults: a)
+        let other = CustomExamStore(studentID: "A", defaults: b)
+        let records = MemoryRecords()
+        let tasks = CloudSyncTasks(store: records, checkActive: {})
+        var requests = 0
+        other.onLocalChange = { requests += 1 }
+        try await tasks.syncCustomExams(first, recordName: "A")
+        try await tasks.syncCustomExams(other, recordName: "A")
+        #expect(other.entries == [old])
+        #expect(requests == 0)
+        var added = CustomExam(term: "term", campus: .huangjiahu)
+        added.name = "数学"
+        try first.save(added)
+        old.room = "11502"
+        try other.save(old)
+        #expect(requests == 1)
+        try await tasks.syncCustomExams(first, recordName: "A")
+        try await tasks.syncCustomExams(other, recordName: "A")
+        #expect(other.entries.count == 2)
+        #expect(other.entries.contains(old))
+        try other.save(old, deleting: true)
+        try await tasks.syncCustomExams(other, recordName: "A")
+        try await tasks.syncCustomExams(first, recordName: "A")
+        #expect(first.entries == [added])
+        let restored = CustomExamStore(studentID: "A", defaults: a)
+        #expect(restored.snapshot == other.snapshot)
+        let isolated = CustomExamStore(studentID: "B", defaults: a)
+        try await tasks.syncCustomExams(isolated, recordName: "B")
+        #expect(isolated.entries.isEmpty)
+        #expect(records.records.count == 1)
+    }
+
+    @Test func customExamsRespectCancellationAndInFlightEdits() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let records = MemoryRecords()
+        let local = CustomExamStore(studentID: "A", defaults: defaults)
+        let remote = CustomExamStore(studentID: "A", defaults: defaults)
+        var exam = CustomExam(term: "term", campus: .qingshan)
+        exam.name = "英语"
+        var active = true
+        let tasks = CloudSyncTasks(store: records) { if !active { throw CancellationError() } }
+        try remote.save(exam)
+        try await tasks.syncCustomExams(remote, recordName: "A")
+        records.beforeReturn = { active = false }
+        await #expect(throws: CancellationError.self) {
+            try await tasks.syncCustomExams(local, recordName: "A")
+        }
+        #expect(local.entries.isEmpty)
+        active = true
+        records.beforeReturn = { try local.save(exam, deleting: true) }
+        try await tasks.syncCustomExams(local, recordName: "A")
+        #expect(local.entries.isEmpty)
+        #expect(local.snapshot.count == 1)
+    }
+}

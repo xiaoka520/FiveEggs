@@ -84,7 +84,7 @@ struct WeLearnSignIn: View {
             if step != .smsRequired {
                 LearningCredentials(
                     accountLabel: "外教社邮箱或手机号",
-                    detail: "开启同步后，账号和密码会存入 iCloud 钥匙串。",
+                    detail: "启用学习平台账密同步后，已保存的续登密码会通过 iCloud 钥匙串同步。",
                     account: $account, password: $password,
                     automaticLogin: $automaticLogin, accountLocked: step != nil
                 )

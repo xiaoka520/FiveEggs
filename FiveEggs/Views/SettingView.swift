@@ -49,15 +49,13 @@ struct SettingView: View {
     @AppStorage(CampusNetworkPreference.silentLoginKey) private var silentLogin = CampusNetworkPreference.SilentLogin.automatic
     @AppStorage(VerificationPreference.storageKey) private var verificationPreference = VerificationPreference.sms
     #if os(iOS)
+    @AppStorage(PhoneOrientation.storageKey) private var autoRotation = false
     @AppStorage(LaundryLiveActivities.autoStartKey) private var autoStartLiveActivity = true
     #endif
 
     @State private var credentialAvailability: (studentID: String, hasPasskey: Bool, hasOTP: Bool)?
     @State private var learningLogin: CampusTool?
     @State private var showConsent = false
-    @State private var manualAfterConsent = false
-    @State private var automaticLogin = false
-    @State private var loginFailed = false
 
     @State private var credentialRevision = 0
 
@@ -149,7 +147,7 @@ struct SettingView: View {
             if review != nil || learningCampus != nil {
                 LearningAccountSection(
                     campus: learningCampus, review: review, login: $learningLogin,
-                    showConsent: $showConsent, automaticLogin: $automaticLogin, loginFailed: $loginFailed
+                    showConsent: $showConsent
                 )
                     .id(learningCampus.map(ObjectIdentifier.init))
             }
@@ -161,6 +159,12 @@ struct SettingView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                #if os(iOS)
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Toggle("自动旋转", isOn: $autoRotation)
+                        .onChange(of: autoRotation) { PhoneOrientation.update() }
+                }
+                #endif
             }
 
             Section("主题配色") {
@@ -218,6 +222,14 @@ struct SettingView: View {
 
                 if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *) {
                     Toggle("\"上课中\"使用 HDR", isOn: syncedPreference($currentCourseHDR, field: .currentCourseHDR))
+                }
+                if review == nil, let session = FiveEggsRuntime.shared.session,
+                   session.student.studentID == studentID {
+                    NavigationLink {
+                        CalendarSettingsView(sync: session.calendarSync)
+                    } label: {
+                        Label("系统日历", systemImage: "calendar.badge.plus")
+                    }
                 }
             } header: {
                 Text("课表")
@@ -279,7 +291,7 @@ struct SettingView: View {
             } else if let cloudSync {
                 Section {
                     NavigationLink {
-                        CloudSyncSettingsView(sync: cloudSync, studentID: studentID, pta: learningCampus?.pta, educg: learningCampus?.educg)
+                        CloudSyncSettingsView(sync: cloudSync, studentID: studentID, campus: learningCampus)
                             .onDisappear { credentialRevision += 1 }
                     } label: {
                         Label("iCloud 同步", systemImage: "icloud")
@@ -300,39 +312,11 @@ struct SettingView: View {
         }
         .fiveEggsSettingsForm()
         // Keep presentation independent of Form rows changing as platforms finish signing in.
-        .sheet(isPresented: $showConsent, onDismiss: {
-            LearningLoginRetry.log("zhihuishu", "consentSheetDismissed")
-            if manualAfterConsent {
-                manualAfterConsent = false
-                learningLogin = .zhihuishu
-            }
-        }) {
+        .sheet(isPresented: $showConsent) {
             ZhihuishuConsentSheet {
-                guard let campus = learningCampus else { return }
-                campus.zhihuishu.grantAutomaticLogin()
                 showConsent = false
-                automaticLogin = true
-            } onCancel: { showConsent = false } onManual: {
-                manualAfterConsent = true
-                showConsent = false
-            }
-            .onAppear { LearningLoginRetry.log("zhihuishu", "consentSheetPresented") }
-        }
-        .task(id: automaticLogin) {
-            guard automaticLogin, let campus = learningCampus else { return }
-            defer { automaticLogin = false }
-            do {
-                guard let password = try campus.teachingPasswordForZhihuishuAfterConsent() else {
-                    loginFailed = true
-                    return
-                }
-                try await campus.zhihuishu.signInWithConsent(password: password)
-            } catch {
-                if !Task.isCancelled {
-                    LearningLoginRetry.log("zhihuishu", "consentLoginFailed", error: error)
-                    loginFailed = true
-                }
-            }
+                learningCampus?.zhihuishu.connect()
+            } onCancel: { showConsent = false }
         }
         .sheet(item: $learningLogin) { platform in
             if let campus = learningCampus {
@@ -341,7 +325,6 @@ struct SettingView: View {
                     case .pta: PTASignIn(session: campus.pta)
                     case .educg: EducgSignIn(session: campus.educg)
                     case .weLearn: WeLearnSignIn(session: campus.weLearn)
-                    case .zhihuishu: ZhihuishuSignIn(session: campus.zhihuishu)
                     default: EmptyView()
                     }
                 }
@@ -351,14 +334,10 @@ struct SettingView: View {
             }
         }
         .onChange(of: learningCampus.map(ObjectIdentifier.init)) { _, _ in
-            manualAfterConsent = false
             showConsent = false
-            automaticLogin = false
-            loginFailed = false
             learningLogin = nil
         }
         .navigationTitle("设置")
-        .fiveEggsInlineTitle()
     }
 }
 
@@ -383,6 +362,7 @@ private struct PalettePresetList: View {
             .accessibilityAddTraits(selection == preset ? .isSelected : [])
         }
         .fiveEggsGroupedList()
+        .desktopToolWidth()
         .navigationTitle("双色预设")
         .fiveEggsInlineTitle()
     }

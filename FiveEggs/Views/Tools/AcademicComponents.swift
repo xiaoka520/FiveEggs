@@ -124,6 +124,21 @@ enum AcademicTone: Hashable {
 // MARK: - 页面与卡片
 
 extension View {
+    @ViewBuilder
+    func academicColumns(_ twoColumns: Binding<Bool>) -> some View {
+        #if os(iOS) || os(macOS)
+        onGeometryChange(for: Bool.self) { $0.size.width >= 700 } action: { wide in
+            #if os(iOS)
+            twoColumns.wrappedValue = wide && UIDevice.current.userInterfaceIdiom == .pad
+            #else
+            twoColumns.wrappedValue = wide
+            #endif
+        }
+        #else
+        self
+        #endif
+    }
+
     /// 教务页面统一的底色
     func academicPage() -> some View {
         background(AppPaletteBackground())
@@ -160,6 +175,12 @@ private struct AcademicCardModifier: ViewModifier {
                                 ))
                         }
                     }
+                    #if os(macOS)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.09))
+                    }
+                    #endif
             }
     }
 }
@@ -663,10 +684,13 @@ struct AcademicDetailPage<Header: View>: View {
                 }
             }
             .padding(16)
+            .desktopToolWidth()
         }
         .academicPage()
         .navigationTitle(title)
+        #if !os(macOS)
         .fiveEggsInlineTitle()
+        #endif
     }
 }
 

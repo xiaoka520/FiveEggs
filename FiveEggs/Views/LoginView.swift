@@ -57,11 +57,7 @@ struct LoginView: View {
     @State private var phoneNumber = ""
     @State private var smsCode = ""
     @FocusState private var focusedField: LoginField?
-    @AppStorage("hasAcceptedLoginAgreements") private var hasAcceptedAgreements = false
-    /// The policy revision the user last agreed to. Bump `LegalDocument.privacyVersion` when a
-    /// change needs fresh notice or consent: `hasAcceptedAgreements` alone cannot tell a
-    /// first-time acceptance from one given to an older text.
-    @AppStorage("acceptedPrivacyVersion") private var acceptedPrivacyVersion = ""
+    @AppStorage(LegalDocument.acceptanceKey) private var acceptedRevisions = ""
     @State private var agreesToPolicies = false
     @State private var agreementPage: AgreementPage?
     @State private var showsPasswordRecovery = false
@@ -73,9 +69,8 @@ struct LoginView: View {
         var id: Self { self }
     }
 
-    /// An earlier acceptance stays valid until the policy version changes.
     private var hasAcceptedCurrentAgreements: Bool {
-        hasAcceptedAgreements && acceptedPrivacyVersion == LegalDocument.privacyVersion
+        acceptedRevisions == LegalDocument.revisions
     }
 
     private var canProceedWithAgreement: Bool {
@@ -286,8 +281,7 @@ struct LoginView: View {
     }
 
     private func recordAgreementAcceptance() {
-        hasAcceptedAgreements = true
-        acceptedPrivacyVersion = LegalDocument.privacyVersion
+        acceptedRevisions = LegalDocument.revisions
     }
 
     private var helpButtons: some View {
@@ -1119,8 +1113,16 @@ private struct ReviewDemoView: View {
         #endif
         .environment(review)
         .defaultAppStorage(review.defaults)
-        .onAppear { FiveEggsRuntime.shared.beginReviewDemo(timetable: timetable) }
+        .onAppear {
+            #if os(iOS)
+            PhoneOrientation.demoDefaults = review.defaults
+            #endif
+            FiveEggsRuntime.shared.beginReviewDemo(timetable: timetable)
+        }
         .onDisappear {
+            #if os(iOS)
+            PhoneOrientation.demoDefaults = nil
+            #endif
             FiveEggsRuntime.shared.endReviewDemo()
             review.finish()
         }

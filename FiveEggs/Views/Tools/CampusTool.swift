@@ -2,7 +2,7 @@ import SwiftUI
 
 /// These identifiers are also the values pushed by the tools navigation stack.
 enum CampusTool: String, CaseIterable, Identifiable {
-    case grades, exams, credits, training, secondClass, chaoxing, zhihuishu, weLearn, educg, pta
+    case grades, exams, credits, training, secondClass, evaluation, chaoxing, zhihuishu, weLearn, educg, pta
     case shuttle, library, notices, laundry
 
     var id: Self { self }
@@ -21,7 +21,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
 
     var category: Category {
         switch self {
-        case .grades, .exams, .credits, .training, .secondClass, .chaoxing, .zhihuishu, .weLearn, .educg, .pta: .academics
+        case .grades, .exams, .credits, .training, .secondClass, .evaluation, .chaoxing, .zhihuishu, .weLearn, .educg, .pta: .academics
         case .shuttle, .library: .services
         case .notices, .laundry: .life
         }
@@ -34,7 +34,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
         allCases.filter { tool in
             switch tool {
             case .shuttle: (signedIn || demo) && shuttle
-            case .notices: notices
+            case .notices: (signedIn || demo) && notices
             case .laundry: true
             default: signedIn || demo
             }
@@ -53,6 +53,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
         case .credits: "学分进度"
         case .training: "培养方案"
         case .secondClass: "第二课堂"
+        case .evaluation: "学生评价"
         case .library: "图书馆"
         case .shuttle: "校车时刻"
         case .notices: "学校通知"
@@ -60,21 +61,23 @@ enum CampusTool: String, CaseIterable, Identifiable {
         }
     }
 
-    var inputLabels: [Text] {
-        let name = Text(title)
+    var aliases: [LocalizedStringResource] {
         switch self {
-        case .grades: return [name, Text("成绩"), Text("查成绩")]
-        case .exams: return [name, Text("考试")]
-        case .credits: return [name, Text("学分")]
-        case .chaoxing: return [name, Text("超星"), Text("学习通")]
-        case .educg: return [name, Text("Educg")]
-        case .pta: return [name, Text("拼题啊")]
-        case .shuttle: return [name, Text("校车")]
-        case .notices: return [name, Text("通知")]
-        case .laundry: return [name, Text("洗衣机"), Text("饮水"), Text("洗衣")]
-        default: return [name]
+        case .evaluation: return ["评教"]
+        case .grades: return ["成绩", "查成绩"]
+        case .exams: return ["考试"]
+        case .credits: return ["学分"]
+        case .chaoxing: return ["超星", "学习通"]
+        case .educg: return ["Educg"]
+        case .pta: return ["拼题A"]
+        case .shuttle: return ["校车"]
+        case .notices: return ["通知"]
+        case .laundry: return ["洗衣机", "饮水", "洗衣"]
+        default: return []
         }
     }
+
+    var inputLabels: [Text] { ([title] + aliases).map { Text($0) } }
 
     var usesMiniCard: Bool { self == .chaoxing || self == .zhihuishu || self == .weLearn || self == .educg || self == .pta }
 }

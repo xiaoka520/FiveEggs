@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import WUSTFoundation
 
-/// Sessions can sync through Keychain. Course results and login consent stay local.
+/// Sessions can sync through Keychain. Course results stay local.
 @MainActor @Observable
 final class ZhihuishuSession {
     let studentID: String
@@ -16,7 +16,7 @@ final class ZhihuishuSession {
     private(set) var loginFailure: String?
     @ObservationIgnored let loginRetry = LearningLoginRetry(platform: "zhihuishu")
     private(set) var storageFailure = false
-    private var client: ZhihuishuClient?
+    private var client: ZhihuishuSchoolSession?
     var isSignedIn: Bool { client != nil && !needsLogin }
     // Opening the page during login upgrades that same request to include tasks.
     @ObservationIgnored private var fetchedAt: Date?
@@ -25,7 +25,7 @@ final class ZhihuishuSession {
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var savedSnapshot: ZhihuishuSessionSnapshot?
     @ObservationIgnored private var snapshotPending = false
-    @ObservationIgnored private var passwordProvider: (@MainActor () throws -> String?)?
+    @ObservationIgnored private var schoolLogin: (@MainActor () async throws -> ZhihuishuSchoolSession?)?
     @ObservationIgnored private let store: ZhihuishuStore
 
     init(studentID: String) {
@@ -37,10 +37,36 @@ final class ZhihuishuSession {
 
     var sync: LearningSync { LearningSync(studentID: studentID) }
 
-    func prepareLogin(password: @escaping @MainActor () throws -> String?) {
-        guard !closed, !loading, client == nil else { return }
-        passwordProvider = password
+    func prepareLogin(using login: @escaping @MainActor () async throws -> ZhihuishuSchoolSession?) {
+        guard !closed else { return }
+        schoolLogin = login
+        guard !loading, client == nil else { return }
         start()
+    }
+
+    func reloadSyncedLogin() {
+        guard sync.enabled, !closed, !loading else { return }
+        do {
+            if try store.access.isRevoked() {
+                if client != nil || savedSnapshot != nil { resetAfterRevocation() }
+                return
+            }
+            if let savedSnapshot, try !store.matches(savedSnapshot) {
+                client = nil
+                self.savedSnapshot = nil
+                clearTasks()
+            }
+            if client == nil, try store.snapshot() != nil || allowsAutomaticLogin { start() }
+        } catch { storageFailure = true }
+    }
+
+    // The remote device owns the Keychain change. Discard only this process's state.
+    private func resetAfterRevocation() {
+        client = nil
+        savedSnapshot = nil
+        snapshotPending = false
+        needsLogin = true
+        clearTasks()
     }
 
     func preload() async {
@@ -69,51 +95,18 @@ final class ZhihuishuSession {
     func grantAutomaticLogin() {
         guard !closed else { return }
         // A restore can start while the consent sheet is already visible.
-        store.allowsAutomaticLogin = true
+        do { try store.access.setPermission(true) }
+        catch { storageFailure = true; return }
         LearningLoginRetry.log("zhihuishu", "consentGranted")
         if !loading, client == nil { needsLogin = true }
     }
 
-    #if os(iOS) || os(macOS)
-    func signInWithConsent(password: String) async throws {
-        if let request {
-            await request.value
-            try Task.checkCancellation()
-            // Avoid repeating an automatic attempt that just failed.
-            guard loginFailure == nil else { return }
-        }
-        guard allowsAutomaticLogin, needsLogin, !closed, !loading, client == nil else { return }
-        let candidate = try ZhihuishuClient(studentID: studentID)
-        LearningLoginRetry.log("zhihuishu", "passwordLoginStarted")
-        try await candidate.loginAutomatically(password: password, hasAcceptedTerms: true)
-        try Task.checkCancellation()
-        guard !closed, allowsAutomaticLogin, needsLogin, !loading else { await candidate.logout(); return }
-        signedIn(candidate)
-    }
-    #endif
-
-    func signedIn(_ candidate: ZhihuishuClient, password: String? = nil, automaticLogin: Bool = false) {
-        guard !closed, candidate.studentID == studentID, !loading else {
-            Task { await candidate.logout() }
-            return
-        }
-        client = candidate
-        snapshotPending = true
+    func connect() {
+        grantAutomaticLogin()
+        guard !closed, !loading, client == nil else { return }
         needsLogin = false
-        if ProcessInfo.processInfo.isLowPowerModeEnabled { start() }
-        else { refresh() }
-        if let password {
-            store.allowsAutomaticLogin = automaticLogin
-            LearningLoginRetry.log("zhihuishu", automaticLogin ? "manualConsentGranted" : "manualConsentRevoked")
-            do {
-                try sync.setLocalLogin(.zhihuishu, account: studentID, password: automaticLogin ? password : nil)
-                try sync.save(.zhihuishu, account: studentID, password: password)
-            }
-            catch {
-                LearningLoginRetry.log("zhihuishu", "storageFailed", error: error)
-                storageFailure = true
-            }
-        }
+        tasksRequested = !ProcessInfo.processInfo.isLowPowerModeEnabled
+        start()
     }
 
     func refresh() {
@@ -123,21 +116,20 @@ final class ZhihuishuSession {
         if !loading { start() }
     }
 
-    private func automaticLogin() async throws -> ZhihuishuClient? {
-        #if os(iOS) || os(macOS)
+    private func automaticLogin() async throws -> ZhihuishuSchoolSession? {
         try Task.checkCancellation()
         guard allowsAutomaticLogin else {
             LearningLoginRetry.log("zhihuishu", "consentMissing")
             return nil
         }
-        guard let secret = try passwordProvider?(), !secret.isEmpty else {
-            LearningLoginRetry.log("zhihuishu", "passwordUnavailable")
-            return nil
-        }
-        let candidate = try ZhihuishuClient(studentID: studentID)
+        let candidate: ZhihuishuSchoolSession
         do {
-            LearningLoginRetry.log("zhihuishu", "passwordLoginStarted")
-            try await candidate.loginAutomatically(password: secret, hasAcceptedTerms: true)
+            guard let result = try await schoolLogin?() else { return nil }
+            guard result.studentID == studentID else {
+                await result.logout()
+                throw ZhihuishuLoginError.additionalVerificationRequired
+            }
+            candidate = result
         } catch let error as URLError {
             throw error
         } catch {
@@ -149,14 +141,15 @@ final class ZhihuishuSession {
         try Task.checkCancellation()
         guard allowsAutomaticLogin else { return nil }
         return candidate
-        #else
-        return nil
-        #endif
     }
 
-    private func saveSession(_ candidate: ZhihuishuClient, renewing: Bool) async throws {
+    private func saveSession(_ candidate: ZhihuishuSchoolSession, renewing: Bool) async throws {
         let snapshot = try await candidate.sessionSnapshot()
         try Task.checkCancellation()
+        if try store.access.isRevoked() {
+            resetAfterRevocation()
+            return
+        }
         if renewing && sync.enabled {
             let unchanged = try savedSnapshot == nil ? store.snapshot() == nil : store.matches(savedSnapshot)
             guard unchanged else {
@@ -196,29 +189,36 @@ final class ZhihuishuSession {
                 }
             }
             do {
+                if try store.access.isRevoked() {
+                    resetAfterRevocation()
+                    return
+                }
                 if sync.enabled, let savedSnapshot, try !store.matches(savedSnapshot) {
                     client = nil
                     self.savedSnapshot = nil
                 }
                 if client == nil, let snapshot = try store.snapshot(), snapshot.studentID == studentID {
                     savedSnapshot = snapshot
-                    let candidate = try ZhihuishuClient(studentID: studentID)
                     LearningLoginRetry.log("zhihuishu", "snapshotRestoreStarted")
-                    let restored = try await candidate.restoreSession(snapshot)
+                    let restored = try await WUSTLoginClient.restoreZhihuishuSession(snapshot, studentID: studentID)
                     try Task.checkCancellation()
-                    LearningLoginRetry.log("zhihuishu", restored ? "snapshotRestored" : "snapshotExpired")
-                    if restored { client = candidate }
+                    if try store.access.isRevoked() {
+                        resetAfterRevocation()
+                        return
+                    }
+                    LearningLoginRetry.log("zhihuishu", restored != nil ? "snapshotRestored" : "snapshotExpired")
+                    if let restored { client = restored }
                     else { discardSession(explicit: false) }
                 }
-                let needsPassword = client == nil
-                if needsPassword {
+                let needsSSO = client == nil
+                if needsSSO {
                     client = try await automaticLogin()
                     snapshotPending = client != nil
                 }
                 guard let client else { needsLogin = true; return }
                 needsLogin = false
                 let newLogin = snapshotPending
-                if snapshotPending { try await saveSession(client, renewing: needsPassword) }
+                if snapshotPending { try await saveSession(client, renewing: needsSSO) }
                 guard self.client != nil, tasksRequested else { return }
                 let result: ZhihuishuCourseTasks
                 do {
@@ -227,7 +227,7 @@ final class ZhihuishuSession {
                     LearningLoginRetry.log("zhihuishu", "verificationRequired")
                     try Task.checkCancellation()
                     // A fresh login asking for verification needs the user. Do not loop.
-                    guard !newLogin, !needsPassword,
+                    guard !newLogin, !needsSSO,
                           try !sync.enabled || store.matches(savedSnapshot),
                           let renewed = try await automaticLogin() else {
                         throw ZhihuishuLoginError.additionalVerificationRequired
@@ -294,9 +294,10 @@ final class ZhihuishuSession {
 
     private func revokeAutomaticLogin() {
         LearningLoginRetry.log("zhihuishu", "consentRevoked")
-        store.allowsAutomaticLogin = false
-        do { try sync.setLocalLogin(.zhihuishu, account: studentID, password: nil) }
-        catch {
+        do {
+            try store.access.setPermission(false)
+            try sync.removeLegacyZhihuishuLocalPassword()
+        } catch {
             LearningLoginRetry.log("zhihuishu", "storageFailed", error: error)
             storageFailure = true
         }
@@ -304,10 +305,10 @@ final class ZhihuishuSession {
 
     func signOut() {
         LearningLoginRetry.log("zhihuishu", "signOut")
-        revokeAutomaticLogin()
         clearTasks()
+        revokeAutomaticLogin()
         invalidateSession(explicit: true)
-        do { try sync.deletePassword(.zhihuishu) } catch {
+        do { try sync.removeLegacyZhihuishuCloudPasswordIfEnabled() } catch {
             LearningLoginRetry.log("zhihuishu", "storageFailed", error: error)
             storageFailure = true
         }
@@ -332,9 +333,9 @@ final class ZhihuishuSession {
     func close(preservingConsent: Bool = false, preservingSnapshot: Bool = false) {
         LearningLoginRetry.log("zhihuishu", preservingConsent ? "closeKeepingConsent" : "closeRevokingConsent")
         closed = true
-        passwordProvider = nil
+        schoolLogin = nil
         if preservingSnapshot || sync.enabled {
-            if !preservingConsent { revokeAutomaticLogin() }
+            if !preservingConsent && !sync.syncsRenewal { revokeAutomaticLogin() }
             if !preservingSnapshot { clearTasks() }
             stopRefresh()
             if let client { Task { await client.logout() } }
@@ -352,13 +353,12 @@ struct ZhihuishuStore {
     let studentID: String
     private var identity: Data { Data("zhihuishu.tasks.\(studentID)".utf8) }
     private var hash: String { SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined() }
-    private var consentKey: String { "zhihuishu.savedPasswordConsent.v1." + hash }
+    fileprivate var access: SchoolLearningAccess {
+        SchoolLearningAccess(platform: .zhihuishu, studentID: studentID)
+    }
     var allowsAutomaticLogin: Bool {
-        get { UserDefaults.standard.bool(forKey: consentKey) }
-        nonmutating set {
-            if newValue { UserDefaults.standard.set(true, forKey: consentKey) }
-            else { UserDefaults.standard.removeObject(forKey: consentKey) }
-        }
+        get { access.allowsAutomaticLogin }
+        nonmutating set { access.allowsAutomaticLogin = newValue }
     }
 
     private var file: URL {
@@ -366,7 +366,7 @@ struct ZhihuishuStore {
     }
 
     private var sessions: LearningSessionStore<ZhihuishuSessionSnapshot> {
-        LearningSessionStore(service: "zhihuishu", studentID: studentID)
+        access.sessions()
     }
 
     func snapshot() throws -> ZhihuishuSessionSnapshot? { try sessions.snapshot() }

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>用于在「五颗蛋课表」中添加课程和考试，并更新或移除已同步的日程。</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

@@ -82,19 +82,7 @@ struct CampusToolsHome: View {
         guard let campus, !editing else { return items }
         // Stable sorting keeps the saved order for ties and undated platforms.
         return items.map { tool -> (tool: CampusTool, due: Date) in
-            let dates: [Date]
-            switch tool {
-            case .chaoxing: dates = campus.chaoxingTasks.deadlines ?? []
-            case .zhihuishu: dates = campus.zhihuishu.tasks?.compactMap(\.deadline) ?? []
-            case .weLearn: dates = campus.weLearn.tasks?.compactMap(\.deadline) ?? []
-            case .educg: dates = campus.educg.entry?.tasks.map(\.deadline) ?? []
-            case .pta:
-                dates = campus.pta.entry?.rows.compactMap {
-                    $0.status(at: now) == .closed ? nil : ($0.submitDeadline ?? $0.deadline)
-                } ?? []
-            default: dates = []
-            }
-            return (tool, dates.lazy.filter { $0 > now }.min() ?? .distantFuture)
+            (tool, campus.upcomingDeadlines(for: tool, now: now).min() ?? .distantFuture)
         }.sorted { $0.due < $1.due }.map(\.tool)
     }
 
@@ -111,6 +99,13 @@ struct CampusToolsHome: View {
                         toolGrid(shortcuts, columns: columns)
                             .accessibilityIdentifier("tools.platforms")
                     } else if !shortcuts.isEmpty {
+                        #if os(macOS)
+                        let available = min(geometry.size.width, 1050) - 44
+                        let count = min(shortcuts.count, max(1, Int((available + 14) / 150)))
+                        let platformColumns = Array(repeating: GridItem(.flexible(maximum: 200), spacing: 14), count: count)
+                        toolGrid(shortcuts, columns: platformColumns)
+                            .accessibilityIdentifier("tools.platforms")
+                        #else
                         ScrollView(.horizontal) {
                             reorderable(shortcuts) {
                                 HStack(spacing: 12) {
@@ -145,20 +140,23 @@ struct CampusToolsHome: View {
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         .padding(.horizontal, -22)
                         .accessibilityIdentifier("tools.platforms")
+                        #endif
                     }
-                    ForEach(CampusTool.Category.allCases, id: \.self) { group in
-                        let items = order.visible(tools, in: group)
-                        if !items.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(group.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 4)
-                                    .accessibilityAddTraits(.isHeader)
-                                toolGrid(items, columns: columns)
-                            }
+                    #if os(macOS)
+                    if geometry.size.width >= 720 && type <= .xLarge {
+                        let academicCount = geometry.size.width >= 980 ? 6 : 3
+                        category(.academics, order: order, columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: academicCount))
+                        let pair = Array(repeating: GridItem(.flexible(), spacing: 14), count: 2)
+                        HStack(alignment: .top, spacing: 14) {
+                            category(.services, order: order, columns: pair)
+                            category(.life, order: order, columns: pair)
                         }
+                    } else {
+                        categories(order: order, columns: columns)
                     }
+                    #else
+                    categories(order: order, columns: columns)
+                    #endif
                 }
                 .onChange(of: geometry.size.width) { drag = nil }
                 .padding(.horizontal, 22)
@@ -203,9 +201,30 @@ struct CampusToolsHome: View {
         return 0
     }
 
+    private func categories(order: ToolOrder, columns: [GridItem]) -> some View {
+        ForEach(CampusTool.Category.allCases, id: \.self) { group in
+            category(group, order: order, columns: columns)
+        }
+    }
+
+    @ViewBuilder
+    private func category(_ group: CampusTool.Category, order: ToolOrder, columns: [GridItem]) -> some View {
+        let items = order.visible(tools, in: group)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(group.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+                    .accessibilityAddTraits(.isHeader)
+                toolGrid(items, columns: columns)
+            }
+        }
+    }
+
     private func toolGrid(_ items: [CampusTool], columns: [GridItem]) -> some View {
         reorderable(items) {
-            LazyVGrid(columns: columns, spacing: 14) {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                 ForEach(items) { tool in toolLink(tool, in: items) }
             }
         }
@@ -387,6 +406,7 @@ private struct CampusToolCard: View {
         case .credits: ("chart.pie.fill", .green)
         case .training: ("list.clipboard.fill", .orange)
         case .secondClass: ("star.bubble.fill", .pink)
+        case .evaluation: ("checklist", .teal)
         case .library: ("books.vertical.fill", .indigo)
         case .shuttle: ("bus.fill", .yellow)
         case .notices: ("megaphone.fill", .red)
@@ -441,12 +461,21 @@ private struct CampusToolCard: View {
             icon(size: iconSize * 0.82)
             Text(tool.title)
                 .font(.subheadline.weight(.medium))
+                #if os(macOS)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                #else
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: true)
+                #endif
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+        #if os(macOS)
+        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+        #else
         .frame(minWidth: 150, minHeight: 46, alignment: .leading)
+        #endif
         .background { cardBackground(shape) }
         .contentShape(shape)
     }
@@ -533,5 +562,24 @@ private struct ToolWiggle: ViewModifier {
             let time = context.date.timeIntervalSinceReferenceDate
             content.rotationEffect(.degrees(active ? 0.95 * sin(time * 22 + phase) : 0))
         }
+    }
+}
+
+
+extension CampusSession {
+    func upcomingDeadlines(for tool: CampusTool, now: Date) -> [Date] {
+        let dates: [Date]
+        switch tool {
+        case .chaoxing: dates = chaoxingTasks.deadlines ?? []
+        case .zhihuishu: dates = zhihuishu.tasks?.compactMap(\.deadline) ?? []
+        case .weLearn: dates = weLearn.tasks?.compactMap(\.deadline) ?? []
+        case .educg: dates = educg.entry?.tasks.map(\.deadline) ?? []
+        case .pta:
+            dates = pta.entry?.rows.compactMap {
+                $0.status(at: now) == .closed ? nil : ($0.submitDeadline ?? $0.deadline)
+            } ?? []
+        default: return []
+        }
+        return dates.filter { $0 > now }
     }
 }

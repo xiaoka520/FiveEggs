@@ -30,6 +30,7 @@ struct ReviewCloudSettingsView: View {
                 Section("同步内容") {
                     Toggle("学校课表与教学日历", isOn: $review.cloudTimetable)
                     Toggle("自定义课程", isOn: $review.cloudCustomCourses)
+                    Toggle("自定义考试", isOn: $review.cloudCustomExams)
                     Toggle("设置", isOn: $review.cloudPreferences)
                     Toggle("缓存内容", isOn: $review.cloudCaches)
                     #if os(iOS)
@@ -121,7 +122,7 @@ struct ReviewGuideView: View {
                     Text("安全令牌（OTP）支持演示配置、验证和删除，不保存真实种子。")
                 }
                 Section("设置与退出") {
-                    Text("我 → 设置 → iCloud 同步：可以分别切换学校课表与教学日历、自定义课程、通行密钥和安全令牌。开关和同步结果仅用于演示。")
+                    Text("我 → 设置 → iCloud 同步：可以分别切换学校课表与教学日历、自定义课程、自定义考试、通行密钥和安全令牌。开关和同步结果仅用于演示。")
                     Text("外观、默认验证码方式、静默登录、网络和缓存设置均可体验。小组件和实时活动可显示演示数据。")
                     Text("在「我」页面点击「退出登录」并确认，即可返回登录页并清除本次演示设置。正常校园服务仍需自己的学校账号。")
                 }

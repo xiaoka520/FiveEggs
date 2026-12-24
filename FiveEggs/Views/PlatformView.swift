@@ -77,6 +77,15 @@ extension Color {
 
 extension View {
     @ViewBuilder
+    func desktopToolWidth(_ width: CGFloat = 760) -> some View {
+        #if os(macOS)
+        frame(maxWidth: width).frame(maxWidth: .infinity)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func fiveEggsGroupedList() -> some View {
         #if os(macOS)
         listStyle(.inset).fiveEggsListBackground()
@@ -117,5 +126,21 @@ struct AccessibleDetailLayout: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
         }
+    }
+}
+
+/// Mac 的普通列表没有 iOS 分组卡片和内容宽度限制。
+struct FiveEggsGroupedPage<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        #if os(macOS)
+        Form { content() }
+            .fiveEggsSettingsForm()
+            .background(AppPaletteBackground())
+        #else
+        List { content() }
+            .fiveEggsGroupedList()
+        #endif
     }
 }

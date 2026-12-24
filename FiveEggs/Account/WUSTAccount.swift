@@ -148,14 +148,14 @@ final class WUSTAccount {
         // Synced items belong to the other account across all its devices.
         for previous in previousAccounts {
             let previousSync = LearningSync(studentID: previous.studentID)
-            try? previousSync.setLocalLogin(.welearn, account: "", password: nil)
-            try? previousSync.setLocalLogin(.zhihuishu, account: "", password: nil)
-            try? previousSync.setLocalLogin(.pta, account: "", password: nil)
+            try? previousSync.clearDeviceLogin(.welearn)
+            try? previousSync.removeLegacyZhihuishuLocalPassword()
+            try? previousSync.clearDeviceLogin(.pta)
             try? PTATaskCache(studentID: previous.studentID).clear()
             if !previousSync.syncsPTA { try? PTASessionStore(studentID: previous.studentID).remove() }
             let educg = EducgSessionStore(studentID: previous.studentID)
             if LearningSync(studentID: previous.studentID).syncsEducg {
-                try? educg.revokeRenewal()
+                try? previousSync.clearDeviceLogin(.educg)
             } else {
                 try? educg.remove()
             }

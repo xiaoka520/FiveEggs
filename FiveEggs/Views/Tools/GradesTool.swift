@@ -40,6 +40,7 @@ struct GradesTool: View {
                 AcademicToggleChip(title: "只看最好成绩", isOn: $bestOnly)
                 AcademicToggleChip(title: "包含补重", isOn: $includesRetakes)
             }
+            .desktopToolWidth(1040)
             ScrollView {
                 CachedToolQuery(key: "grades.results", query: GradeQuery(
                     termID: term.isEmpty ? nil : term, courseNatureID: nature.isEmpty ? nil : nature,
@@ -57,6 +58,7 @@ struct GradesTool: View {
                     GradeBoard(entries: entries, isDemo: campus == nil)
                 }
                 .padding(16)
+                .desktopToolWidth(1040)
             }
         }
         .academicPage()
@@ -70,7 +72,9 @@ struct GradesTool: View {
             }
         }
         .navigationTitle("课程成绩")
+        #if !os(macOS)
         .fiveEggsInlineTitle()
+        #endif
     }
 }
 
@@ -300,7 +304,7 @@ private enum GradePointTable {
 
 private struct GradeBoard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var widePad = false
+    @State private var twoColumns = false
     let entries: [GradeEntry]
     let isDemo: Bool
 
@@ -315,16 +319,10 @@ private struct GradeBoard: View {
             LazyVStack(alignment: .leading, spacing: 24) {
                 GradeOverview(entries: entries, isDemo: isDemo)
                 ForEach(GradeTermGroup.make(from: entries)) { group in
-                    GradeTermSection(group: group, twoColumns: widePad && typeSize <= .xLarge)
+                    GradeTermSection(group: group, twoColumns: twoColumns && typeSize <= .xLarge)
                 }
             }
-            #if os(iOS)
-            .onGeometryChange(for: Bool.self) { geometry in
-                geometry.size.width >= 700
-            } action: { wide in
-                widePad = wide && UIDevice.current.userInterfaceIdiom == .pad
-            }
-            #endif
+            .academicColumns($twoColumns)
         }
     }
 }

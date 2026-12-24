@@ -1,0 +1,17 @@
+"${applicationName}下一节什么课" = "What is my next class in ${applicationName}";
+"用${applicationName}查下一节课" = "Check my next class with ${applicationName}";
+"${applicationName}下一节课在哪里" = "Where is my next class in ${applicationName}";
+"${applicationName}今天有什么课" = "What classes do I have today in ${applicationName}";
+"用${applicationName}查今天的课表" = "Check my schedule for today with ${applicationName}";
+"${applicationName}今天还有几节课" = "How many classes do I have left today in ${applicationName}";
+"${applicationName}明天第一节课在哪里" = "Where is my first class tomorrow in ${applicationName}";
+"${applicationName}明天第一节什么课" = "What is my first class tomorrow in ${applicationName}";
+"${applicationName}下一场考试是什么时候" = "When is my next exam in ${applicationName}";
+"用${applicationName}查最近的考试" = "Check my next exam with ${applicationName}";
+"用${applicationName}查空闲洗衣机" = "Check available washers with ${applicationName}";
+"${applicationName}还有空闲洗衣机吗" = "Are any washers available in ${applicationName}";
+"打开${applicationName}的校园码" = "Open my campus code in ${applicationName}";
+"用${applicationName}打开校园码" = "Show my campus code with ${applicationName}";
+"用${applicationName}查校车" = "Check the campus shuttle with ${applicationName}";
+"打开${applicationName}的校车时刻表" = "Open the shuttle timetable in ${applicationName}";
+"打开${applicationName}的考试安排" = "Open the exam schedule in ${applicationName}";

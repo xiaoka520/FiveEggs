@@ -96,7 +96,7 @@ struct LearningCredentials: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(showsPassword ? "隐藏密码" : "显示密码")
                 }
-                Toggle("在本机保存密码并自动续登", isOn: $automaticLogin)
+                Toggle("保存密码并自动续登", isOn: $automaticLogin)
                     .font(.subheadline)
                     .padding(.horizontal, 4)
             }

@@ -48,6 +48,7 @@ nonisolated struct WatchSnapshot: Codable, Equatable, Sendable {
         let name: String
         let location: String?
         let estimatedEnd: Date?
+        var orderCreatedAt: Date? = nil
     }
 
     /// 关注的洗衣机及其当前是否空闲。只包含在 iPhone 上关注过的设备。

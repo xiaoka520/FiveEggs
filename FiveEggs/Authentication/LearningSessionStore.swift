@@ -3,14 +3,15 @@ import Foundation
 import Security
 import WUSTFoundation
 
-/// The opt-in is local to this installation and campus account. Only the
-/// Keychain items are synchronizable, never the permission to use a password.
+/// Each installation opts in separately. Older grants covered sessions only for PTA and Educg.
 struct LearningSync {
     let studentID: String
     private var preference: String {
         "learning.keychain.v1." + SHA256.hash(data: Data(studentID.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     var enabled: Bool { !studentID.isEmpty && UserDefaults.standard.bool(forKey: preference) }
+
+    var syncsRenewal: Bool { enabled && UserDefaults.standard.bool(forKey: preference + ".renewal.v2") }
 
     // Earlier versions obtained consent for only the other three platforms.
     var syncsEducg: Bool { enabled && UserDefaults.standard.bool(forKey: preference + ".educg") }
@@ -36,61 +37,105 @@ struct LearningSync {
         nonmutating set { UserDefaults.standard.set(!newValue, forKey: preference + ".welearn.disableRenewal") }
     }
 
-    var restoresChaoxing: Bool {
-        get { UserDefaults.standard.bool(forKey: preference + ".chaoxing.connected") }
-        nonmutating set { UserDefaults.standard.set(newValue, forKey: preference + ".chaoxing.connected") }
+    // Password APIs exclude school-only Zhihuishu. Its old records are deletion-only.
+    enum PasswordPlatform: String, CaseIterable { case chaoxing, welearn }
+    private static let sessionServices = ["chaoxing", "zhihuishu", "welearn"]
+
+    func removeLegacyZhihuishuLocalPassword() throws {
+        try LearningItem(service: "zhihuishu.renewal", studentID: studentID, cloud: false).remove()
     }
 
-    enum Platform: String, CaseIterable { case chaoxing, zhihuishu, welearn }
+    private func removeLegacyZhihuishuCloudPassword() throws {
+        try LearningItem(service: "zhihuishu.credentials", studentID: studentID, cloud: true).remove()
+    }
+
+    func removeLegacyZhihuishuCloudPasswordIfEnabled() throws {
+        if enabled { try removeLegacyZhihuishuCloudPassword() }
+    }
+
     struct Credential: Codable, Equatable {
         let account: String
         let password: String
     }
 
-    // Local automatic sign-in is independent of the switch for syncing passwords.
-    enum LocalLogin: String { case zhihuishu, welearn, pta }
-    private func localItem(_ platform: LocalLogin) -> LearningItem {
-        LearningItem(service: platform.rawValue + ".renewal", studentID: studentID, cloud: false)
+    enum RenewalPlatform: String, CaseIterable { case welearn, pta, educg }
+
+    private func renewalItem(_ platform: RenewalPlatform, cloud: Bool) -> LearningItem {
+        LearningItem(service: platform.rawValue + (cloud ? ".credentials" : ".renewal"), studentID: studentID, cloud: cloud)
     }
 
-    func setLocalLogin(_ platform: LocalLogin, account: String, password: String?) throws {
+    func clearDeviceLogin(_ platform: RenewalPlatform) throws {
+        try renewalItem(platform, cloud: false).remove()
+    }
+
+    func setRenewalLogin(_ platform: RenewalPlatform, account: String, password: String?) throws {
+        guard !studentID.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+        let item = renewalItem(platform, cloud: syncsRenewal)
         guard let password, !password.isEmpty, !account.isEmpty else {
-            try localItem(platform).remove()
+            if syncsRenewal {
+                // Do not let an older device re-upload a password after sign-out.
+                try item.write(JSONEncoder().encode(Credential(account: "", password: "")))
+            } else {
+                try item.remove()
+            }
             return
         }
-        guard !studentID.isEmpty, platform != .zhihuishu || account == studentID else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        try localItem(platform).write(JSONEncoder().encode(Credential(account: account, password: password)))
+        try item.write(JSONEncoder().encode(Credential(account: account, password: password)))
     }
 
-    func localLogin(_ platform: LocalLogin) throws -> Credential? {
-        guard let data = try localItem(platform).read() else { return nil }
+    func renewalLogin(_ platform: RenewalPlatform) throws -> Credential? {
+        guard !studentID.isEmpty,
+              let data = try renewalItem(platform, cloud: syncsRenewal).read() else { return nil }
         let value = try JSONDecoder().decode(Credential.self, from: data)
-        guard !value.account.isEmpty, !value.password.isEmpty,
-              platform != .zhihuishu || value.account == studentID else { return nil }
+        guard !value.account.isEmpty, !value.password.isEmpty else { return nil }
         return value
     }
 
-    private func credentials(_ platform: Platform) -> LearningItem {
+    private struct AccountLabel: Decodable { let account: String? }
+
+    private func migrateRenewal(_ platform: RenewalPlatform, toCloud: Bool) throws {
+        let local = renewalItem(platform, cloud: false)
+        let cloud = renewalItem(platform, cloud: true)
+        let destination = toCloud ? cloud : local
+        if toCloud, try cloud.read() != nil { return }
+        guard let data = try (toCloud ? local : cloud).read() else {
+            if !toCloud { try local.remove() }
+            return
+        }
+        let value = try JSONDecoder().decode(Credential.self, from: data)
+        guard !value.account.isEmpty, !value.password.isEmpty else {
+            if !toCloud { try local.remove() }
+            return
+        }
+        // Never pair a local password with another account's synced session or web login.
+        if let snapshot = try LearningItem(service: platform.rawValue, studentID: studentID, cloud: true).read(),
+           try JSONDecoder().decode(AccountLabel.self, from: snapshot).account != value.account {
+            if !toCloud { try local.remove() }
+            return
+        }
+        try destination.write(data)
+    }
+
+    private func credentials(_ platform: PasswordPlatform) -> LearningItem {
         LearningItem(service: platform.rawValue + ".credentials", studentID: studentID, cloud: true)
     }
 
-    func credential(_ platform: Platform) throws -> Credential? {
+    func credential(_ platform: PasswordPlatform) throws -> Credential? {
         guard enabled, let bytes = try credentials(platform).read() else { return nil }
         let value = try JSONDecoder().decode(Credential.self, from: bytes)
+        if value.account.isEmpty && value.password.isEmpty { return nil }
         guard !value.account.isEmpty, !value.password.isEmpty,
               platform == .welearn || value.account == studentID else { throw CocoaError(.fileReadCorruptFile) }
         return value
     }
 
-    func save(_ platform: Platform, account: String, password: String) throws {
+    func save(_ platform: PasswordPlatform, account: String, password: String) throws {
         guard enabled, !account.isEmpty, !password.isEmpty,
               platform == .welearn || account == studentID else { return }
         try credentials(platform).write(JSONEncoder().encode(Credential(account: account, password: password)))
     }
 
-    func deletePassword(_ platform: Platform) throws {
+    func deletePassword(_ platform: PasswordPlatform) throws {
         if enabled { try credentials(platform).remove() }
     }
 
@@ -107,18 +152,31 @@ struct LearningSync {
     }
 
     func setEnabled(_ value: Bool, campusPassword: String? = nil) throws {
-        guard !studentID.isEmpty, enabled != value else { return }
-        // Educg supports session sync only. Never add it to the password API.
-        let services = Platform.allCases.map(\.rawValue) + ((value || syncsEducg) ? ["educg"] : [])
+        guard !studentID.isEmpty, enabled != value || (value && !syncsRenewal) else { return }
+        let upgrading = enabled && value
+        let services = Self.sessionServices + ((value || syncsEducg) ? ["educg"] : [])
             + ((value || syncsPTA) ? ["pta"] : [])
-        for service in services { try migrateSession(service, toCloud: value) }
+        if upgrading {
+            if !syncsPTA { try includePTA() }
+            if !syncsEducg { try includeEducg() }
+        } else {
+            for service in services { try migrateSession(service, toCloud: value) }
+        }
         if value, let password = campusPassword, !password.isEmpty, try credentials(.chaoxing).read() == nil {
             try credentials(.chaoxing).write(JSONEncoder().encode(Credential(account: studentID, password: password)))
         }
+        if value || syncsRenewal {
+            for platform in RenewalPlatform.allCases { try migrateRenewal(platform, toCloud: value) }
+            for platform in SchoolLearningAccess.Platform.allCases {
+                try SchoolLearningAccess(platform: platform, studentID: studentID).migrate(toCloud: value)
+            }
+        }
+        UserDefaults.standard.set(value, forKey: preference + ".renewal.v2")
         UserDefaults.standard.set(value, forKey: preference + ".pta")
         UserDefaults.standard.set(value, forKey: preference + ".educg")
         UserDefaults.standard.set(value, forKey: preference)
         if value {
+            for platform in RenewalPlatform.allCases { try? clearDeviceLogin(platform) }
             for service in services {
                 try? LearningItem(service: service, studentID: studentID, cloud: false).remove()
             }
@@ -129,9 +187,14 @@ struct LearningSync {
         guard !enabled else { throw CocoaError(.fileWriteNoPermission) }
         try LearningItem(service: "pta", studentID: studentID, cloud: true).remove()
         try LearningItem(service: "educg", studentID: studentID, cloud: true).remove()
-        for platform in Platform.allCases {
-            try credentials(platform).remove()
-            try LearningItem(service: platform.rawValue, studentID: studentID, cloud: true).remove()
+        for platform in SchoolLearningAccess.Platform.allCases {
+            try SchoolLearningAccess(platform: platform, studentID: studentID).removeSyncedGrant()
+        }
+        for platform in [RenewalPlatform.educg, .pta] { try renewalItem(platform, cloud: true).remove() }
+        try removeLegacyZhihuishuCloudPassword()
+        for platform in PasswordPlatform.allCases { try credentials(platform).remove() }
+        for service in Self.sessionServices {
+            try LearningItem(service: service, studentID: studentID, cloud: true).remove()
         }
     }
 }
@@ -156,7 +219,7 @@ struct LearningSessionStore<Snapshot: Codable> {
     }
 }
 
-private struct LearningItem {
+struct LearningItem {
     let service: String
     let studentID: String
     let cloud: Bool
@@ -248,26 +311,16 @@ struct EducgSessionStore {
         LearningItem(service: "educg", studentID: studentID, cloud: LearningSync(studentID: studentID).syncsEducg)
     }
 
-    // This installation's grant is the local credential itself. Never migrate it.
-    private var renewalItem: LearningItem {
-        LearningItem(service: "educg.renewal", studentID: studentID, cloud: false)
-    }
+    private var sync: LearningSync { LearningSync(studentID: studentID) }
 
     func setRenewal(account: String, password: String?) throws {
-        guard let password, !password.isEmpty, !account.isEmpty else {
-            try revokeRenewal()
-            return
-        }
-        try renewalItem.write(JSONEncoder().encode(LearningSync.Credential(account: account, password: password)))
+        try sync.setRenewalLogin(.educg, account: account, password: password)
     }
 
-    func revokeRenewal() throws { try renewalItem.remove() }
+    func revokeRenewal() throws { try setRenewal(account: "", password: nil) }
 
     func renewalCredential() throws -> LearningSync.Credential? {
-        guard !studentID.isEmpty, let data = try renewalItem.read() else { return nil }
-        let credential = try JSONDecoder().decode(LearningSync.Credential.self, from: data)
-        guard !credential.account.isEmpty, !credential.password.isEmpty else { return nil }
-        return credential
+        try sync.renewalLogin(.educg)
     }
 
     func renewalPassword(for account: String) throws -> String? {

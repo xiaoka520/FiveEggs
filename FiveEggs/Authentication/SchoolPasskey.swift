@@ -256,7 +256,7 @@ enum SchoolPasskey {
         guard result.isSignedIn else { throw WUSTLoginClientError.notAuthenticated }
     }
 
-    private static func assertion(_ request: AuthServerPasskeyRequest, binding: AuthServerPasskeyBinding,
+    static func assertion(_ request: AuthServerPasskeyRequest, binding: AuthServerPasskeyBinding,
                                   studentID: String, mode: Mode) async throws -> AuthServerPasskeyAssertion {
         let scope = synchronizationEnabled(studentID: studentID)
         let stored = try synchronizedRecord(studentID: studentID, synchronizing: scope)

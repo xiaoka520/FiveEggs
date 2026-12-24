@@ -1,7 +1,9 @@
 # FiveEggs Terms of Service
 
-**Last updated:** December 16, 2026
-**Effective date:** December 16, 2026
+**Last updated:** December 24, 2026
+**Effective date:** December 24, 2026
+
+**App version:** FiveEggs 0.2.2
 
 Welcome to FiveEggs (the “App”). These Terms are an agreement between you and the independent developer Enming Cao (the “Developer”). They govern your use of campus support services through the App. Please read these Terms carefully before using the App, especially the provisions on third-party services, data accuracy, and limitations of liability.
 
@@ -21,9 +23,9 @@ Accepting, declining, changing, or terminating these Terms does not revoke softw
 
 **FiveEggs is an independently developed third-party campus support app. It is not an official Wuhan University of Science and Technology app and does not represent the university or its affiliated institutions.** The App does not provide services on behalf of the university or claim its recognition, authorization, or endorsement.
 
-Depending on the version released, the App may provide access to student profiles, course timetables, exam schedules, and grades, along with personal scheduling and cross-device sync features. The App does not offer separate FiveEggs account registration.
+Depending on the version released, the App may provide access to student profiles, course timetables, exam schedules, grades, extracurricular credit records, teaching evaluations and the Campus ID Code, along with personal scheduling and cross-device sync features. The App does not offer separate FiveEggs account registration.
 
-You can connect Chaoxing, Zhihuishu, WE Learn and Educg to view course tasks. FiveEggs is independent of these platforms. Use only accounts you own or are authorized to access, and follow each provider’s terms and verification requirements. The App does not complete or submit assignments or exams for you. Lists may be incomplete or cached. Confirm deadlines, submission status and exam details on the original platform.
+You can connect Chaoxing, Zhihuishu, WE Learn, Educg and PTA to view course tasks. FiveEggs is independent of these platforms. Use only accounts you own or are authorized to access, and follow each provider’s terms and verification requirements. The App does not complete or submit assignments or exams for you. Lists may be incomplete or cached. Confirm deadlines, submission status and exam details on the original platform.
 
 ## 3. Campus Accounts and Acceptable Use
 
@@ -38,11 +40,17 @@ You may not use the App to:
 
 The Developer may take necessary and reasonable measures to manage the service in response to violations of these Terms, as permitted by law. Such measures may not restrict software rights granted under an applicable open-source license.
 
+**Use your Campus ID Code only for your own identity verification.** Show it only to an authorized verifier. Avoid sharing screenshots or displaying the code while sharing your screen.
+
 ## 4. Data Sources and Accuracy
 
 Campus information shown in the App comes primarily from the relevant university systems. Network issues, system maintenance, interface changes, caching, and sync delays may result in incomplete, inaccurate, or outdated information.
 
 **The university’s official systems and formal notices are authoritative for class times, exam times and locations, grades, and other important academic information.** Check official sources promptly for important matters such as exams and course registration.
+
+Apple Watch, widgets, Live Activities, Siri and Shortcuts may display or read out cached results. Updates and deletions may be delayed. Check who can see or hear the results and review any subsequent shortcut actions.
+
+**Saving a teaching evaluation draft sends your scores and comments to the university.** A draft does not count as a final submission. Check the course, instructor, scores and comments before confirming. You may be unable to change or withdraw a submitted evaluation. If the result is unclear, check the status in the university’s academic system before trying again.
 
 ## 5. iCloud Sync
 
@@ -52,7 +60,7 @@ You can manage sync through the applicable settings. Keep your Apple Account and
 
 The [iCloud Terms and Conditions](https://www.apple.com/legal/internet-services/icloud/) and applicable regional rules also apply to iCloud services.
 
-Learning platform sync is off by default. If you enable it, iCloud Keychain can provide platform sessions and selected passwords, including the campus password used for Chaoxing, to your other devices. Educg sync includes only the account and session. You can disable automatic sign-in before signing in. Educg passwords are stored only in this device’s Keychain. A valid session may allow access without entering a password again. Enable sync only on trusted devices. Turning it off does not delete existing records. You can delete them separately in iCloud Sync settings.
+Learning platform sync is off by default. iCloud Keychain can sync the following items across trusted devices using the same Apple Account and campus ID. Sessions for all five platforms, automatic sign-in permissions for Chaoxing and Zhihuishu, the campus password used by Chaoxing and saved renewal credentials for WE Learn, Educg and PTA may allow automatic access on another device. Existing users must confirm the expanded scope in iCloud Sync. Until then, Educg and PTA passwords and automatic campus sign-in permissions stay on this device. Turning off sync keeps local and cloud copies. You can then delete cloud records separately.
 
 ## 6. Privacy
 

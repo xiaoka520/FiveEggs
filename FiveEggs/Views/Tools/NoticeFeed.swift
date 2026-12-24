@@ -3,6 +3,40 @@ import Observation
 import WUSTFoundation
 
 @MainActor
+enum NoticeReader {
+    case school(CampusSession)
+    case demo
+
+    func read<Value: Sendable>(
+        _ url: URL, using operation: @Sendable (URLSession) async throws -> Value
+    ) async throws -> Value {
+        switch self {
+        case .demo:
+            return try await operation(.shared)
+        case .school(let campus):
+            guard url.scheme?.lowercased() == "https", url.port == nil || url.port == 443,
+                  NoticeSource.allCases.contains(where: { $0.listURL.host == url.host?.lowercased() })
+            else { throw NoticeError.unsupportedURL }
+            return try await campus.readNotice(at: url, operation)
+        }
+    }
+
+    func page(_ source: NoticeSource, at url: URL?) async throws -> NoticePage {
+        try await read(url ?? source.listURL) {
+            try await NoticeService().fetchPage(source: source, at: url, using: $0)
+        }
+    }
+
+    func detail(_ summary: NoticeSummary) async throws -> NoticeDetail {
+        try await read(summary.url) { try await NoticeService().fetchDetail(summary, using: $0) }
+    }
+
+    func pdf(_ document: NoticeDocument) async throws -> Data {
+        try await read(document.url) { try await NoticeService().fetchPDF(document, using: $0) }
+    }
+}
+
+@MainActor
 @Observable
 final class NoticeFeed {
     // Preserve the per-page query encoding used by CachedToolQuery.
@@ -16,16 +50,15 @@ final class NoticeFeed {
     private(set) var next: URL?
     private(set) var hasPage = false
     private(set) var refreshing = false
-    private(set) var failed = false
+    private(set) var failure: Error?
+    var failed: Bool { failure != nil }
     private(set) var showingCache = false
     private var pages: Set<URL> = []
     private var articles: Set<URL> = []
     private var request: UUID?
     private let fetch: (NoticeSource, URL?) async throws -> NoticePage
 
-    init(source: NoticeSource, fetch: @escaping (NoticeSource, URL?) async throws -> NoticePage = {
-        try await NoticeService().fetchPage(source: $0, at: $1, using: .shared)
-    }) {
+    init(source: NoticeSource, fetch: @escaping (NoticeSource, URL?) async throws -> NoticePage) {
         self.source = source
         self.fetch = fetch
     }
@@ -37,7 +70,7 @@ final class NoticeFeed {
         let id = UUID()
         request = id
         refreshing = url == nil
-        failed = false
+        failure = nil
         defer {
             if request == id {
                 request = nil
@@ -68,7 +101,7 @@ final class NoticeFeed {
             } else if url == nil, hasPage {
                 showingCache = true
             } else {
-                failed = true
+                failure = error
             }
         }
     }

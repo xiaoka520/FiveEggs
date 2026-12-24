@@ -9,7 +9,7 @@ struct LibraryTool: View {
     @State private var attempt = 0
 
     var body: some View {
-        List {
+        FiveEggsGroupedPage {
             ToolQuery(query: true, load: { _ in
                 try await campus?.libraryRequest { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
             }, restore: { _ in
@@ -26,7 +26,6 @@ struct LibraryTool: View {
                 services(stats)
             }
         }
-        .fiveEggsGroupedList()
         .navigationTitle("图书馆")
         .refreshable { attempt += 1 }
         #if os(macOS)
@@ -293,7 +292,7 @@ private struct LibraryPages<Item: Codable & Hashable & Sendable, Row: View, Head
     @State private var page = 1
 
     var body: some View {
-        List {
+        FiveEggsGroupedPage {
             header()
             CachedToolQuery(key: cacheKey, query: LibraryPageQuery(page: page, booklistID: booklistID), load: {
                 try await load($0.page)
@@ -318,7 +317,6 @@ private struct LibraryPages<Item: Codable & Hashable & Sendable, Row: View, Head
                 }
             }
         }
-        .fiveEggsGroupedList()
         .navigationTitle(title)
     }
 }
@@ -336,7 +334,7 @@ private struct LibraryBooklists: View {
     let campus: CampusSession?
 
     var body: some View {
-        List {
+        FiveEggsGroupedPage {
             CachedToolQuery(key: "library.booklists", query: true, load: { _ in try await campus?.libraryRequest { try await $0.fetchLibraryBooklists() } ?? [ReviewSamples.booklist()] }) { lists in
                 if lists.isEmpty {
                     ContentUnavailableView("还没有书单", systemImage: "list.bullet.rectangle")
@@ -368,7 +366,6 @@ private struct LibraryBooklists: View {
                 }
             }
         }
-        .fiveEggsGroupedList()
         .navigationTitle("我的书单")
     }
 }
@@ -459,7 +456,7 @@ private struct LibraryRecordDetail: View {
     let summary: LibraryRecordSummary
 
     var body: some View {
-        List {
+        FiveEggsGroupedPage {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(summary.title)
@@ -499,7 +496,6 @@ private struct LibraryRecordDetail: View {
                 }
             }
         }
-        .fiveEggsGroupedList()
         .navigationTitle("详情")
         .fiveEggsInlineTitle()
     }

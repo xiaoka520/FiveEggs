@@ -36,6 +36,7 @@ struct TimetableWeekGrid: View {
     let courseOrder: [String: Int]
     let accent: Color
     let textScale: CGFloat
+    var selected: CourseMeeting? = nil
     let onSelect: (CourseMeeting) -> Void
     let onSelectEmptySlot: (Weekday, ClosedRange<Int>) -> Void
 
@@ -269,6 +270,12 @@ struct TimetableWeekGrid: View {
             .padding(.vertical, 5 + 6 * (textScale - 1))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background { cardBackground(tint, item: item, day: day) }
+            .overlay {
+                if selected == meeting {
+                    RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                        .strokeBorder(accent, lineWidth: 2)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         }
         .buttonStyle(CardPressStyle())

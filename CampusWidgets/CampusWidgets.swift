@@ -51,6 +51,9 @@ private struct CampusWidgetView: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.colorScheme) private var colorScheme
+    #if os(iOS)
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
+    #endif
     let entry: CampusWidgetEntry
 
     private var kind: CampusWidgetKind { entry.kind }
@@ -58,13 +61,28 @@ private struct CampusWidgetView: View {
     var body: some View {
         Group {
             switch family {
+            #if os(iOS)
+            // StandBy uses the small, vibrant, background-free presentation.
+            // Keep tinted Home Screen widgets and full-color CarPlay on the normal layout.
+            case .systemSmall where renderingMode == .vibrant && !showsBackground
+                && UIDevice.current.userInterfaceIdiom == .phone:
+                standBy
+            #endif
             #if os(iOS) || os(watchOS)
             case .accessoryInline:
                 Label { inline } icon: { Image(systemName: kind.icon) }
             case .accessoryCircular:
                 circular
             case .accessoryRectangular:
+                #if os(watchOS)
+                if let course = entry.upcomingClass {
+                    upcomingClassCard(course)
+                } else {
+                    rectangular
+                }
+                #else
                 rectangular
+                #endif
             #if os(watchOS)
             case .accessoryCorner:
                 Image(systemName: kind.icon)
@@ -99,6 +117,101 @@ private struct CampusWidgetView: View {
             .lineLimit(1)
             .widgetAccentable()
     }
+
+    #if os(iOS)
+    private var standByTint: Color {
+        switch kind {
+        case .timetable: Color(red: 0.39, green: 0.91, blue: 0.76)
+        case .laundry: Color(red: 0.41, green: 0.75, blue: 1)
+        case .exams: Color(red: 1, green: 0.73, blue: 0.41)
+        }
+    }
+
+    @ViewBuilder
+    private var standBy: some View {
+        if let event = entry.first {
+            VStack(alignment: .leading, spacing: 6) {
+                if kind == .laundry, let end = event.end {
+                    standByLaundry(event, end: end)
+                } else {
+                    let course = kind == .timetable
+                    let ongoing = (event.start ?? .distantFuture) <= entry.date
+                    HStack(spacing: 5) {
+                        Image(systemName: course ? "book.closed.fill" : "pencil.and.list.clipboard")
+                            .accessibilityHidden(true)
+                        if ongoing { eventStatus(event) }
+                        else { Text(course ? "下一节课" : "下一场考试") }
+                    }
+                    .foregroundStyle(standByTint)
+                    Text(event.name)
+                        .font(.system(size: 23, weight: .bold))
+                        .lineLimit(2)
+                    if let room = event.location, !room.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "mappin.and.ellipse").accessibilityHidden(true)
+                            Text(room).truncationMode(.middle)
+                        }
+                        .foregroundStyle(.secondary)
+                        .layoutPriority(1)
+                    }
+                    standByTime(event, ongoing: ongoing)
+                        .foregroundStyle(standByTint)
+                        .monospacedDigit()
+                }
+            }
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .privacySensitive()
+        } else {
+            small
+        }
+    }
+
+    @ViewBuilder
+    private func standByTime(_ event: CampusWidgetEvent, ongoing: Bool) -> some View {
+        let calendar = WatchSnapshot.calendar
+        if ongoing, let end = event.end {
+            Text("\(campusTime(end)) 结束")
+        } else if let start = event.start, calendar.isDate(start, inSameDayAs: entry.date) {
+            ViewThatFits(in: .horizontal) {
+                Text("\(eventTime(event, includeDay: false)) · 还有\(Text(start, style: .relative))")
+                    .font(.system(size: 13, weight: .semibold))
+                    .fixedSize()
+                eventTime(event, includeDay: false)
+            }
+        } else if let start = event.start,
+                  let tomorrow = calendar.date(byAdding: .day, value: 1, to: entry.date),
+                  calendar.isDate(start, inSameDayAs: tomorrow) {
+            Text("明天 \(eventTime(event, includeDay: false))")
+        } else {
+            eventTime(event, includeDay: true)
+        }
+    }
+
+    @ViewBuilder
+    private func standByLaundry(_ event: CampusWidgetEvent, end: Date) -> some View {
+        Label(end > entry.date ? "洗涤中" : "预计到时", systemImage: "washer.fill")
+            .foregroundStyle(standByTint)
+        if end > entry.date {
+            eventTime(event, includeDay: false)
+                .font(.system(size: 42, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .minimumScaleFactor(0.55)
+        }
+        Text([event.location, event.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            .foregroundStyle(.secondary)
+            .truncationMode(.middle)
+        if let created = event.orderCreatedAt, created <= entry.date, entry.date < end {
+            ProgressView(timerInterval: created...end, countsDown: false)
+                .progressViewStyle(.linear)
+                .labelsHidden()
+                .tint(standByTint)
+                .accessibilityLabel("预计洗涤进度")
+        }
+    }
+    #endif
 
     private var small: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -205,6 +318,35 @@ private struct CampusWidgetView: View {
         }
     }
 
+    #if os(watchOS)
+    private func upcomingClassCard(_ course: CampusWidgetEvent) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                Text("下一节")
+                Spacer(minLength: 2)
+                eventTime(course, includeDay: false).monospacedDigit()
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .widgetAccentable()
+            Text(course.name)
+                .font(.footnote.weight(.medium))
+            if let room = course.location, !room.isEmpty {
+                HStack(spacing: 3) {
+                    Image(systemName: "mappin").accessibilityHidden(true)
+                    Text(room).truncationMode(.middle)
+                }
+                .font(.footnote.weight(.bold))
+                .layoutPriority(1)
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .privacySensitive()
+    }
+    #endif
+
     #if os(iOS) || os(watchOS)
     private var rectangular: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -293,13 +435,17 @@ private struct CampusWidgetView: View {
             return Text(timerInterval: entry.date...end, countsDown: true)
         }
         guard let start = event.start else { return Text(event.detail ?? String(localized: "待定")) }
-        var format = Date.FormatStyle(date: .omitted, time: .shortened)
-        format.timeZone = WatchSnapshot.calendar.timeZone
-        let time = start.formatted(format)
+        let time = campusTime(start)
         if includeDay && !WatchSnapshot.calendar.isDate(start, inSameDayAs: entry.date) {
             return Text("\(campusDay(start)) \(time)")
         }
         return Text(time)
+    }
+
+    private func campusTime(_ date: Date) -> String {
+        var format = Date.FormatStyle(date: .omitted, time: .shortened)
+        format.timeZone = WatchSnapshot.calendar.timeZone
+        return date.formatted(format)
     }
 
     private func campusDay(_ date: Date) -> String {

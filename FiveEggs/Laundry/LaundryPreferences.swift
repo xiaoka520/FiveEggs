@@ -159,7 +159,7 @@ final class LaundryPreferences {
     }
 }
 
-/// 把“南5-1”“南楼5-3”拆成区、楼栋和机号，用于分组与排序；认不出的名称原样放进“其他设备”
+/// 把“南5-1”“南楼5-3”拆成区、楼层和机号，用于分组与排序；认不出的名称原样放进“其他设备”
 struct LaundryMachineLabel {
     let areaRank: Int
     let building: Int?
@@ -182,8 +182,8 @@ struct LaundryMachineLabel {
             self.building = building
             self.number = number
             groupKey = "\(area)-\(building)"
-            groupTitle = area == "南" ? String(localized: "南区 \(building) 栋")
-                : String(localized: "北区 \(building) 栋")
+            groupTitle = area == "南" ? String(localized: "南区 \(building) 楼")
+                : String(localized: "北区 \(building) 楼")
             shortTitle = String(number)
         } else {
             areaRank = name.hasPrefix("南") ? 0 : (name.hasPrefix("北") ? 1 : 2)

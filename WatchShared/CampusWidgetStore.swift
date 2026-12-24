@@ -84,6 +84,9 @@ nonisolated enum CampusWidgetStore {
 
         if previous?.schedule != next?.schedule || next == nil {
             WidgetCenter.shared.reloadTimelines(ofKind: CampusWidgetKind.timetable.identifier)
+            #if os(watchOS)
+            WidgetCenter.shared.invalidateRelevance(ofKind: CampusWidgetKind.timetable.identifier)
+            #endif
         }
         if previous?.exams != next?.exams || next == nil {
             WidgetCenter.shared.reloadTimelines(ofKind: CampusWidgetKind.exams.identifier)

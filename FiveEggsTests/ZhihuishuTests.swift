@@ -5,14 +5,32 @@ import WUSTFoundation
 
 @MainActor
 struct ZhihuishuTests {
-    @Test func startupWithoutConsentDefersCacheAndPasswordUntilPage() async throws {
+    @Test func connectStartsOneSchoolLoginAndStopsForVerification() async {
+        let session = ZhihuishuSession(studentID: UUID().uuidString)
+        defer { session.signOut() }
+        var attempts = 0
+        session.prepareLogin {
+            attempts += 1
+            throw ZhihuishuLoginError.additionalVerificationRequired
+        }
+        while session.loading { await Task.yield() }
+        #expect(attempts == 0)
+        session.connect()
+        session.connect()
+        while session.loading { await Task.yield() }
+        #expect(attempts == 1)
+        #expect(!session.isSignedIn)
+        #expect(session.needsLogin)
+    }
+
+    @Test func startupWithoutConsentDefersCacheAndSSOUntilPage() async throws {
         let id = UUID().uuidString
         let store = ZhihuishuStore(studentID: id)
         let session = ZhihuishuSession(studentID: id)
         defer { session.close() }
         try store.cache([], missing: [])
         session.prepareLogin {
-            Issue.record("Startup read a password without consent")
+            Issue.record("Startup started SSO without consent")
             return nil
         }
         while session.loading { await Task.yield() }
@@ -41,7 +59,7 @@ struct ZhihuishuTests {
         #expect(try store.snapshot() == nil)
     }
 
-    @Test func refreshUsesAuthorizedPasswordProviderUntilLogout() async throws {
+    @Test func refreshUsesAuthorizedSSOUntilLogout() async throws {
         let id = UUID().uuidString
         let store = ZhihuishuStore(studentID: id)
         let session = ZhihuishuSession(studentID: id)
@@ -94,7 +112,7 @@ struct ZhihuishuTests {
         #endif
     }
 
-    @Test func savedPasswordConsentIsLocalToAccountAndRevokedOnLogout() {
+    @Test func schoolSSOConsentIsLocalToAccountAndRevokedOnLogout() {
         let id = UUID().uuidString
         let store = ZhihuishuStore(studentID: id)
         let session = ZhihuishuSession(studentID: id)

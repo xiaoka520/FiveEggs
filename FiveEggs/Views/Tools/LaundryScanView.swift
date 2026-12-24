@@ -238,7 +238,7 @@ struct LaundryScanView: View {
     }
 
     private var scanList: some View {
-        List {
+        FiveEggsGroupedPage {
             if !isExample { scanActions }
             if request != nil {
                 Section {
@@ -254,7 +254,6 @@ struct LaundryScanView: View {
             }
             if let device { deviceSections(device) }
         }
-        .fiveEggsGroupedList()
         .navigationTitle("扫码用机")
         .fiveEggsInlineTitle()
         #if os(macOS)

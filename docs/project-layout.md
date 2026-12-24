@@ -30,6 +30,16 @@ Xcode 工程使用**同步文件夹**（`project.xcproj` 中 `"kind": "folder"`�
 | `FiveEggsTests/` | `FiveEggsTests` | 单元测试（Swift Testing） |
 | `FiveEggsUITests/` | `FiveEggsUITests` | UI 测试 |
 
+## 学校单点登录接入规则
+
+当前接入超星和智慧树。雨课堂尚未接入。PTA、希冀、WE Learn 保留各自的凭据和续期规则。
+
+- 五颗蛋由 `CampusSession` 协调学校身份验证。平台仅接收所需的学校认证能力，不向平台提交校园密码。原有超星校园凭据仅用于学校认证，不向其他平台开放。
+- `SchoolLearningAccess` 按设备、学号和平台记录自动登录许可。超星手动连接成功后允许自动恢复，智慧树在用户确认协议后允许学校登录。退出平台撤销对应授权。恢复有效快照不会自动授予重新登录权限。
+- WF 校验学校回调、账号和平台登录状态。超星使用独立站点会话，智慧树使用隔离的学校 SSO 会话。快照只包含相应平台的 Cookie。需要补充验证时停止自动尝试，临时网络错误交给 `LearningLoginRetry`。
+- 登录和预加载分开。预加载不得替用户授权。取消、切换学号或云端替换快照后，不允许旧请求覆盖新记录。
+- 接入新平台时单独确认官方入口、回调范围、账号关联、退出语义和快照范围。新增学校平台不会自动加入密码 API 或已有 iCloud 授权范围。测试应覆盖未授权启动、过期恢复、再次验证、账号切换和退出。
+
 ## 构建与测试
 
 - 包依赖钉在 `FiveEggs.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`。

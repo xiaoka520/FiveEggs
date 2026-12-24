@@ -10,10 +10,11 @@ nonisolated struct CloudAccount: Codable, Equatable, Sendable {
     let lastLoginAt: Date
 }
 
-/// 哪些内容走 iCloud。默认全开，用户在「iCloud 同步」页按项关闭。
+/// 哪些内容走 iCloud。自定义考试需单独开启，旧版设置缺少该项时保持关闭。
 nonisolated struct CloudSyncOptions: Codable, Equatable, Sendable {
     var timetable = true
     var customCourses: Bool?
+    var customExams: Bool?
     var preferences = true
     var laundryAccount = true
     var caches = true
@@ -476,11 +477,13 @@ final class CloudSync {
     }
 
     func maintainWhileActive(
-        localAccount: CloudAccount?, timetable: TimetableModel?, laundry: LaundrySession?, cache: CampusCache?
+        localAccount: CloudAccount?, timetable: TimetableModel?, customExams: CustomExamStore?,
+        laundry: LaundrySession?, cache: CampusCache?
     ) async {
         while !Task.isCancelled {
             let activeRequest = requestID
-            await synchronize(localAccount: localAccount, timetable: timetable, laundry: laundry, cache: cache, request: activeRequest)
+            await synchronize(localAccount: localAccount, timetable: timetable, customExams: customExams,
+                              laundry: laundry, cache: cache, request: activeRequest)
             do {
                 try await Task.sleep(for: .seconds(60))
             } catch {
@@ -490,7 +493,8 @@ final class CloudSync {
     }
 
     private func synchronize(
-        localAccount: CloudAccount?, timetable: TimetableModel?, laundry: LaundrySession?, cache: CampusCache?, request: Int
+        localAccount: CloudAccount?, timetable: TimetableModel?, customExams: CustomExamStore?,
+        laundry: LaundrySession?, cache: CampusCache?, request: Int
     ) async {
         while isSynchronizing {
             guard !Task.isCancelled, request == requestID else { return }
@@ -509,11 +513,13 @@ final class CloudSync {
             synchronizationWaiters.removeAll()
             for waiter in waiters { waiter.finish() }
         }
-        await performSynchronization(localAccount: localAccount, timetable: timetable, laundry: laundry, cache: cache, request: request)
+        await performSynchronization(localAccount: localAccount, timetable: timetable, customExams: customExams,
+                                     laundry: laundry, cache: cache, request: request)
     }
 
     private func performSynchronization(
-        localAccount: CloudAccount?, timetable: TimetableModel?, laundry: LaundrySession?, cache: CampusCache?, request: Int
+        localAccount: CloudAccount?, timetable: TimetableModel?, customExams: CustomExamStore?,
+        laundry: LaundrySession?, cache: CampusCache?, request: Int
     ) async {
         // Everything a pass may read is captured once here. Reading `options` or the account
         // mid-pass would mix a snapshot from before a change with one from after it.
@@ -553,6 +559,11 @@ final class CloudSync {
                 let recordName = Self.recordNames.value(for: localAccount.studentID)
                     ?? CloudPayloadCrypto.recordName(studentID: localAccount.studentID)
                 Self.recordNames.cache(recordName, for: localAccount.studentID)
+                if context.options.customExams == true, let customExams {
+                    stage = "custom exams"
+                    try await tasks.syncCustomExams(customExams, recordName: recordName)
+                    stage = "timetable"
+                }
                 let timetableSync = CloudTimetableSync(store: store, context: context, checkActive: check)
                 let merged = try await timetableSync.synchronize(recordName: recordName, timetable: timetable, cache: cache)
                 try check()

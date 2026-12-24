@@ -102,6 +102,11 @@ final class TimetableModel {
     }
 
     func companionSchedule() async -> WatchSnapshot.Schedule? {
+        await currentSchedule()?.schedule
+    }
+
+    func currentSchedule() async -> (term: String, schedule: WatchSnapshot.Schedule, meetings: [CourseMeeting])? {
+        await cacheRestoreTask?.value
         guard let termID = termList?.selectedTermID else { return nil }
         let cached = await store.schedule(termID)
         let current = timetable?.term.id == termID ? timetable : cached?.timetable
@@ -110,8 +115,10 @@ final class TimetableModel {
               current.term.id == termID else { return nil }
         let campus = UserDefaults.standard.string(forKey: TimetableCampus.storageKey)
             .flatMap(TimetableCampus.init(rawValue:)) ?? .huangjiahu
-        return WatchScheduleBuilder.make(meetings: current.meetings + customMeetings(termID: termID),
-                                         calendar: teachingCalendar, campus: campus)
+        let meetings = current.meetings + customMeetings(termID: termID)
+        guard let schedule = WatchScheduleBuilder.make(meetings: meetings, calendar: teachingCalendar, campus: campus)
+        else { return nil }
+        return (termID, schedule, meetings)
     }
 
     private func customMeetings(termID: String) -> [CourseMeeting] {

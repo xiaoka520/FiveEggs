@@ -193,6 +193,7 @@ final class FiveEggsUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
 
+        #if os(iOS)
         XCUIDevice.shared.press(.home)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let icon = springboard.icons.matching(NSPredicate(format: "label IN %@", ["五颗蛋", "FiveEggs"])).firstMatch
@@ -203,6 +204,7 @@ final class FiveEggsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["洗衣机 08"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["直饮水机 03"].exists)
         XCTAssertTrue(app.buttons["热水淋浴 06"].exists)
+        #endif
     }
 
     @MainActor
@@ -217,6 +219,76 @@ final class FiveEggsUITests: XCTestCase {
     }
 
     #if os(iOS)
+    @MainActor
+    func testDemoEvaluation() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launchArguments.append("-simulateSlowEvaluation")
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        account.typeText("fiveeggs-review")
+        guard account.value as? String == "fiveeggs-review" else { throw XCTSkip("Requires a clean demo simulator") }
+        enterReviewPassword(in: app)
+        app.buttons["我"].tap()
+        guard app.buttons["演示账号"].waitForExistence(timeout: 5) else { XCTFail("Not in demo"); return }
+        app.buttons["工具"].tap()
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = "evaluation-" + name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            if !button.waitForExistence(timeout: 2) { app.swipeUp() }
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            if !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+        tap("tools.evaluation")
+        XCTAssertTrue(app.buttons["evaluation.batch"].firstMatch.waitForExistence(timeout: 5))
+        capture("batches")
+        tap("evaluation.batch")
+        let teacher = "evaluation.course.陈老师"
+        XCTAssertTrue(app.buttons[teacher].waitForExistence(timeout: 5))
+        capture("courses")
+        let row = app.buttons[teacher]
+        let originalFrame = row.frame
+        row.tap()
+        let fetching = NSPredicate(format: "value == %@", "正在获取")
+        let loading = XCTNSPredicateExpectation(predicate: fetching, object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [loading], timeout: 2.5), .completed)
+        XCTAssertEqual(row.frame, originalFrame)
+        capture("loading")
+        XCTAssertTrue(app.textFields["evaluation.score.0"].waitForExistence(timeout: 5))
+        capture("form")
+        for (index, score) in ["25", "36", "28"].enumerated() {
+            let field = app.textFields["evaluation.score." + String(index)]
+            field.tap()
+            field.typeText(score)
+        }
+        tap("evaluation.save")
+        XCTAssertTrue(app.staticTexts["已暂存，可重新打开问卷核对。"].waitForExistence(timeout: 5))
+        tap(teacher)
+        tap("evaluation.review")
+        XCTAssertTrue(app.navigationBars["核对评价"].waitForExistence(timeout: 5))
+        capture("review")
+        tap("返回修改")
+        let restoredScore = app.textFields["evaluation.score.0"]
+        XCTAssertTrue(restoredScore.waitForExistence(timeout: 5))
+        XCTAssertEqual(restoredScore.value as? String, "25")
+        tap("evaluation.review")
+        tap("evaluation.submit")
+        app.alerts.buttons["取消"].tap()
+        tap("evaluation.submit")
+        app.alerts.buttons["确认提交"].tap()
+        XCTAssertTrue(app.staticTexts["评价已提交，不可修改。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons[teacher].isEnabled)
+        capture("submitted")
+    }
+
     @MainActor
     func testLibraryReturnKeepsServicesInLibrary() {
         let app = XCUIApplication()

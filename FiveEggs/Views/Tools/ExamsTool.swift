@@ -9,13 +9,30 @@ import WUSTFoundation
 
 struct ExamsTool: View {
     let campus: CampusSession?
+    @AppStorage(TimetableCampus.storageKey) private var defaultCampus = TimetableCampus.huangjiahu
     @State private var term = ""
     @State private var category = ""
     @State private var hasNoTerms = false
+    @State private var draft: CustomExam?
+    @State private var selectedExamID: UUID?
+    @State private var customOnly = false
+
+    private var customEntries: [ExamEntry] {
+        (campus?.customExams.entries ?? []).compactMap { item in
+            guard customOnly || term.isEmpty || item.term.isEmpty || item.term == term else { return nil }
+            return ExamEntry(item.arrangement, customAction: { selectedExamID = item.id })
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             AcademicFilterBar {
+                if let store = campus?.customExams, !store.entries.isEmpty {
+                    Button { customOnly.toggle() } label: {
+                        AcademicChipLabel(text: String(localized: "自定义考试"), systemImage: "pencil", isActive: customOnly)
+                    }
+                    .buttonStyle(.plain)
+                }
                 CachedToolQuery(key: "exams.options.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() } ?? ReviewSamples.examOptions }) { options in
                     HStack(spacing: 8) {
                         AcademicFilterMenu(
@@ -33,6 +50,7 @@ struct ExamsTool: View {
                             )
                         }
                     }
+                    .disabled(customOnly)
                     .onChange(of: options.terms, initial: true) {
                         hasNoTerms = options.terms.isEmpty
                         if term.isEmpty || !options.terms.contains(where: { $0.id == term }) {
@@ -44,22 +62,18 @@ struct ExamsTool: View {
                     }
                 }
             }
+            .desktopToolWidth(1040)
             ScrollView {
                 VStack(spacing: 0) {
-                    if !term.isEmpty {
+                    if campus?.customExams.readFailed == true {
+                        Text("无法读取自定义考试").foregroundStyle(.secondary)
+                    }
+                    if customOnly || (term.isEmpty && !customEntries.isEmpty) {
+                        ExamBoard(exams: customEntries)
+                    } else if !term.isEmpty {
                         CachedToolQuery(key: "exams.schedule", query: ExamQuery(termID: term, categoryID: category.isEmpty ? nil : category),
                                         load: { query in try await campus?.request(replay: .readOnly) { try await $0.fetchExamSchedule(query: query) } ?? ReviewSamples.exams(query) }) { schedule in
-                            let exams: [ExamEntry] = schedule.arrangements.map { exam in
-                                ExamEntry(
-                                    course: exam.courseName,
-                                    time: academicText(exam.timeText),
-                                    campus: academicText(exam.campus),
-                                    location: academicText(exam.location),
-                                    seat: academicText(exam.seatNumber),
-                                    fields: exam.fields.map { (name: $0.name, value: $0.value) }
-                                )
-                            }
-                            ExamBoard(exams: exams)
+                            ExamBoard(exams: schedule.arrangements.map { ExamEntry($0) } + customEntries)
                         }
                     } else if hasNoTerms {
                         AcademicEmptyState(
@@ -70,11 +84,31 @@ struct ExamsTool: View {
                     }
                 }
                 .padding(16)
+                .desktopToolWidth(1040)
             }
         }
         .academicPage()
         .navigationTitle("考试安排")
+        .toolbar {
+            if let campus {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("添加考试", systemImage: "plus") { draft = CustomExam(term: term, campus: defaultCampus) }
+                        .disabled(campus.customExams.readFailed)
+                }
+            }
+        }
+        .navigationDestination(item: $selectedExamID) { id in
+            if let campus { CustomExamDetail(store: campus.customExams, id: id) }
+        }
+        .sheet(item: $draft) { exam in
+            if let campus { CustomExamForm(store: campus.customExams, draft: exam) }
+        }
+        .onChange(of: campus?.customExams.entries.isEmpty) {
+            if campus?.customExams.entries.isEmpty == true { customOnly = false }
+        }
+        #if !os(macOS)
         .fiveEggsInlineTitle()
+        #endif
     }
 }
 
@@ -89,15 +123,17 @@ private struct ExamEntry {
     let fields: [(name: String, value: String)]
     let timing: ExamTiming?
 
-    init(course: String, time: String?, campus: String?, location: String?, seat: String?,
-         fields: [(name: String, value: String)]) {
-        self.course = course
-        self.time = time
-        self.campus = campus
-        self.location = location
-        self.seat = seat.flatMap { ["—", "-", "--"].contains($0) ? nil : $0 }
-        self.fields = fields
-        self.timing = ExamTiming(time)
+    let customAction: (() -> Void)?
+
+    init(_ exam: ExamArrangement, customAction: (() -> Void)? = nil) {
+        course = exam.courseName
+        time = academicText(exam.timeText)
+        campus = academicText(exam.campus)
+        location = TimetableClassroom.resolvedName(exam.location)
+        seat = academicText(exam.seatNumber).flatMap { ["—", "-", "--"].contains($0) ? nil : $0 }
+        fields = exam.fields.map { (name: $0.name, value: $0.value) }
+        timing = ExamTiming(time)
+        self.customAction = customAction
     }
 }
 
@@ -265,10 +301,10 @@ private struct ExamBoardContent: View {
     let now: Date
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var widePad = false
+    @State private var twoColumns = false
 
     private func tickets(_ entries: [ExamEntry], highlightFirst: Bool = false) -> some View {
-        let count = widePad && typeSize <= .xLarge ? 2 : 1
+        let count = twoColumns && typeSize <= .xLarge ? 2 : 1
         let column = GridItem(.flexible(), spacing: 14, alignment: .top)
         return LazyVGrid(columns: Array(repeating: column, count: count), spacing: 14) {
             ForEach(Array(entries.enumerated()), id: \.offset) { index, exam in
@@ -305,13 +341,7 @@ private struct ExamBoardContent: View {
                 tickets(finished)
             }
         }
-        #if os(iOS)
-        .onGeometryChange(for: Bool.self) { geometry in
-            geometry.size.width >= 700
-        } action: { wide in
-            widePad = wide && UIDevice.current.userInterfaceIdiom == .pad
-        }
-        #endif
+        .academicColumns($twoColumns)
     }
 }
 
@@ -361,11 +391,14 @@ private struct ExamTicket: View {
     var prominent = false
 
     var body: some View {
-        NavigationLink {
-            ExamDetail(exam: exam)
-        } label: {
-            ExamTicketFace(exam: exam, now: now, prominent: prominent)
-                .accessibilityElement(children: .combine)
+        let face = ExamTicketFace(exam: exam, now: now, prominent: prominent)
+            .accessibilityElement(children: .combine)
+        Group {
+            if let open = exam.customAction {
+                Button(action: open) { face }
+            } else {
+                NavigationLink { ExamDetail(exam: exam) } label: { face }
+            }
         }
         .buttonStyle(AcademicPressableStyle())
         .accessibilityIdentifier("exams.ticket")
@@ -427,6 +460,9 @@ private struct ExamTicketHead: View {
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         layout {
             VStack(alignment: .leading, spacing: 8) {
+                if exam.customAction != nil {
+                    Label("自定义考试", systemImage: "pencil").font(.caption).foregroundStyle(.secondary)
+                }
                 Text(exam.course)
                     .font(prominent ? Font.title3.weight(.bold) : Font.headline)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -587,11 +623,44 @@ private struct ExamDoneStamp: View {
 
 // MARK: - 详情
 
+private struct CustomExamDetail: View {
+    let store: CustomExamStore
+    let id: UUID
+    @State private var draft: CustomExam?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let current = store.exam(id: id)
+        Group {
+            if let current {
+                let edit = { draft = current }
+                ExamDetail(exam: ExamEntry(current.arrangement, customAction: edit))
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("编辑", action: edit)
+                        }
+                    }
+            }
+        }
+        .sheet(item: $draft, onDismiss: {
+            if store.exam(id: id) == nil { dismiss() }
+        }) { exam in
+            CustomExamForm(store: store, draft: exam)
+        }
+        .onChange(of: current == nil, initial: true) { _, removed in
+            guard removed else { return }
+            if draft != nil { draft = nil } else { dismiss() }
+        }
+    }
+}
+
 private struct ExamDetail: View {
     let exam: ExamEntry
 
     var body: some View {
-        AcademicDetailPage(title: exam.course, fields: exam.fields) {
+        let room = exam.location.flatMap { TimetableClassroom.code(fromName: $0) == nil ? nil : $0 }
+        let fields = exam.fields.filter { room == nil || $0.name != "场地" }
+        AcademicDetailPage(title: exam.course, fields: fields) {
             TimelineView(.everyMinute) { context in
                 ExamTicketFace(
                     exam: exam,
@@ -599,6 +668,7 @@ private struct ExamDetail: View {
                     prominent: exam.timing?.phase(at: context.date) != .finished
                 )
             }
+            if let room { ClassroomLocationRow(location: room) }
         }
     }
 }

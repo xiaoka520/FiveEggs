@@ -8,6 +8,13 @@ struct TimetableView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let model: TimetableModel
     let onSignOut: () -> Void
+    var learningCampus: CampusSession? = nil
+    var companion: () -> CompanionDataSource? = { nil }
+    var openTool: (CampusTool) -> Void = { _ in }
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
+    @State private var fitsInspector = false
+    @State private var hidesAgenda = false
+    private var showsInspector: Bool { fitsInspector && !hidesAgenda }
 
     @AppStorage(TimetableCampus.storageKey) private var campus = TimetableCampus.huangjiahu
     @Environment(\.appPalette) private var palette
@@ -28,7 +35,7 @@ struct TimetableView: View {
         var original: CourseMeeting? = nil
     }
 
-    private var showsCoursePanel: Bool { selectedMeeting != nil || courseFormSlot != nil }
+    private var showsCoursePanel: Bool { (selectedMeeting != nil && !showsInspector) || courseFormSlot != nil }
     @State private var courseRemovalFailed = false
     @State private var isWeekStripVisible = false
     @State private var showsWeekPicker = false
@@ -72,9 +79,19 @@ struct TimetableView: View {
 
     var body: some View {
         ZStack {
+            #if os(macOS)
+            adaptiveTimetable
+            #elseif os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                adaptiveTimetable
+            } else {
+                timetablePage
+            }
+            #else
             timetablePage
+            #endif
 
-            if let meeting = selectedMeeting {
+            if let meeting = selectedMeeting, !showsInspector {
                 coursePanel(close: { selectedMeeting = nil }) {
                     courseDetails(meeting).modifier(AccessibleDetailLayout())
                 }
@@ -135,6 +152,166 @@ struct TimetableView: View {
         let trigger: UUID
     }
 
+    #if os(iOS) || os(macOS)
+    private var adaptiveTimetable: some View {
+        HStack(spacing: 0) {
+            timetablePage
+            if showsInspector {
+                inspector
+                    #if os(macOS)
+                    .frame(width: 280)
+                    #else
+                    .frame(width: 304)
+                    #endif
+                    .padding(.leading, 4)
+                    .padding(.trailing, 14)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .background(AppPaletteBackground())
+        .onGeometryChange(for: Bool.self) { proxy in
+            #if os(macOS)
+            proxy.size.width >= 980
+            #else
+            proxy.size.width >= 980 && proxy.size.width > proxy.size.height
+            #endif
+        } action: { wide in
+            fitsInspector = wide
+        }
+        .onChange(of: model.weeklyMeetings) {
+            if fitsInspector, let selectedMeeting, !model.weeklyMeetings.contains(selectedMeeting) {
+                self.selectedMeeting = nil
+            }
+        }
+        .onChange(of: model.week) { if fitsInspector { selectedMeeting = nil } }
+    }
+
+    private var inspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(selectedMeeting == nil ? "今日安排" : "课程详情")
+                    .font(.title2.bold())
+                    .frame(minHeight: Self.buttonSize)
+                    .accessibilityAddTraits(.isHeader)
+                if let meeting = selectedMeeting {
+                    courseDetails(meeting)
+                        .padding(16)
+                        .background(inspectorCardBackground)
+                        .id(meeting)
+                } else {
+                    TimelineView(.everyMinute) { context in
+                        summary(at: context.date)
+                    }
+                }
+            }
+            #if os(macOS)
+            .padding(.vertical, Self.topPadding)
+            #else
+            .padding(.vertical, 18)
+            #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var inspectorCardBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 20)
+        return shape.fill(surface)
+            #if os(macOS)
+            .overlay { shape.strokeBorder(Color.fiveEggsSeparator.opacity(0.5)) }
+            #endif
+    }
+
+    private func nextClass(at now: Date, fallback: WatchSnapshot.Schedule?) -> CampusShortcutData.Entry? {
+        var schedule = fallback
+        if model.isCurrentTerm, let calendar = model.calendar, let timetable = model.visibleTimetable {
+            schedule = WatchScheduleBuilder.make(meetings: timetable.meetings, calendar: calendar, campus: campus)
+        }
+        guard let schedule else { return nil }
+        return try? CampusShortcutData.next(schedule, after: model.clock(now))
+    }
+
+    @ViewBuilder
+    private func summary(at now: Date) -> some View {
+        let content = companion()?.content
+        let next = nextClass(at: now, fallback: content?.schedule)
+        let exam = try? CampusShortcutData.nextExam(content?.exams ?? [], after: now)
+        summaryCard("下一节课", icon: "book.closed") {
+            eventSummary(next, empty: "暂无后续课程")
+        }
+        Button { openTool(.exams) } label: {
+            summaryCard("近期考试", icon: "list.clipboard", link: true) {
+                eventSummary(exam, empty: content?.exams == nil ? "查看考试安排" : "暂无后续考试")
+            }
+        }
+        .buttonStyle(.plain)
+        let tasks = upcomingTasks(at: now)
+        summaryCard("待办任务", icon: "checkmark.square") {
+            if tasks.isEmpty {
+                Text("暂无已知截止时间").foregroundStyle(.secondary)
+            } else {
+                ForEach(tasks, id: \.tool) { item in
+                    Button { openTool(item.tool) } label: {
+                        HStack {
+                            Text(item.tool.title).font(.headline)
+                            Spacer()
+                            Text("\(item.count) 项").foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func upcomingTasks(at now: Date) -> [(tool: CampusTool, count: Int)] {
+        CampusTool.allCases.filter(\.usesMiniCard).compactMap { tool in
+            if let review {
+                guard !review.disconnectedPlatforms.contains(tool),
+                      now < review.learningDate.addingTimeInterval(2 * 86400) else { return nil }
+                return (tool, tool == .chaoxing || tool == .zhihuishu ? 2 : 1)
+            }
+            guard let learningCampus, learningCampus.isLearningSignedIn(tool) else { return nil }
+            let count = learningCampus.upcomingDeadlines(for: tool, now: now).count
+            return count > 0 ? (tool, count) : nil
+        }
+    }
+
+    private func summaryCard<Content: View>(_ title: LocalizedStringKey, icon: String, link: Bool = false,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(title, systemImage: icon).font(.headline).foregroundStyle(accent)
+                Spacer()
+                if link { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+            }
+            content()
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(inspectorCardBackground)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func eventSummary(_ entry: CampusShortcutData.Entry?, empty: LocalizedStringKey) -> some View {
+        if let entry, let start = entry.start {
+            Text(entry.name).font(.title3.bold())
+            Text(start, format: .dateTime.month().day().weekday().hour().minute())
+                .environment(\.timeZone, TimetableCampus.calendar.timeZone)
+                .foregroundStyle(.secondary)
+            if let location = entry.location {
+                Label(location, systemImage: "mappin.and.ellipse").foregroundStyle(.secondary)
+            }
+        } else {
+            Text(empty).foregroundStyle(.secondary)
+        }
+    }
+    #endif
+
     private var timetablePage: some View {
         GeometryReader { viewport in
             #if os(iOS)
@@ -152,7 +329,7 @@ struct TimetableView: View {
                     let textScale = 1 + min(max((viewport.size.width - 700) / 525, 0), 1) * 0.55
                     #elseif os(iOS)
                     // Measure the capped grid, not the full display: split windows must stay readable.
-                    let gridWidth = min(max(viewport.size.width - Self.pageMargin * 2, 0), 850)
+                    let gridWidth = min(max(viewport.size.width - Self.pageMargin * 2, 0), fitsInspector ? 1220 : 850)
                     let textScale: CGFloat = UIDevice.current.userInterfaceIdiom == .pad
                         ? 1 + min(max((gridWidth - 500) / 350, 0), 1) * 0.5
                         : 1
@@ -180,7 +357,7 @@ struct TimetableView: View {
                 .frame(maxWidth: 1220)
                 .padding(.horizontal, 20)
                 #else
-                .frame(maxWidth: 850)
+                .frame(maxWidth: fitsInspector ? 1220 : 850)
                 .padding(.horizontal, Self.pageMargin)
                 #endif
                 .padding(.top, Self.topPadding)
@@ -274,6 +451,24 @@ struct TimetableView: View {
 
     @ViewBuilder
     private var headerActions: some View {
+        if fitsInspector {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    selectedMeeting = nil
+                    hidesAgenda.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.trailing")
+                    .frame(width: Self.buttonSize, height: Self.buttonSize)
+                    .background(surface, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(accent)
+            #if os(macOS)
+            .help(hidesAgenda ? Text("显示今日安排") : Text("收起侧栏"))
+            #endif
+            .accessibilityLabel(hidesAgenda ? Text("显示今日安排") : Text("收起侧栏"))
+        }
         if dynamicTypeSize.isAccessibilitySize && model.visibleTimetable != nil {
             HStack(spacing: 0) {
                 weekArrow("上一周", icon: "chevron.backward", offset: -1)
@@ -681,6 +876,7 @@ struct TimetableView: View {
                     courseOrder: courseOrder,
                     accent: accent,
                     textScale: textScale,
+                    selected: showsInspector ? selectedMeeting : nil,
                     onSelect: { selectedMeeting = $0 },
                     onSelectEmptySlot: { weekday, sections in
                         guard let term = model.selectedTerm else { return }
@@ -1033,7 +1229,7 @@ struct TimetableView: View {
     }
 }
 
-private struct ClassroomLocationRow: View {
+struct ClassroomLocationRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let location: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

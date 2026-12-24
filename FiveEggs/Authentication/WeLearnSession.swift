@@ -33,7 +33,8 @@ final class WeLearnSession {
     }
 
     var savedCredential: LearningSync.Credential? {
-        try? store.sync.credential(.welearn) ?? store.sync.localLogin(.welearn)
+        if store.sync.syncsRenewal { return try? store.sync.renewalLogin(.welearn) }
+        return try? store.sync.credential(.welearn) ?? store.sync.renewalLogin(.welearn)
     }
 
     func signIn(_ candidate: WeLearnClient, password: String? = nil, automaticLogin: Bool = true) {
@@ -42,11 +43,13 @@ final class WeLearnSession {
         storageFailure = false
         store.sync.allowsWeLearnRenewal = automaticLogin
         do {
-            try store.sync.setLocalLogin(.welearn, account: candidate.account, password: automaticLogin ? password : nil)
-            if let password {
-                try store.sync.save(.welearn, account: candidate.account, password: password)
-            } else if candidate.account.isEmpty {
-                try store.sync.deletePassword(.welearn)
+            try store.sync.setRenewalLogin(.welearn, account: candidate.account, password: automaticLogin ? password : nil)
+            if !store.sync.syncsRenewal {
+                if let password, automaticLogin {
+                    try store.sync.save(.welearn, account: candidate.account, password: password)
+                } else {
+                    try store.sync.deletePassword(.welearn)
+                }
             }
         } catch {
             LearningLoginRetry.log("welearn", "storageFailed", error: error)
@@ -58,6 +61,22 @@ final class WeLearnSession {
         client = candidate
         if ProcessInfo.processInfo.isLowPowerModeEnabled { start(allowSavedLogin: false) }
         else { refresh() }
+    }
+
+    func reloadSyncedLogin() {
+        guard store.sync.enabled, !loading, !closed else { return }
+        do {
+            let incoming = try store.snapshot()
+            if let savedSnapshot, incoming != savedSnapshot {
+                client = nil
+                self.savedSnapshot = nil
+                discardTasks()
+            }
+            if client == nil, incoming != nil || (!expired && savedCredential != nil) {
+                needsLogin = false
+                prepareLogin()
+            }
+        } catch { storageFailure = true }
     }
 
     func prepareLogin() {
@@ -301,8 +320,8 @@ final class WeLearnSession {
         if explicit {
             store.sync.allowsWeLearnRenewal = true
             do {
-                try store.sync.setLocalLogin(.welearn, account: "", password: nil)
-                try store.sync.deletePassword(.welearn)
+                try store.sync.setRenewalLogin(.welearn, account: "", password: nil)
+                if !store.sync.syncsRenewal { try store.sync.deletePassword(.welearn) }
             } catch {
                 LearningLoginRetry.log("welearn", "storageFailed", error: error)
                 storageFailure = true

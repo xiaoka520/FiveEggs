@@ -80,7 +80,7 @@ final class EducgSession {
             guard try !store.matches(snapshot) else { return false }
             LearningLoginRetry.log("educg", "snapshotChanged")
             // A missing snapshot alone does not revoke this device's saved login.
-            if let incoming = try store.read()?.account,
+            if !LearningSync(studentID: store.studentID).syncsRenewal, let incoming = try store.read()?.account,
                let saved = try store.renewalCredential(), incoming != saved.account {
                 try store.revokeRenewal()
             }
@@ -120,9 +120,16 @@ final class EducgSession {
         try Task.checkCancellation()
         let challenge = try await EducgLogin.prepare(account: account)
         try Task.checkCancellation()
-        let code = try await Task.detached(priority: .userInitiated) {
-            try EducgCaptchaRecognizer().recognize(imageData: challenge.captchaImage).code
-        }.value
+        let code: String
+        if challenge.requiresCaptcha {
+            LearningLoginRetry.log("educg", "imageChallenge")
+            code = try await Task.detached(priority: .userInitiated) {
+                try EducgCaptchaRecognizer().recognize(imageData: challenge.captchaImage).code
+            }.value
+        } else {
+            LearningLoginRetry.log("educg", "studentFormWithoutImage")
+            code = ""
+        }
         try Task.checkCancellation()
         let client = try await challenge.login(password: password, captchaCode: code)
         try Task.checkCancellation()

@@ -13,6 +13,7 @@ final class ReviewDemoState {
         let date: Date
     }
 
+    let evaluations = DemoEvaluations()
     var room = "学生公寓洗衣房"
     var follows: Set<String> = ["洗衣机 08"]
     var orders = [
@@ -33,6 +34,7 @@ final class ReviewDemoState {
     var cloudSynced = false
     var cloudTimetable = true
     var cloudCustomCourses = true
+    var cloudCustomExams = false
     var cloudPreferences = true
     var cloudCaches = true
     var cloudOTP = true

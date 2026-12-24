@@ -1,5 +1,7 @@
 """Render the public legal pages from the App's bundled Markdown."""
 import argparse
+import re
+from datetime import date
 import subprocess
 from html import escape
 from pathlib import Path
@@ -28,7 +30,30 @@ def page(title, language, base, navigation, body):
 """
 
 
+def validate_documents():
+    source = (RESOURCES.parent / "Views/LegalViews.swift").read_text(encoding="utf-8")
+    for route, (filename, _, _) in DOCUMENTS.items():
+        revision = re.search(rf'static let {route}Version = "([^"]+)"', source)
+        if not revision:
+            raise ValueError(f"Missing {route} version")
+        day = date.fromisoformat(revision[1])
+        zh, en = [
+            (RESOURCES / f"{filename}{suffix}.md").read_text(encoding="utf-8")
+            for suffix in ("", ".en")
+        ]
+        if (f"{day.year}年{day.month}月{day.day}日" not in zh.splitlines()[2]
+                or f"{day:%B} {day.day}, {day.year}" not in en.splitlines()[2]):
+            raise ValueError(f"{filename} update dates must match {route}Version")
+        for pattern in (r"^## [0-9]+", r"^\|", r"\]\(([^)]+)\)"):
+            if re.findall(pattern, zh, re.M) != re.findall(pattern, en.replace("PRIVACY.en.md", "PRIVACY.md"), re.M):
+                raise ValueError(f"{filename} translations differ in sections, table size or links")
+        for name in ("PTA", "WE Learn", "Apple Watch", "Siri"):
+            if (name in zh) != (name in en):
+                raise ValueError(f"{filename} translations disagree about {name}")
+
+
 def build(output):
+    validate_documents()
     output.mkdir(parents=True, exist_ok=True)
     (output / "style.css").write_bytes(Path(__file__).with_name("style.css").read_bytes())
     links = []
@@ -45,7 +70,7 @@ def build(output):
             markdown = (RESOURCES / f"{filename}{suffix}.md").read_text(encoding="utf-8")
             markdown = markdown.replace(
                 f"](PRIVACY{suffix}.md)", f"]({base}privacy/{'en/' if english else ''})"
-            ).replace("](LICENSE)", f"]({base}license.txt)")
+            ).replace("](AGPL-3.0.txt)", f"]({base}license.txt)")
             language = "en" if english else "zh-Hans"
             switch = (
                 '<a href="../" lang="zh-Hans" hreflang="zh-Hans">简体中文</a>'

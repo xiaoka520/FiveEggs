@@ -6,28 +6,138 @@ import WUSTFoundation
 
 @MainActor
 struct LearningSyncTests {
+    @Test func schoolConsentKeepsLegacyKeysAndStaysLocalToEachPlatform() {
+        let id = UUID().uuidString
+        let chaoxing = SchoolLearningAccess(platform: .chaoxing, studentID: id)
+        let zhihuishu = SchoolLearningAccess(platform: .zhihuishu, studentID: id)
+        let defaults = UserDefaults.standard
+        func hash(_ text: String) -> String {
+            SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let cx = "learning.keychain.v1." + hash(id) + ".chaoxing.connected"
+        let zhs = "zhihuishu.schoolSSOConsent.v1." + hash("zhihuishu.tasks." + id)
+        defer {
+            defaults.removeObject(forKey: cx)
+            defaults.removeObject(forKey: zhs)
+        }
+        defaults.set(true, forKey: cx)
+        #expect(chaoxing.allowsAutomaticLogin)
+        #expect(!zhihuishu.allowsAutomaticLogin)
+        defaults.set(true, forKey: zhs)
+        #expect(zhihuishu.allowsAutomaticLogin)
+        chaoxing.allowsAutomaticLogin = false
+        #expect(!defaults.bool(forKey: cx))
+        #expect(zhihuishu.allowsAutomaticLogin)
+        #expect(!SchoolLearningAccess(platform: .zhihuishu, studentID: "").allowsAutomaticLogin)
+    }
+
+    @Test func upgradeDoesNotExportUntilConfirmedAndPreservesRevocations() throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let key = "learning.keychain.v1." + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+        let cx = SchoolLearningAccess(platform: .chaoxing, studentID: id)
+        let zhs = SchoolLearningAccess(platform: .zhihuishu, studentID: id)
+        let cloud = LearningItem(service: "educg.credentials", studentID: id, cloud: true)
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            try? sync.clearDeviceLogin(.educg)
+            cx.allowsAutomaticLogin = false
+            zhs.allowsAutomaticLogin = false
+        }
+        UserDefaults.standard.set(true, forKey: key)
+        cx.allowsAutomaticLogin = true
+        try sync.setRenewalLogin(.educg, account: "example", password: "demo")
+        #expect(!sync.syncsRenewal)
+        #expect(try cloud.read() == nil)
+        try sync.setEnabled(true)
+        #expect(sync.syncsRenewal && sync.syncsEducg && sync.syncsPTA)
+        #expect(try cloud.read() != nil)
+        UserDefaults.standard.removeObject(forKey: key + ".chaoxing.connected")
+        #expect(cx.allowsAutomaticLogin && !zhs.allowsAutomaticLogin)
+        try sync.clearDeviceLogin(.educg)
+        #expect(try sync.renewalLogin(.educg)?.account == "example")
+        cx.allowsAutomaticLogin = false
+        zhs.allowsAutomaticLogin = true
+        try sync.setRenewalLogin(.educg, account: "", password: nil)
+        try sync.setEnabled(false)
+        #expect(!cx.allowsAutomaticLogin && zhs.allowsAutomaticLogin)
+        #expect(try sync.renewalLogin(.educg) == nil)
+        cx.allowsAutomaticLogin = true
+        try sync.setRenewalLogin(.educg, account: "stale", password: "old")
+        try sync.setEnabled(true)
+        #expect(!cx.allowsAutomaticLogin)
+        #expect(try sync.renewalLogin(.educg) == nil)
+    }
+
+    @Test func savedRenewalsAreScopedAndSurviveDisablingSync() throws {
+        let sync = LearningSync(studentID: UUID().uuidString)
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            for platform in LearningSync.RenewalPlatform.allCases { try? sync.clearDeviceLogin(platform) }
+        }
+        for platform in LearningSync.RenewalPlatform.allCases {
+            try sync.setRenewalLogin(platform, account: platform.rawValue, password: "example")
+        }
+        try sync.setEnabled(true)
+        for platform in LearningSync.RenewalPlatform.allCases {
+            try sync.clearDeviceLogin(platform)
+            #expect(try sync.renewalLogin(platform)?.account == platform.rawValue)
+        }
+        try sync.setEnabled(false)
+        try sync.removeCloudItems()
+        for platform in LearningSync.RenewalPlatform.allCases {
+            #expect(try sync.renewalLogin(platform)?.account == platform.rawValue)
+        }
+    }
+
+    @Test func legacyPasswordsAreDeletionOnlyAndKeepTheirOriginalScopes() throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let local = LearningSessionStore<String>(service: "zhihuishu.renewal", studentID: id)
+        let cloud = LearningSessionStore<String>(service: "zhihuishu.credentials", studentID: id)
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            _ = local.deleteSnapshot()
+        }
+        try local.save("legacy-local")
+        try sync.removeLegacyZhihuishuLocalPassword()
+        #expect(try local.snapshot() == nil)
+        try sync.setEnabled(true)
+        try cloud.save("legacy-cloud")
+        try sync.setEnabled(false)
+        try sync.removeLegacyZhihuishuCloudPasswordIfEnabled()
+        try sync.setEnabled(true)
+        #expect(try cloud.snapshot() == "legacy-cloud")
+        try sync.removeLegacyZhihuishuCloudPasswordIfEnabled()
+        #expect(try cloud.snapshot() == nil)
+    }
+
     @Test func optInMigrationIsolationAndRemoval() throws {
         let id = UUID().uuidString
         let sync = LearningSync(studentID: id)
         let other = LearningSync(studentID: UUID().uuidString)
-        let store = LearningSessionStore<String>(service: "welearn", studentID: id)
+        let store = LearningSessionStore<WeLearnSessionSnapshot>(service: "welearn", studentID: id)
+        let local = try JSONDecoder().decode(WeLearnSessionSnapshot.self, from: Data(#"{"account":"demo","cookies":[]}"#.utf8))
+        let updated = try JSONDecoder().decode(WeLearnSessionSnapshot.self, from: Data(#"{"account":"other","cookies":[]}"#.utf8))
         defer {
             try? sync.setEnabled(false)
             try? sync.removeCloudItems()
             _ = store.deleteSnapshot()
         }
         #expect(!sync.enabled)
-        try store.save("local")
+        try store.save(local)
         try sync.setEnabled(true, campusPassword: "example")
-        #expect(try store.snapshot() == "local")
+        #expect(try store.snapshot() == local)
         #expect(try sync.credential(.chaoxing)?.account == id)
         try sync.save(.welearn, account: "demo", password: "example2")
         #expect(try sync.credential(.welearn)?.account == "demo")
-        #expect(try sync.credential(.zhihuishu) == nil)
         #expect(try other.credential(.welearn) == nil)
-        try store.save("updated")
+        try store.save(updated)
         try sync.setEnabled(false)
-        #expect(try store.snapshot() == "updated")
+        #expect(try store.snapshot() == updated)
         #expect(try sync.credential(.welearn) == nil)
         try sync.removeCloudItems()
         try sync.setEnabled(true)
@@ -35,7 +145,76 @@ struct LearningSyncTests {
         #expect(try sync.credential(.chaoxing) == nil)
     }
 
-    @Test func expirationPreservesPasswordUntilPlatformLogout() async throws {
+    @Test func neverUploadsRenewalForDifferentSyncedAccount() throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let store = EducgSessionStore(studentID: id)
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            try? store.remove()
+        }
+        try sync.setEnabled(true)
+        try store.save(JSONDecoder().decode(EducgSessionSnapshot.self,
+            from: Data(#"{"account":"cloud","cookies":[]}"#.utf8)))
+        try sync.setEnabled(false)
+        try store.setRenewal(account: "device", password: "example")
+        try sync.setEnabled(true)
+        #expect(try store.read()?.account == "cloud")
+        #expect(try store.renewalCredential() == nil)
+    }
+
+    @Test func schoolGrantArrivesAfterStartupAndLogoutWinsOverStaleSession() async throws {
+        let id = UUID().uuidString
+        let sync = LearningSync(studentID: id)
+        let session = ZhihuishuSession(studentID: id)
+        let grant = SchoolLearningAccess(platform: .zhihuishu, studentID: id)
+        let store = ZhihuishuStore(studentID: id)
+        defer {
+            session.close()
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            _ = store.deleteSnapshot()
+            grant.allowsAutomaticLogin = false
+        }
+        try sync.setEnabled(true)
+        var attempts = 0
+        session.prepareLogin { attempts += 1; return nil }
+        while session.loading { await Task.yield() }
+        #expect(attempts == 0)
+        try grant.setPermission(true)
+        session.reloadSyncedLogin()
+        while session.loading { await Task.yield() }
+        #expect(attempts == 1)
+        try grant.setPermission(false)
+        try store.save(JSONDecoder().decode(ZhihuishuSessionSnapshot.self,
+            from: Data(#"{"studentID":"\#(id)","cookies":[]}"#.utf8)))
+        session.reloadSyncedLogin()
+        #expect(!session.loading && !session.isSignedIn)
+        #expect(try store.snapshot() != nil)
+        #expect(attempts == 1)
+    }
+
+    @Test func synchronizedSignOutRemovesPasswordWithoutAffectingOtherAccounts() throws {
+        let sync = LearningSync(studentID: UUID().uuidString)
+        let other = LearningSync(studentID: UUID().uuidString)
+        defer {
+            for item in [sync, other] {
+                try? item.setEnabled(false)
+                try? item.removeCloudItems()
+                try? item.clearDeviceLogin(.pta)
+            }
+        }
+        for item in [sync, other] {
+            try item.setEnabled(true)
+            try item.setRenewalLogin(.pta, account: "demo", password: "example")
+        }
+        PTASession(studentID: sync.studentID).signOut()
+        #expect(try sync.renewalLogin(.pta) == nil)
+        #expect(try other.renewalLogin(.pta)?.account == "demo")
+    }
+
+    @Test func schoolSessionExpiryAndLogoutPreserveOtherPlatformCredentials() async throws {
         let id = UUID().uuidString
         let sync = LearningSync(studentID: id)
         let store = ZhihuishuStore(studentID: id)
@@ -47,7 +226,7 @@ struct LearningSyncTests {
             _ = store.deleteSnapshot()
         }
         try sync.setEnabled(true)
-        try sync.save(.zhihuishu, account: id, password: "example")
+        store.allowsAutomaticLogin = true
         try sync.save(.welearn, account: "example", password: "other")
         let expired = try JSONDecoder().decode(ZhihuishuSessionSnapshot.self,
             from: Data("{\"studentID\":\"\(id)\",\"cookies\":[]}".utf8))
@@ -57,9 +236,9 @@ struct LearningSyncTests {
         while session.loading { await Task.yield() }
         #expect(session.needsLogin)
         #expect(try store.snapshot() == nil)
-        #expect(try sync.credential(.zhihuishu)?.account == id)
+        #expect(store.allowsAutomaticLogin)
         session.signOut()
-        #expect(try sync.credential(.zhihuishu) == nil)
+        #expect(!store.allowsAutomaticLogin)
         #expect(try sync.credential(.welearn)?.account == "example")
     }
 
@@ -75,7 +254,7 @@ struct LearningSyncTests {
             return .smsRequired
         }
         defer { session.signOut(); session.close() }
-        try sync.setLocalLogin(.welearn, account: "example", password: "local-password")
+        try sync.setRenewalLogin(.welearn, account: "example", password: "local-password")
         try store.save(JSONDecoder().decode(WeLearnSessionSnapshot.self,
             from: Data(#"{"account":"example","cookies":[]}"#.utf8)))
         session.refresh()
@@ -85,7 +264,7 @@ struct LearningSyncTests {
         #expect(session.needsLogin && session.expired)
         #expect(try store.snapshot() == nil)
         session.signOut()
-        #expect(try sync.localLogin(.welearn) == nil)
+        #expect(try sync.renewalLogin(.welearn) == nil)
     }
 
     @Test func weLearnSkipsAppleMismatchedOrDisabledPasswordLogin() async throws {
@@ -99,7 +278,7 @@ struct LearningSyncTests {
             }
             defer { session.signOut(); session.close() }
             sync.allowsWeLearnRenewal = account != "example"
-            try sync.setLocalLogin(.welearn, account: "example", password: "local-password")
+            try sync.setRenewalLogin(.welearn, account: "example", password: "local-password")
             try store.save(JSONDecoder().decode(WeLearnSessionSnapshot.self,
                 from: Data(#"{"account":"\#(account)","cookies":[]}"#.utf8)))
             session.refresh()
@@ -108,7 +287,7 @@ struct LearningSyncTests {
         }
     }
 
-    @Test func educgRenewalStaysLocalAndRequiresMatchingAccount() throws {
+    @Test func educgRenewalSurvivesSyncAndRequiresMatchingAccount() throws {
         let id = UUID().uuidString
         let store = EducgSessionStore(studentID: id)
         let sync = LearningSync(studentID: id)

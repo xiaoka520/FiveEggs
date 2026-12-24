@@ -430,9 +430,7 @@ struct CustomCourseForm: View {
     }
 
     private var resolvedLocation: String? {
-        let input = Self.clean(location)
-        guard !input.isEmpty else { return nil }
-        return TimetableClassroom.name(fromCode: input) ?? input
+        TimetableClassroom.resolvedName(location)
     }
 
     /// 按填的地点取作息：有的教学楼上课时间和别处不一样
