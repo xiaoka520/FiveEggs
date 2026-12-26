@@ -3,7 +3,7 @@
 **Last updated:** December 24, 2026
 **Effective date:** December 24, 2026
 
-**App version:** FiveEggs 0.2.2
+**App version:** FiveEggs 0.2.3
 
 Welcome to FiveEggs (the “App”). These Terms are an agreement between you and the independent developer Enming Cao (the “Developer”). They govern your use of campus support services through the App. Please read these Terms carefully before using the App, especially the provisions on third-party services, data accuracy, and limitations of liability.
 
@@ -52,6 +52,10 @@ Apple Watch, widgets, Live Activities, Siri and Shortcuts may display or read ou
 
 **Saving a teaching evaluation draft sends your scores and comments to the university.** A draft does not count as a final submission. Check the course, instructor, scores and comments before confirming. You may be unable to change or withdraw a submitted evaluation. If the result is unclear, check the status in the university’s academic system before trying again.
 
+**Campus Card can display up to two meters.** Only check rooms you are authorized to view. Confirming a new or replacement first meter changes the default meter in the university’s Campus Card system. Adding or removing the second meter leaves that default unchanged. Balances marked “Estimated” use the remaining electricity and the unit rate. Check university records for the actual balance and final charges.
+
+**Placing a UJing order, paying and starting the washer are separate actions.** Check the location, machine number, program and price before ordering. Confirming payment opens Alipay. Payment does not start the washer. Before starting it via Bluetooth, stand near the washer, match it to your order and check that it is safe to start. If the result is unclear, check your UJing order, Alipay transaction and machine status before trying again.
+
 ## 5. iCloud Sync
 
 Some App features may use Apple iCloud to sync App data. Sync depends on device settings, Apple Account status, available storage, network connectivity, and service availability.
@@ -61,6 +65,8 @@ You can manage sync through the applicable settings. Keep your Apple Account and
 The [iCloud Terms and Conditions](https://www.apple.com/legal/internet-services/icloud/) and applicable regional rules also apply to iCloud services.
 
 Learning platform sync is off by default. iCloud Keychain can sync the following items across trusted devices using the same Apple Account and campus ID. Sessions for all five platforms, automatic sign-in permissions for Chaoxing and Zhihuishu, the campus password used by Chaoxing and saved renewal credentials for WE Learn, Educg and PTA may allow automatic access on another device. Existing users must confirm the expanded scope in iCloud Sync. Until then, Educg and PTA passwords and automatic campus sign-in permissions stay on this device. Turning off sync keeps local and cloud copies. You can then delete cloud records separately.
+
+Campus Card sync is off by default. When enabled, other devices using the same Apple Account and student ID with this feature enabled can receive saved card passwords and tokens via iCloud Keychain and sign in automatically. Enable it only on trusted devices. Syncing the second meter also requires the main iCloud Sync switch. Turning off that switch leaves Campus Card credential sync unchanged.
 
 ## 6. Privacy
 

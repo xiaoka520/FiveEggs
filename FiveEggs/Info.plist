@@ -2,10 +2,23 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>确认启动后，通过蓝牙匹配并连接已付款订单对应的 U 净洗衣机，发送启动指令。</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>用于在「五颗蛋课表」中添加课程和考试，并更新或移除已同步的日程。</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>alipay</string>
+		<string>alipays</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>top.listfx.FiveEggs.ujing</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>fiveeggs-ujing-pay</string></array>
+		</dict>
 		<dict>
 			<key>CFBundleURLName</key>
 			<string>top.listfx.FiveEggs.widgets</string>

@@ -69,6 +69,85 @@ struct OTPAndToolsTests {
         #expect(sample.code == "081804")
     }
 
+    @Test @MainActor func campusCardRetryWindow() throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        var record = CampusCardCredential(account: "test", password: "fixture")
+        let initial = record.reserve(at: start)
+        let retry = record.reserve(at: start.addingTimeInterval(5))
+        #expect(initial == .initial)
+        #expect(retry == .retry)
+        let bytes = try JSONEncoder().encode(record)
+        var restored = try JSONDecoder().decode(CampusCardCredential.self, from: bytes)
+        let blocked = restored.reserve(at: start.addingTimeInterval(1804))
+        let next = restored.reserve(at: start.addingTimeInterval(1805))
+        let nextRetry = restored.reserve(at: start.addingTimeInterval(1806))
+        #expect(blocked == nil)
+        #expect(next == .initial)
+        #expect(nextRetry == .retry)
+    }
+
+    @Test @MainActor func campusCardRetrySurvivesRelaunch() async throws {
+        let id = UUID().uuidString
+        let item = CampusCardCredential.item(for: id)
+        defer { try? item.remove() }
+        try item.write(JSONEncoder().encode(CampusCardCredential(account: "test", password: "fixture")))
+        var attempts = 0
+        for _ in 0..<3 {
+            let session = CampusCardSession(studentID: id) { _, _ in
+                attempts += 1
+                throw CampusCardError.loginFailed
+            }
+            session.open()
+            session.open()
+            for _ in 0..<100 where session.restoring { await Task.yield() }
+            #expect(!session.restoring)
+            #expect(attempts == 2)
+            session.close()
+        }
+        let other = CampusCardSession(studentID: UUID().uuidString)
+        other.open()
+        #expect(!other.hasSavedLogin)
+        let current = CampusCardSession(studentID: id)
+        current.signOut()
+        #expect(try item.read() == nil)
+    }
+
+    @Test @MainActor func meterSymbolRequiresUnambiguousUsage() {
+        #expect(MeterStyle("302 · 照明").symbol == "lightbulb.fill")
+        #expect(MeterStyle("302 · 空调").symbol == "snowflake")
+        for name in ["303", "综合用电", "照明和空调", "非空调", nil] {
+            #expect(MeterStyle(name).symbol == "bolt.fill")
+        }
+    }
+
+    @Test @MainActor func meterSelectionLimitsAndReplaces() {
+        struct Choice: ElectricityChoice {
+            let name: String
+            var id: Self { self }
+            var address: String { name }
+            var kind: CampusElectricityLocation.Kind { .room }
+            var isMeter: Bool { true }
+        }
+        let a = Choice(name: "照明"), b = Choice(name: "空调"), c = Choice(name: "其他")
+        var selection = MeterSelection<Choice>()
+        selection.toggle([a])
+        selection.toggle([b])
+        selection.toggle([c])
+        #expect(selection.paths == [[a], [b]])
+        selection.toggle([a])
+        selection.toggle([c])
+        #expect(selection.paths == [[b], [c]])
+    }
+
+    @Test @MainActor func campusCardBalancePreservesZeroAndUsesMeterFallback() {
+        var result = CampusCardResult()
+        #expect(result.displayedCard == nil)
+        result.fallback = 35
+        #expect(result.displayedCard == 35)
+        result.card = 0
+        #expect(result.displayedCard == 0)
+    }
+
     @Test @MainActor func toolAccessTracksSessionAndFeatureFlags() {
         #expect(CampusTool.available(signedIn: true, demo: false, shuttle: true, notices: true) == CampusTool.allCases)
         let demo = CampusTool.available(signedIn: false, demo: true, shuttle: false, notices: false)
@@ -93,7 +172,8 @@ struct OTPAndToolsTests {
         #expect(order.stored == restored.stored)
         order.move([.shuttle], before: nil, in: [.shuttle, .library])
         #expect(order.visible(all, in: .services) == [.library, .shuttle])
-        #expect(order.visible(all, in: .life) == [.notices, .laundry])
+        #expect(order.visible(all, in: .life) == [.laundry, .campusCard, .notices])
+        #expect(ToolOrder("notices,campusCard,laundry").visible(all, in: .life) == [.notices, .campusCard, .laundry])
         order.move([.weLearn], before: .chaoxing, in: order.platforms(all))
         #expect(ToolOrder(order.stored).platforms(all) == [.weLearn, .chaoxing, .zhihuishu, .educg, .pta])
         #expect(order.visible(all, in: .academics) == restored.visible(all, in: .academics))

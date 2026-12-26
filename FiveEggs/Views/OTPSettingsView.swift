@@ -23,6 +23,7 @@ struct OTPSettingsView: View {
             }
         }
         .navigationTitle("安全令牌")
+        .onAppear { AppDebug.log("screen.open 安全令牌") }
         .fiveEggsInlineTitle()
         .sheet(item: $setup, onDismiss: {
             Task { await loadStatus() }

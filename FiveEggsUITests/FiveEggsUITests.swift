@@ -54,6 +54,22 @@ final class FiveEggsUITests: XCTestCase {
     }
 
     @MainActor
+    func testLoginDiagnosticsExport() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let logs = app.buttons["诊断日志"]
+        XCTAssertTrue(logs.waitForExistence(timeout: 10))
+        logs.tap()
+        let export = app.buttons["导出日志"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        XCTAssertTrue(export.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        export.tap()
+        let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["保存", "存储", "Save"])).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testPasswordRecoveryOpensFromLoginFooter() {
         let app = XCUIApplication()
         app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
@@ -208,13 +224,17 @@ final class FiveEggsUITests: XCTestCase {
     }
 
     @MainActor
-    private func enterReviewPassword(in app: XCUIApplication) {
+    private func enterReviewPassword(in app: XCUIApplication, submitWithKeyboard: Bool = false) {
         let password = app.secureTextFields["login.password"]
         password.tap()
         password.typeText("FiveEggsReview2026")
         let agreement = app.buttons["同意用户服务协议及隐私政策"]
         if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
-        app.buttons["login.submit"].tap()
+        if submitWithKeyboard {
+            password.typeText("\n")
+        } else {
+            app.buttons["login.submit"].tap()
+        }
         XCTAssertTrue(app.buttons["我"].waitForExistence(timeout: 10))
     }
 
@@ -438,6 +458,88 @@ final class FiveEggsUITests: XCTestCase {
         XCTAssertEqual(learning.value as? String, "0")
         learning.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         XCTAssertEqual(learning.value as? String, "1")
+    }
+
+    @MainActor
+    func testCampusCardSummary() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        if let current = account.value as? String, current != account.placeholderValue, !current.isEmpty {
+            account.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        account.typeText("fiveeggs-review")
+        guard account.value as? String == "fiveeggs-review" else {
+            return XCTFail("未能切换到演示账号")
+        }
+        account.typeText("\n")
+        enterReviewPassword(in: app, submitWithKeyboard: true)
+        app.buttons["工具"].tap()
+        let card = app.buttons["tools.campusCard"]
+        XCTAssertTrue(app.buttons["tools.grades"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        captureStoreScreenshot(app, name: "Campus card entry")
+        card.tap()
+        XCTAssertTrue(app.staticTexts["校园卡余额"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["电费余额（估算）"].exists)
+        captureStoreScreenshot(app, name: "Campus card summary")
+
+        func tap(_ name: String) {
+            let button = app.buttons[name].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+        }
+        XCTAssertTrue(app.staticTexts["card.defaultBadge"].exists)
+        tap("card.chooseRoom")
+        let done = app.buttons["card.done"].firstMatch
+        XCTAssertTrue(app.buttons["照明"].waitForExistence(timeout: 5))
+        let top = done.frame.minY
+        tap("空调")
+        XCTAssertEqual(done.frame.minY, top, accuracy: 2)
+        captureStoreScreenshot(app, name: "Meter choices")
+        tap("card.done")
+        let addresses = app.staticTexts.matching(identifier: "card.address")
+        XCTAssertTrue(addresses.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertEqual(addresses.count, 2)
+        XCTAssertTrue(addresses.element(boundBy: 0).label.contains("照明"))
+        XCTAssertTrue(addresses.element(boundBy: 1).label.contains("空调"))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "card.defaultBadge").count, 1)
+        captureStoreScreenshot(app, name: "Selected meter")
+
+        tap("card.chooseRoom")
+        tap("card.swap")
+        tap("card.done")
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 4))
+        captureStoreScreenshot(app, name: "Confirm default")
+        app.alerts.buttons["设为默认"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["card.chooseRoom"].waitForExistence(timeout: 4))
+        XCTAssertTrue(addresses.element(boundBy: 0).label.contains("空调"))
+        tap("card.chooseRoom")
+        tap("照明")
+        tap("card.anotherRoom")
+        let search = app.textFields["card.roomSearch"]
+        XCTAssertTrue(search.waitForExistence(timeout: 4))
+        search.tap()
+        search.typeText("303")
+        XCTAssertFalse(app.buttons["301"].exists)
+        tap("card.clearSearch")
+        XCTAssertTrue(app.buttons["301"].waitForExistence(timeout: 3))
+        tap("303")
+        tap("综合用电")
+        tap("card.done")
+        XCTAssertTrue(app.buttons["card.chooseRoom"].waitForExistence(timeout: 4))
+        XCTAssertTrue(addresses.element(boundBy: 0).label.contains("302"))
+        XCTAssertTrue(addresses.element(boundBy: 1).label.contains("303"))
+        captureStoreScreenshot(app, name: "Two rooms")
+        tap("card.chooseRoom")
+        tap("综合用电")
+        tap("card.done")
+        XCTAssertTrue(addresses.element(boundBy: 1).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(addresses.firstMatch.label.contains("空调"))
     }
 
     @MainActor

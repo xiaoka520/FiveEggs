@@ -2,7 +2,26 @@ import SwiftUI
 import WebKit
 import WUSTFoundation
 
+struct LaundryCardPaymentRow: View {
+    @Environment(CampusCardSession.self) private var card: CampusCardSession?
+
+    var body: some View {
+        LabeledContent {
+            if let balance = card?.paymentBalance {
+                Text("余额 \(balance.formatted(.currency(code: "CNY")))")
+                    .monospacedDigit()
+            }
+        } label: {
+            Text("校园一卡通")
+        }
+        .task(id: card.map(ObjectIdentifier.init)) {
+            await card?.refreshPaymentBalance()
+        }
+    }
+}
+
 struct ShowerSettlementView: View {
+    @Environment(CampusCardSession.self) private var card: CampusCardSession?
     @Environment(\.scenePhase) private var scenePhase
     let session: LaundrySession
     let orderID: String
@@ -22,6 +41,7 @@ struct ShowerSettlementView: View {
     }
 
     @State private var orderStatus: Int?
+    @State private var paidAmount: Decimal?
     @State private var action: Action?
     @State private var message: LocalizedStringKey?
     @State private var cashier: Cashier?
@@ -36,6 +56,7 @@ struct ShowerSettlementView: View {
     }
 
     private var status: Int? { orderStatus ?? initialStatus }
+    private var paymentConfirmed: Bool { orderStatus == 2 || orderStatus == 3 }
     private var loginID: Date? { session.credential?.firstVerifiedAt }
     private var shouldPollPaymentStatus: Bool {
         scenePhase == .active && loginID != nil && action == nil && cashier == nil
@@ -60,13 +81,16 @@ struct ShowerSettlementView: View {
             } else if status == 2 || status == 3 {
                 Label("订单已付款", systemImage: "checkmark.circle")
                     .foregroundStyle(.teal)
+                if !isWasherOrder, let paidAmount {
+                    LabeledContent("本次实付", value: paidAmount.formatted(.currency(code: "CNY")))
+                }
                 if isWasherOrder, status == 2 {
                     Button("刷新订单状态") { action = .verify }
                 }
             } else {
                 if Self.isPayable(status: status, isWasherOrder: isWasherOrder) || (isWasherOrder && status == nil) {
                     if showsPaymentMethod {
-                        LabeledContent("支付方式", value: String(localized: "校园一卡通"))
+                        LaundryCardPaymentRow()
                     }
                     if isWasherOrder {
                         Text("洗衣订单已创建，请关好洗衣机门。")
@@ -93,10 +117,24 @@ struct ShowerSettlementView: View {
             cashier = nil
             message = nil
             orderStatus = nil
+            paidAmount = nil
         }
         .task(id: loginID) {
-            if !isWasherOrder, loginID != nil, initialStatus == nil, orderStatus == nil, action == nil {
+            // An immediately settled water order only includes its ID and status.
+            if !isWasherOrder, !showsPaymentMethod, initialStatus == 2 || initialStatus == 3,
+               let account = session.credential, paidAmount == nil {
+                if let snapshot = try? await session.authorized({ credential in
+                    try await fetchStatus(service: ShowerPaymentService(), credential: credential, account: account)
+                }), snapshot.order.orderStatus == 2 || snapshot.order.orderStatus == 3 {
+                    recordPayment(snapshot.order)
+                }
+            } else if !isWasherOrder, loginID != nil, initialStatus == nil, orderStatus == nil, action == nil {
                 action = .verify
+            }
+        }
+        .task(id: paymentConfirmed) {
+            if paymentConfirmed {
+                await card?.refreshPaymentBalance(afterPayment: true)
             }
         }
         .task(id: action) {
@@ -129,7 +167,7 @@ struct ShowerSettlementView: View {
                 guard shouldPollPaymentStatus else { return }
                 let latest = snapshot.order.orderStatus
                 if latest != status {
-                    orderStatus = latest
+                    recordPayment(snapshot.order)
                     message = nil
                     LaundryDiagnostics.record("automatic payment status: \(latest)")
                     if isWasherOrder { await updateWasher(snapshot) }
@@ -139,6 +177,13 @@ struct ShowerSettlementView: View {
                       loginID == account.firstVerifiedAt, session.credential?.userID == account.userID else { return }
                 LaundryDiagnostics.failure("automatic payment status", error)
             }
+        }
+    }
+
+    private func recordPayment(_ order: LaundryOrder) {
+        orderStatus = order.orderStatus
+        if order.orderStatus == 2 || order.orderStatus == 3 {
+            paidAmount = order.payPrice
         }
     }
 
@@ -171,7 +216,7 @@ struct ShowerSettlementView: View {
             try await session.authorized { credential in
                 let snapshot = try await fetchStatus(service: service, credential: credential, account: account)
 
-                orderStatus = snapshot.order.orderStatus
+                recordPayment(snapshot.order)
                 LaundryDiagnostics.record("payment status: \(snapshot.order.orderStatus)")
                 await updateWasher(snapshot)
                 guard status != 2 && status != 3 else { return }

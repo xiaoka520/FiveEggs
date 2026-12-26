@@ -34,11 +34,31 @@ final class TimetableModel {
     var week = 1
 
     enum Problem {
-        case unavailable
+        case unavailable, network, queryMismatch, unreadable
         /// WF confirmed school SSO, but the teaching system is in maintenance. Cached data
         /// stays visible and no re-login is requested.
         case teachingUnavailable
         case signInRequired
+    }
+
+    private static func loadProblem(_ error: Error) -> Problem {
+        switch error {
+        case WUSTLoginClientError.notAuthenticated, TimetableError.authenticationRequired:
+            return .signInRequired
+        case WUSTLoginClientError.teachingSessionUnavailable:
+            return .teachingUnavailable
+        case TimetableError.invalidTerm, TimetableError.selectionNotReflected:
+            return .queryMismatch
+        case TimetableError.invalidNumberList, TimetableError.invalidTimeFormat,
+             TimetableError.missingCourseName, TimetableError.missingCourseTime,
+             TimetableError.tableNotFound, TimetableError.invalidTableStructure,
+             TimetableError.formNotFound, TimetableError.unsupportedForm, TimetableError.invalidEncoding:
+            return .unreadable
+        case is URLError:
+            return .network
+        default:
+            return .unavailable
+        }
     }
 
     private typealias CachedSchedule = CloudTimetable.Schedule
@@ -377,6 +397,23 @@ final class TimetableModel {
 
         let id = UUID()
         var version = selectionVersion
+        var trace = AppDebug.Trace("timetable.load manual=\(refresh)", id: id)
+        defer { trace?.finish() }
+        // Only report fixed stages and WF's timetable error cases (the only payload is HTTP status).
+        func report(_ stage: StaticString, _ error: Error) {
+            guard AppDebug.enabled else { return }
+            let reason = (error as? TimetableError).map { String(describing: $0) } ?? String(describing: type(of: error))
+            AppDebug.log("[\(id.uuidString.prefix(8))] timetable.\(stage) failed reason=\(reason)")
+        }
+        func readSchedule(_ term: AcademicTerm, stage: StaticString) async throws -> Timetable {
+            guard AppDebug.enabled else { return try await fetchTimetable(term) }
+            return try await TimetableTimeDiagnostic.$report.withValue({ field, reason in
+                AppDebug.log("[\(id.uuidString.prefix(8))] timetable.\(stage).time field=\(field.rawValue) reason=\(reason.rawValue)")
+            }) {
+                try await fetchTimetable(term)
+            }
+        }
+        var stage: StaticString = "terms"
         var didUpdateCache = false
         requestID = id
         problem = nil
@@ -413,25 +450,29 @@ final class TimetableModel {
                     #endif
                     throw WUSTLoginClientError.notAuthenticated
                 } catch is SecondaryVerificationRequired {
+                    trace?.result("verificationRequired")
                     return
                 } catch {
                     guard selectedTerm != nil, !(error is CancellationError),
                           requestID == id, !Task.isCancelled else { throw error }
-                    if case WUSTLoginClientError.teachingSessionUnavailable = error {
-                        refreshProblem = .teachingUnavailable
-                    } else {
-                        refreshProblem = .unavailable
-                    }
+                    report("terms", error)
+                    refreshProblem = Self.loadProblem(error)
                 }
             }
             guard let term = selectedTerm else { return }
+            if AppDebug.enabled {
+                let semester = Self.successor(of: term.id) == nil ? "unknown" : term.id
+                let cached = timetable?.term.id == term.id
+                AppDebug.log("[\(id.uuidString.prefix(8))] timetable.schedule term=\(semester) cached=\(cached) portalMatch=\(portalTermID == term.id)")
+            }
             func stillSelected() -> Bool {
                 requestID == id && selectionVersion == version && selectedTerm?.id == term.id && !Task.isCancelled
             }
+            stage = "schedule"
             let weekBeforeFetch = week
             let result: Timetable
             do {
-                result = try await fetchTimetable(term)
+                result = try await readSchedule(term, stage: stage)
             } catch WUSTLoginClientError.notAuthenticated {
                 #if DEBUG
                 LoginDiagnostics.record("timetable schedule requires sign-in")
@@ -439,7 +480,7 @@ final class TimetableModel {
                 throw WUSTLoginClientError.notAuthenticated
             }
             guard stillSelected() else { return }
-            guard result.term.id == term.id else { throw CocoaError(.fileReadCorruptFile) }
+            guard result.term.id == term.id else { throw TimetableError.selectionNotReflected }
 
             // The calendar endpoint is date-based and cannot be scoped to a different term.
             let isSameTerm = timetable?.term.id == term.id
@@ -464,13 +505,8 @@ final class TimetableModel {
                 } catch is SecondaryVerificationRequired {
                     // Keep the cached calendar until the user refreshes.
                 } catch {
-                    if updatedCalendar == nil {
-                        if case WUSTLoginClientError.teachingSessionUnavailable = error {
-                            refreshProblem = .teachingUnavailable
-                        } else {
-                            refreshProblem = .unavailable
-                        }
-                    }
+                    report("calendar", error)
+                    if updatedCalendar == nil { refreshProblem = Self.loadProblem(error) }
                 }
             }
             guard stillSelected() else { return }
@@ -482,6 +518,7 @@ final class TimetableModel {
             timetable = result
             calendar = updatedCalendar
             problem = refreshProblem
+            trace?.result(refreshProblem == nil ? "success" : "partial")
             lastFetchedTermID = term.id
             lastLoadDay = today
             if await store.save(CachedSchedule(timetable: result, calendar: updatedCalendar), expected: cacheToken) {
@@ -499,7 +536,15 @@ final class TimetableModel {
 
             guard refreshProblem == nil,
                   let next = nextTerm(after: result, calendar: updatedCalendar, today: today) else { return }
-            let candidate = try await fetchTimetable(next)
+            stage = "nextTerm"
+            let candidate: Timetable
+            do {
+                candidate = try await readSchedule(next, stage: stage)
+            } catch where Self.loadProblem(error) == .unreadable || Self.loadProblem(error) == .queryMismatch {
+                // The portal can list a semester before its timetable is available.
+                report(stage, error)
+                return
+            }
             guard stillSelected(), candidate.term.id == next.id,
                   (candidate.meetings + customMeetings(termID: next.id)).contains(where: {
                       !$0.sections.isEmpty && $0.weeks.contains(where: { $0 > 0 })
@@ -528,19 +573,16 @@ final class TimetableModel {
                 _ = await store.save(advanced, expected: cacheToken)
             }
         } catch is SecondaryVerificationRequired {
+            trace?.result("verificationRequired")
             return
         } catch {
+            trace?.failure(error)
             guard requestID == id, !Task.isCancelled, !(error is CancellationError) else { return }
             #if DEBUG
             LoginDiagnostics.record("timetable load failed manual=\(refresh) \(LoginDiagnostics.failure(error))")
             #endif
-            if case WUSTLoginClientError.notAuthenticated = error {
-                problem = .signInRequired
-            } else if case WUSTLoginClientError.teachingSessionUnavailable = error {
-                problem = .teachingUnavailable
-            } else {
-                problem = .unavailable
-            }
+            report(stage, error)
+            problem = Self.loadProblem(error)
         }
     }
 }

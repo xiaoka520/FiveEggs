@@ -9,6 +9,10 @@ struct LaundryTool: View {
     var previewDevice: LaundryScanDevice? = nil
     var opensScannerOnAppearance = false
 
+    private typealias Provider = LaundryPreferences.Provider
+    @AppStorage("laundry.lastProvider") private var lastProvider = Provider.pangguai
+    @State private var manualProvider: Provider?
+    @State private var ujing = UJingDiscovery()
     @State private var showsPicker = false
     @State private var showsSignIn = false
     @State private var showsScanner = false
@@ -17,14 +21,95 @@ struct LaundryTool: View {
     @State private var refreshCount = 0
     @State private var message: String?
 
+    private var provider: Provider {
+        // 手动切换优先，允许进入未登录的平台。扫码快捷方式仍走胖乖。
+        if let manualProvider { return manualProvider }
+        if previewDevice != nil || opensScannerOnAppearance { return .pangguai }
+        return lastProvider.preferred(pangguaiSignedIn: session.credential != nil,
+                                      ujingSignedIn: session.ujingCredential != nil)
+    }
+
     private var preferences: LaundryPreferences { .shared }
 
+    private var activePreferences: LaundryPreferences { provider == .ujing ? .ujing : .shared }
+
     @ViewBuilder private var sections: some View {
-        scanSection
+        let signedIn = provider == .ujing ? session.ujingCredential != nil : session.credential != nil
+        if previewDevice == nil && !signedIn {
+            Section {
+                LaundryLoginButton(provider: provider) { showsSignIn = true }
+            }
+        }
+        if provider == .ujing {
+            if session.ujingCredential != nil {
+                #if os(iOS)
+                Section {
+                    NavigationLink {
+                        UJingCheckoutView(session: session, service: ujing, version: session.ujingModifiedAt)
+                            .id(session.ujingModifiedAt)
+                    } label: {
+                        scanLabel
+                    }
+                }
+                #endif
+                if !session.ujingRunning.isEmpty {
+                    Section("正在洗衣") {
+                        ForEach(session.ujingRunning) { order in
+                            LaundryRunningCard(source: .ujing(order), session: session) { message = $0 }
+                        }
+                    }
+                }
+                if !LaundryPreferences.ujing.savedWashers.isEmpty {
+                    UJingSavedDevices()
+                        .id(session.ujingModifiedAt)
+                }
+                if let selection = LaundryPreferences.ujing.shop {
+                    UJingRooms(service: ujing, session: session, refresh: refreshCount, selection: selection,
+                               changeBuilding: { showsPicker = true })
+                        .id(selection)
+                        .id(session.ujingModifiedAt)
+                } else {
+                    Section { LaundryChooseShopPrompt(isUJing: true) { showsPicker = true } }
+                }
+                Section("物联网设备账户") {
+                    if session.ujingOrderError {
+                        Label("订单获取失败，下拉即可重试", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                    }
+                    NavigationLink {
+                        UJingOrders(service: ujing, session: session, version: session.ujingModifiedAt)
+                    } label: {
+                        Label("历史订单", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+            }
+        } else {
+            pangguaiSections
+        }
+        if previewDevice == nil {
+            Section {
+                NavigationLink {
+                    LaundryServiceSettings(session: session, provider: Binding(
+                        get: { provider },
+                        set: { manualProvider = $0 }
+                    ), ujing: $ujing)
+                } label: {
+                    LabeledContent {
+                        Text(provider == .ujing ? "U净" : "胖乖生活")
+                    } label: {
+                        Label("账户与服务", systemImage: "person.crop.circle")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var pangguaiSections: some View {
+        if previewDevice != nil || session.credential != nil { scanSection }
         if previewDevice != nil {
             Section("我的洗衣房") {
-                Label("黄家湖 · 学生公寓洗衣房", systemImage: "building.2")
-                Text("空闲 4 台 · 共 8 台").foregroundStyle(.secondary)
+                Label("黄家湖 学生公寓洗衣房", systemImage: "building.2")
+                Text("空闲 4 台，共 8 台").foregroundStyle(.secondary)
             }
         } else {
             liveSections
@@ -39,12 +124,16 @@ struct LaundryTool: View {
     var body: some View {
         FiveEggsGroupedPage { sections }
         .navigationTitle("饮水洗衣")
+        .onChange(of: provider, initial: true) { _, current in
+            guard previewDevice == nil, !opensScannerOnAppearance || manualProvider != nil else { return }
+            lastProvider = current
+        }
         .navigationDestination(isPresented: $showsScanner) {
             LaundryScanView(session: session)
         }
         .toolbar {
             #if os(macOS)
-            if previewDevice == nil {
+            if previewDevice == nil && (provider == .pangguai || session.ujingCredential != nil) {
                 ToolbarItem(placement: .primaryAction) {
                     Button("刷新洗衣状态", systemImage: "arrow.clockwise") {
                         Task { await refresh() }
@@ -54,15 +143,18 @@ struct LaundryTool: View {
                 }
             }
             #endif
-            if previewDevice == nil {
+            if previewDevice == nil && (provider == .pangguai || session.ujingCredential != nil) {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showsPicker = true
                     } label: {
-                        Label(preferences.shop == nil ? "选择洗衣房" : "更换洗衣房", systemImage: "mappin.and.ellipse")
+                        Label(activePreferences.shop == nil ? "选择洗衣房" : "更换洗衣房", systemImage: "mappin.and.ellipse")
                     }
                 }
             }
+        }
+        .task(id: provider == .ujing && session.ujingCredential != nil ? session.ujingModifiedAt : nil) {
+            if provider == .ujing { await session.refreshUJingRunning() }
         }
         .task(id: session.credential?.userID) {
             if session.credential != nil { await session.refreshRunning() }
@@ -77,24 +169,40 @@ struct LaundryTool: View {
                     opensScannerAfterSignIn = true
                     showsSignIn = true
                 }
-            } else if previewDevice == nil && preferences.shop == nil && !preferences.hasPromptedForShop {
-                preferences.markPrompted()
-                showsPicker = true
             }
         }
         .refreshable { await refresh() }
         .onChange(of: session.credential != nil) { _, signedIn in
-            if signedIn { showsSignIn = false }
+            if signedIn && provider == .pangguai { showsSignIn = false }
         }
         .sheet(isPresented: $showsPicker) {
-            LaundryShopPicker(preferences: preferences)
+            LaundryShopPicker {
+                if provider == .ujing {
+                    if session.ujingCredential != nil {
+                        UJingRooms(service: ujing, session: session, refresh: refreshCount, selection: nil)
+                            .id(session.ujingModifiedAt)
+                    }
+                } else {
+                    PangguaiShopChoices(preferences: preferences)
+                }
+            }
+        }
+        .onChange(of: session.ujingCredential != nil) {
+            if provider == .ujing && session.ujingCredential == nil { showsPicker = false }
         }
         .sheet(isPresented: $showsSignIn, onDismiss: {
             guard opensScannerAfterSignIn else { return }
             opensScannerAfterSignIn = false
             showsScanner = session.credential != nil
         }) {
-            LaundrySignInSheet(session: session)
+            if provider == .ujing {
+                LaundrySignInSheet(target: .ujing(ujing) { credential in
+                    try session.setUJingCredential(credential)
+                    showsSignIn = false
+                })
+            } else {
+                LaundrySignInSheet(target: .pangguai(session))
+            }
         }
         .alert("物联网设备", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) { message = nil }
@@ -119,7 +227,8 @@ struct LaundryTool: View {
 
     private func refresh() async {
         refreshCount += 1
-        await session.refreshRunning()
+        if provider == .pangguai { await session.refreshRunning() }
+        else { await session.refreshUJingRunning() }
     }
 
     private var scanSection: some View {
@@ -128,12 +237,10 @@ struct LaundryTool: View {
                 NavigationLink {
                     LaundryScanView(example: previewDevice)
                 } label: { scanLabel }
-            } else if session.credential != nil {
+            } else {
                 NavigationLink {
                     LaundryScanView(session: session)
                 } label: { scanLabel }
-            } else {
-                Button { showsSignIn = true } label: { scanLabel }
             }
         }
     }
@@ -141,7 +248,7 @@ struct LaundryTool: View {
     private var scanLabel: some View {
         Label {
             VStack(alignment: .leading, spacing: 3) {
-                Text("扫码用机").font(.headline)
+                Text(provider == .ujing ? "扫码洗衣" : "扫码用机").font(.headline)
                 Text(scanCaption).font(.caption).foregroundStyle(.secondary)
             }
         } icon: {
@@ -151,11 +258,11 @@ struct LaundryTool: View {
     }
 
     private var scanCaption: LocalizedStringKey {
-        let canScan = session.credential != nil || previewDevice != nil
+        if provider == .ujing { return "扫码查看洗衣模式，识别成功后自动保存设备" }
         #if os(macOS)
-        return canScan ? "导入设备二维码，查看价格与订单" : "登录物联网设备账户后导入设备二维码"
+        return "导入设备二维码，查看价格与订单"
         #else
-        return canScan ? "查看设备、标价与热水结算" : "登录物联网设备账户后扫描机器二维码"
+        return "查看设备、标价与热水结算"
         #endif
     }
 
@@ -163,7 +270,7 @@ struct LaundryTool: View {
         if let running = session.running, !running.isEmpty {
             Section("正在洗衣") {
                 ForEach(running, id: \.order.id) { snapshot in
-                    LaundryRunningCard(snapshot: snapshot, session: session) { message = $0 }
+                    LaundryRunningCard(source: .pangguai(snapshot), session: session) { message = $0 }
                 }
             }
         } else if session.orderError {
@@ -186,44 +293,101 @@ struct LaundryTool: View {
                         Image(systemName: "clock.arrow.circlepath").foregroundStyle(.tint)
                     }
                 }
-                Button("退出物联网设备账户", role: .destructive) {
-                    Task {
-                        do {
-                            try await session.signOut()
-                        } catch {
-                            message = String(localized: "退出物联网设备账户失败，请重试。")
-                        }
-                    }
-                }
-                #if os(macOS)
-                .buttonStyle(.plain)
-                .foregroundStyle(.red)
-                #endif
             }
-        } else {
-            Section {
-                Button {
-                    showsSignIn = true
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle")
-                            .font(.title2)
-                            .foregroundStyle(.tint)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("登录物联网设备账户")
-                                .foregroundStyle(.primary)
-                            Text("查看正在洗的衣物、剩余时间和历史订单")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct LaundryServiceSettings: View {
+    let session: LaundrySession
+    @Binding var provider: LaundryPreferences.Provider
+    @Binding var ujing: UJingDiscovery
+    @State private var signingOut = false
+    @State private var signOutFailed = false
+
+    private var signedIn: Bool {
+        provider == .ujing ? session.ujingCredential != nil : session.credential != nil
+    }
+
+    var body: some View {
+        FiveEggsGroupedPage {
+            Section("设备服务") {
+                Picker("设备服务", selection: $provider) {
+                    Text("胖乖生活").tag(LaundryPreferences.Provider.pangguai)
+                    Text("U净").tag(LaundryPreferences.Provider.ujing)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            Section("物联网设备账户") {
+                if signedIn {
+                    Button(provider == .ujing ? "退出 U净" : "退出胖乖生活", role: .destructive) {
+                        signingOut = true
+                        Task {
+                            defer { signingOut = false }
+                            do {
+                                switch provider {
+                                case .ujing:
+                                    try session.setUJingCredential(nil)
+                                    ujing = UJingDiscovery()
+                                case .pangguai:
+                                    try await session.signOut()
+                                }
+                            } catch {
+                                signOutFailed = true
+                            }
                         }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tertiary)
                     }
+                    #if os(macOS)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.red)
+                    #endif
+                } else {
+                    Text("当前服务未登录").foregroundStyle(.secondary)
                 }
             }
         }
+        .disabled(signingOut)
+        .navigationTitle("账户与服务")
+        .fiveEggsInlineTitle()
+        .alert("退出物联网设备账户失败，请重试。", isPresented: $signOutFailed) {
+            Button("好", role: .cancel) {}
+        }
+    }
+}
+
+private extension LaundryPreferences.Provider {
+    var loginTitle: LocalizedStringKey {
+        self == .ujing ? "登录 U净" : "登录胖乖生活"
+    }
+}
+
+private struct LaundryLoginButton: View {
+    let provider: LaundryPreferences.Provider
+    let signIn: () -> Void
+
+    var body: some View {
+        Button(action: signIn) {
+            HStack(spacing: 12) {
+                Image(systemName: "person.crop.circle")
+                    .font(.title2)
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(provider.loginTitle)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("查看正在洗的衣物、剩余时间和历史订单")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -269,27 +433,9 @@ enum LaundryDiagnostics {
 
 #if DEBUG
 private struct LaundryDiagnosticsView: View {
-    @State private var entries = LaundryDiagnostics.entries
-
     var body: some View {
-        ScrollView {
-            Text(entries.isEmpty ? String(localized: "还没有用机日志。扫码后可回到这里查看。") : entries.joined(separator: "\n"))
-                .font(.footnote.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-        }
-        .navigationTitle("用机诊断日志")
-        .toolbar {
-            if !entries.isEmpty {
-                ShareLink(item: entries.joined(separator: "\n"))
-                Button("清空", role: .destructive) {
-                    LaundryDiagnostics.clear()
-                    entries = []
-                }
-            }
-        }
-        .onAppear { entries = LaundryDiagnostics.entries }
+        DiagnosticsLogView(title: "用机诊断日志", empty: "还没有用机日志。扫码后可回到这里查看。",
+                           read: { LaundryDiagnostics.entries }, clear: LaundryDiagnostics.clear)
     }
 }
 #endif
@@ -377,13 +523,21 @@ private struct LaundryRoomHero: View {
     let idleCount: Int?
     let totalCount: Int?
     let isLoading: Bool
+    var changeBuilding: (() -> Void)?
 
     @ScaledMetric(relativeTo: .largeTitle) private var numberSize: CGFloat = 56
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(name)
-                .font(.headline)
+            HStack {
+                Text(name).font(.headline)
+                if let changeBuilding {
+                    Spacer()
+                    Button("更换楼栋", action: changeBuilding)
+                        .font(.subheadline)
+                        .buttonStyle(.borderless)
+                }
+            }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(idleCount.map(String.init) ?? "—")
                     .font(.system(size: numberSize, weight: .bold, design: .rounded))
@@ -463,6 +617,72 @@ private struct LaundryCapacityStrip: View {
     }
 }
 
+private struct LaundryFollowRow: View {
+    let name: String
+    let idle: Bool
+    let status: Text
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().fill(idle ? Color.teal : Color.secondary.opacity(0.35))
+                .frame(width: 9, height: 9)
+            Text(name).foregroundStyle(idle ? .primary : .secondary)
+            Spacer(minLength: 8)
+            status.font(.subheadline.weight(idle ? .semibold : .regular))
+                .foregroundStyle(idle ? Color.teal : Color.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private extension UJingStore {
+    var floorRef: LaundryMachineRef { .init(id: id, name: name) }
+}
+
+private struct UJingFollowedFloors: View {
+    let floors: [UJingStore]
+    let preferences: LaundryPreferences
+
+    var body: some View {
+        let followed = floors.filter { preferences.isFollowing($0.id) }
+        let ordered = followed.filter { $0.idleWashers > 0 } + followed.filter { $0.idleWashers == 0 }
+        Section {
+            ForEach(ordered) { floor in
+                LaundryFollowRow(name: floor.name, idle: floor.idleWashers > 0,
+                                 status: Text("\(floor.idleWashers) 台空闲"))
+                    .swipeActions {
+                        Button("取消关注", role: .destructive) { preferences.toggleFollow(floor.floorRef) }
+                    }
+            }
+        } header: {
+            HStack {
+                Text("关注的楼层")
+                Spacer()
+                NavigationLink("管理") {
+                    FiveEggsGroupedPage {
+                        ForEach(floors) { floor in
+                            Toggle(isOn: Binding(get: { preferences.isFollowing(floor.id) }, set: { value in
+                                if value != preferences.isFollowing(floor.id) { preferences.toggleFollow(floor.floorRef) }
+                            })) {
+                                Text(floor.name)
+                            }
+                        }
+                    }
+                    .navigationTitle("管理关注")
+                    .fiveEggsInlineTitle()
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("全部取消") { preferences.unfollowAll() }
+                                .disabled(preferences.followedMachines.isEmpty)
+                        }
+                    }
+                }
+                .font(.subheadline)
+            }
+        }
+    }
+}
+
 private struct LaundryFollowedSection: View {
     let preferences: LaundryPreferences
     let states: [String: LaundryMachineState]
@@ -479,18 +699,7 @@ private struct LaundryFollowedSection: View {
                 ForEach(ordered) { machine in
                     let state = states[machine.id] ?? .unavailable
                     let isIdle = state == .idle
-                    HStack(spacing: 12) {
-                        Circle()
-                            .fill(isIdle ? Color.teal : Color.secondary.opacity(0.35))
-                            .frame(width: 9, height: 9)
-                        Text(machine.name)
-                            .foregroundStyle(isIdle ? .primary : .secondary)
-                        Spacer(minLength: 8)
-                        state.description
-                            .font(.subheadline.weight(isIdle ? .semibold : .regular))
-                            .foregroundStyle(isIdle ? Color.teal : Color.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
+                    LaundryFollowRow(name: machine.name, idle: isIdle, status: state.description)
                     .swipeActions {
                         Button("取消关注", role: .destructive) { preferences.toggleFollow(machine) }
                     }
@@ -510,11 +719,6 @@ private struct LaundryFollowedSection: View {
 }
 
 private struct LaundryMachineSections: View {
-    #if os(macOS)
-    @ScaledMetric(relativeTo: .title3) private var tileWidth: CGFloat = 40
-    #else
-    @ScaledMetric(relativeTo: .title3) private var tileWidth: CGFloat = 60
-    #endif
     let machines: [LaundryMachineRef]
     let states: [String: LaundryMachineState]
     let preferences: LaundryPreferences
@@ -561,15 +765,11 @@ private struct LaundryMachineSections: View {
     }
 
     private func groupHeader(_ group: LaundryMachineGroup) -> some View {
-        HStack {
-            Text(group.title)
-            Spacer()
-            Text("\(group.machines.count(where: { states[$0.id] == .idle })) 台空闲")
-        }
+        LaundryBuildingHeader(title: group.title, idle: group.machines.count { states[$0.id] == .idle })
     }
 
     private func tiles(_ group: LaundryMachineGroup) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth), spacing: 8)], spacing: 8) {
+        LaundryTileGrid {
             ForEach(group.machines) { machine in
                 LaundryMachineTile(machine: machine, preferences: preferences, state: states[machine.id] ?? .unavailable)
             }
@@ -577,13 +777,65 @@ private struct LaundryMachineSections: View {
     }
 }
 
-private struct LaundryMachineTile: View {
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+private struct LaundryTileGrid<Content: View>: View {
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .title3) private var tileWidth: CGFloat = 40
+    #else
+    @ScaledMetric(relativeTo: .title3) private var tileWidth: CGFloat = 60
+    #endif
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: tileWidth), spacing: 8)], spacing: 8, content: content)
+    }
+}
+
+private struct LaundryTileLabel<Detail: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    let style: Font.TextStyle
+    let highlighted: Bool
+    var followed = false
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        let accent = highlighted ? palette.accent(in: colorScheme, contrast: contrast) : Color.secondary
+        VStack(spacing: 2) {
+            Text(verbatim: title)
+                .font(.system(style, design: .rounded).weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.6)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(highlighted || contrast == .increased ? .primary : .secondary)
+            detail()
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .background(accent.opacity(highlighted ? (followed ? 0.22 : 0.1) : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(contrast == .increased ? Color.primary : accent.opacity(highlighted ? 1 : 0.55),
+                              lineWidth: followed ? 1.5 : (contrast == .increased ? 1 : 0))
+        }
+        .overlay(alignment: .topTrailing) {
+            if followed {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(contrast == .increased ? Color.primary : Color.orange.opacity(highlighted ? 1 : 0.5))
+                    .padding(5)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct LaundryMachineTile: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let machine: LaundryMachineRef
     let preferences: LaundryPreferences
     /// 不可用的设备用淡灰色表示，但仍然显示出来，可以提前关注。
@@ -591,21 +843,13 @@ private struct LaundryMachineTile: View {
     private var isIdle: Bool { state == .idle }
 
     var body: some View {
-        let accent = isIdle ? palette.accent(in: colorScheme, contrast: contrast) : Color.secondary
         let followed = preferences.isFollowing(machine.id)
         let label = LaundryMachineLabel(machine.name)
         let style: Font.TextStyle = label.number == nil ? .footnote : .title3
         Button {
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { preferences.toggleFollow(machine) }
         } label: {
-            VStack(spacing: 2) {
-                Text(label.shortTitle)
-                    .font(.system(style, design: .rounded).weight(.semibold))
-                    .monospacedDigit()
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.6)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(isIdle || contrast == .increased ? .primary : .secondary)
+            LaundryTileLabel(title: label.shortTitle, style: style, highlighted: isIdle, followed: followed) {
                 if case .running(let time?) = state {
                     Text(verbatim: time)
                         .font(.caption.monospacedDigit().weight(.medium))
@@ -620,23 +864,6 @@ private struct LaundryMachineTile: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(accent.opacity(isIdle ? (followed ? 0.22 : 0.1) : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(contrast == .increased ? Color.primary : accent.opacity(isIdle ? 1 : 0.55),
-                                  lineWidth: followed ? 1.5 : (contrast == .increased ? 1 : 0))
-            }
-            .overlay(alignment: .topTrailing) {
-                if followed {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(contrast == .increased ? Color.primary : Color.orange.opacity(isIdle ? 1 : 0.5))
-                        .padding(5)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         #if !os(visionOS)
@@ -692,6 +919,7 @@ private struct LaundryFollowManager: View {
 }
 
 private struct LaundryChooseShopPrompt: View {
+    var isUJing = false
     let choose: () -> Void
 
     var body: some View {
@@ -701,7 +929,7 @@ private struct LaundryChooseShopPrompt: View {
                 .foregroundStyle(.teal)
             Text("选择常用洗衣房")
                 .font(.title3.weight(.semibold))
-            Text("允许定位后会推荐离你最近的一间。选好以后，打开这里就会直接显示它的空闲设备和你关注的洗衣机。")
+            Text(isUJing ? "选择楼栋后，可直接查看各层空闲台数和你关注的楼层。" : "允许定位后会推荐离你最近的一间。选好以后，打开这里就会直接显示它的空闲设备和你关注的洗衣机。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button(action: choose) {
@@ -718,39 +946,42 @@ private struct LaundryChooseShopPrompt: View {
 
 // MARK: - 选择洗衣房
 
-private struct LaundryShopPicker: View {
+private struct PangguaiShopChoices: View {
+    #if os(macOS)
+    private let defaultToCampus = true
+    #else
+    private let defaultToCampus = false
+    #endif
     let preferences: LaundryPreferences
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
-    /// nil 表示仍在定位
-    @State private var location: LaundryLocationResult?
-    #if os(macOS)
-    @State private var useCampus = true
-    #else
-    @State private var useCampus = false
-    #endif
-    @State private var page = 1
-    @State private var locateAttempt = 0
 
-    private var searchCoordinate: LaundryCoordinate? { useCampus ? nil : location?.coordinate }
+    var body: some View {
+        LaundryNearbySearch(useCampus: defaultToCampus) { search, page in
+            if let search {
+                LaundryShopResults(
+                    search: search,
+                    isNearby: search.coordinate != nil,
+                    currentID: preferences.shop?.id,
+                    page: page
+                ) { shop in
+                    preferences.select(LaundryShopSelection(id: shop.id, name: shop.name, coordinate: search.coordinate,
+                                                            page: search.page, machineCount: shop.machineCount))
+                    dismiss()
+                }
+            }
+        }
+    }
+}
+
+private struct LaundryShopPicker<Choices: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    @ViewBuilder let choices: () -> Choices
 
     var body: some View {
         NavigationStack {
             List {
-                Section { locationStatus }
-                if useCampus || location != nil {
-                    LaundryShopResults(
-                        search: LaundryShopSearch(coordinate: searchCoordinate, page: page),
-                        isNearby: searchCoordinate != nil,
-                        currentID: preferences.shop?.id,
-                        page: $page
-                    ) { shop in
-                        preferences.select(LaundryShopSelection(id: shop.id, name: shop.name, coordinate: searchCoordinate,
-                                                                page: page, machineCount: shop.machineCount))
-                        dismiss()
-                    }
-                }
+                choices()
             }
             .fiveEggsGroupedList()
             .navigationTitle("选择洗衣房")
@@ -760,18 +991,44 @@ private struct LaundryShopPicker: View {
                     Button("关闭") { dismiss() }
                 }
             }
-            .task(id: locateAttempt) {
-                guard !useCampus else { return }
-                location = nil
-                let locator = LaundryLocator()
-                let result = await locator.locate()
-                page = 1
-                location = result
-            }
         }
         #if os(macOS)
         .frame(minWidth: 460, idealWidth: 560, minHeight: 400, idealHeight: 540)
         #endif
+    }
+}
+
+private struct LaundryNearbySearch<Results: View>: View {
+    @Environment(\.openURL) private var openURL
+    /// nil 表示仍在定位
+    @State private var location: LaundryLocationResult?
+    @State var useCampus: Bool
+    var selection: LaundryShopSelection? = nil
+    @ViewBuilder let results: (LaundryShopSearch?, Binding<Int>) -> Results
+    @State private var page = 1
+    @State private var locateAttempt = 0
+    @State private var locating: Task<LaundryLocationResult, Never>?
+
+    private var searchCoordinate: LaundryCoordinate? { useCampus ? nil : location?.coordinate }
+
+    var body: some View {
+        let currentPage = max(selection?.page ?? 1, page)
+        let search = useCampus || location != nil ? LaundryShopSearch(coordinate: searchCoordinate, page: currentPage) : nil
+        Group {
+            if selection == nil { Section { locationStatus } }
+            results(search, $page)
+        }
+        .task(id: locateAttempt) {
+            guard !useCampus, location == nil else { return }
+            // Group 中的多个楼层可能同时出现，整页只发起一次定位。
+            let task = locating ?? Task { await LaundryLocator().locate() }
+            locating = task
+            let result = await task.value
+            guard !Task.isCancelled else { return }
+            locating = nil
+            page = selection?.page ?? 1
+            location = result
+        }
     }
 
     @ViewBuilder private var locationStatus: some View {
@@ -779,7 +1036,10 @@ private struct LaundryShopPicker: View {
             statusRow("正在显示黄家湖校区附近", systemImage: "building.columns", actionTitle: "用我的位置") {
                 useCampus = false
                 page = 1
-                if location?.coordinate == nil { locateAttempt += 1 }
+                if location?.coordinate == nil {
+                    location = nil
+                    locateAttempt += 1
+                }
             }
         } else {
             nearbyStatus
@@ -810,6 +1070,7 @@ private struct LaundryShopPicker: View {
             }
         case .unavailable?:
             statusRow("暂时无法定位，正在显示黄家湖校区附近", systemImage: "location.slash", actionTitle: "重新定位") {
+                location = nil
                 locateAttempt += 1
             }
         }
@@ -830,6 +1091,324 @@ private struct LaundryShopPicker: View {
     }
 }
 
+private struct LaundryBuildingHeader: View {
+    let title: String
+    let idle: Int
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text("\(idle) 台空闲")
+        }
+    }
+}
+
+private struct UJingRooms: View {
+    let service: UJingDiscovery
+    let session: LaundrySession
+    let refresh: Int
+    let selection: LaundryShopSelection?
+    var changeBuilding: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    private var preferences: LaundryPreferences { .ujing }
+
+    private struct Listing: Sendable {
+        let coordinate: LaundryCoordinate?
+        let refresh: Int
+        let stores: [UJingStore]
+        let last: UJingStorePage
+    }
+
+    @State private var previous: Listing?
+    @State private var retry = 0
+
+    var body: some View {
+        LaundryNearbySearch(useCampus: selection?.useCampus == true, selection: selection) { search, page in
+            if let search { query(search, page: page) }
+            else { lastRooms }
+        }
+    }
+
+    private func query(_ search: LaundryShopSearch, page: Binding<Int>) -> some View {
+        let version = session.ujingModifiedAt
+        return ToolQuery(
+            query: search, load: stores,
+            store: { _, listing, _ in
+                guard selection != nil else { return }
+                session.rememberUJingRooms(listing.stores, isNearby: listing.coordinate != nil, version: version)
+            },
+            refreshID: refresh &+ retry, compactErrors: true,
+            content: { listingContent($0, loading: false, page: page) },
+            loadingContent: { listingContent($0, loading: $1, page: page) }
+        )
+        .onChange(of: search.coordinate) {
+            previous = nil
+        }
+    }
+
+    @ViewBuilder private var lastRooms: some View {
+        if let selection {
+            if let cached = session.lastUJingRooms, cached.stores.contains(where: { $0.id == selection.id }) {
+                buildingSections(cached.stores, isNearby: cached.isNearby, page: selection.page)
+            } else {
+                Section {
+                    LaundryRoomHero(name: selection.name.isEmpty ? String(localized: "我的洗衣房") : selection.name,
+                                    idleCount: nil, totalCount: selection.machineCount, isLoading: true,
+                                    changeBuilding: changeBuilding)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func listingContent(_ result: Listing?, loading: Bool, page: Binding<Int>) -> some View {
+        if let listing = result ?? previous, result != nil || listing.last.nextPage == page.wrappedValue {
+            buildingSections(listing.stores, isNearby: listing.coordinate != nil, page: page.wrappedValue)
+            if let result, !listing.stores.contains(where: { $0.id == selection?.id }) {
+                if case .failed(let error) = result.last.continuation {
+                    continuationIssue(error.localizedDescription)
+                } else if case .networkFailure(let code) = result.last.continuation {
+                    continuationIssue(URLError(code).localizedDescription)
+                } else if let next = result.last.nextPage, next > max(page.wrappedValue, selection?.page ?? 1) {
+                    Button("加载更多洗衣房") {
+                        previous = result
+                        page.wrappedValue = next
+                    }
+                    .disabled(loading)
+                }
+            }
+        } else if let selection, loading || session.lastUJingRooms?.stores.contains(where: { $0.id == selection.id }) == true {
+            lastRooms
+        } else if loading {
+            Section("附近的洗衣房") {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在获取洗衣机状态").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func continuationIssue(_ message: String) -> some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("无法确认是否还有洗衣房")
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("重试") { retry += 1 }
+            }
+        }
+    }
+
+    private func prefix(for search: LaundryShopSearch) -> Listing? {
+        guard let previous, previous.coordinate == search.coordinate, previous.refresh == refresh,
+              previous.last.nextPage == search.page else { return nil }
+        return previous
+    }
+
+    private func stores(_ search: LaundryShopSearch) async throws -> Listing {
+        // 加载更多时沿用已显示的门店，手动刷新时重新取得已展开范围的状态。
+        let prefix = prefix(for: search)
+        var items = prefix?.stores ?? []
+        var number = prefix?.last.nextPage ?? 1
+        while true {
+            let seen = Set(items.map(\.id))
+            let page = try await session.authorizedUJing { credential in
+                if let coordinate = search.coordinate {
+                    return try await service.fetchNearbyStorePage(
+                        credential: credential, latitude: coordinate.latitude, longitude: coordinate.longitude,
+                        page: number, excludingStoreIDs: seen)
+                }
+                return try await service.fetchNearbyStorePage(credential: credential, page: number,
+                                                              excludingStoreIDs: seen)
+            }
+            items.append(contentsOf: page.stores)
+            guard let next = page.nextPage, next > number, next <= search.page else {
+                return Listing(coordinate: search.coordinate, refresh: refresh, stores: items, last: page)
+            }
+            number = next
+        }
+    }
+
+    @ViewBuilder private func buildingSections(_ stores: [UJingStore], isNearby: Bool, page: Int) -> some View {
+        let rooms = stores.map {
+            LaundryRoomOrder(name: $0.name, distance: $0.distanceMeters, idle: $0.idleWashers, total: $0.totalWashers)
+        }
+        let buildings = LaundryRoomOrder.buildings(for: rooms)
+        // 用真实门店 ID 恢复选择，避免换位置后误选同名楼栋。
+        let current = buildings.first { building in
+            building.indices.contains { stores[$0].id == preferences.shop?.id }
+        }
+        if let selection {
+            if let current {
+                let floors = current.indices.map { stores[$0] }
+                Section {
+                    LaundryRoomHero(name: current.id, idleCount: current.idle, totalCount: current.total,
+                                    isLoading: false, changeBuilding: changeBuilding)
+                }
+                if floors.contains(where: { preferences.isFollowing($0.id) }) {
+                    UJingFollowedFloors(floors: floors, preferences: preferences)
+                }
+                UJingFloorSection(floors: floors, preferences: preferences)
+            } else {
+                Section {
+                    LaundryRoomHero(name: selection.name.isEmpty ? String(localized: "我的洗衣房") : selection.name,
+                                    idleCount: nil, totalCount: selection.machineCount, isLoading: false,
+                                    changeBuilding: changeBuilding)
+                } footer: {
+                    Text("附近未找到常用楼栋，请用右上角的定位按钮重新选择洗衣房。")
+                }
+            }
+        } else if buildings.isEmpty {
+            Section("附近的洗衣房") { Text("暂无记录").foregroundStyle(.secondary) }
+        } else {
+            LaundryShopList(shops: buildings, page: 1) { building, featured in
+                Button {
+                    guard let index = building.indices.first else { return }
+                    let id = current?.id == building.id ? preferences.shop?.id ?? stores[index].id : stores[index].id
+                    session.rememberUJingRooms(stores, isNearby: isNearby, version: session.ujingModifiedAt)
+                    preferences.select(.init(id: id, name: building.id, coordinate: nil, page: page,
+                                             machineCount: building.total, useCampus: !isNearby))
+                    dismiss()
+                } label: {
+                    LaundryShopOption(name: building.id, free: building.idle, total: building.total,
+                                      featured: featured, isNearby: isNearby, isCurrent: current?.id == building.id)
+                }
+            }
+        }
+    }
+}
+
+private struct UJingFloorSection: View {
+    let floors: [UJingStore]
+    let preferences: LaundryPreferences
+    @State private var selectedID: String?
+
+    var body: some View {
+        Section {
+            ForEach(floors) { store in
+                let expanded = selectedID == store.id
+                let followed = preferences.isFollowing(store.id)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        if store.storeInfo.count > 1 {
+                            Button {
+                                selectedID = expanded ? nil : store.id
+                            } label: {
+                                UJingFloorLabel(store: store, expanded: expanded)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint(expanded ? Text("收起") : Text("查看楼层详情"))
+                        } else {
+                            UJingFloorLabel(store: store, expanded: nil)
+                        }
+                        Button {
+                            preferences.toggleFollow(store.floorRef)
+                        } label: {
+                            Image(systemName: followed ? "star.fill" : "star")
+                                .foregroundStyle(followed ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(followed ? Text("取消关注") : Text("关注楼层"))
+                        .accessibilityValue(store.name)
+                    }
+                    if expanded && store.storeInfo.count > 1 {
+                        ToolRows(items: store.storeInfo) { info in
+                            let name = info.isWasher && (info.name == nil || info.name == "洗")
+                                ? String(localized: "洗衣机") : info.name ?? String(localized: "其他设备")
+                            LabeledContent(name) {
+                                Text("空闲 \(info.idle) 台，共 \(info.total) 台").monospacedDigit()
+                            }
+                            .font(.subheadline)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct UJingFloorLabel: View {
+    let store: UJingStore
+    let expanded: Bool?
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                title
+                Spacer(minLength: 10)
+                counts.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                title
+                counts
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(store.name)
+        .accessibilityValue("空闲 \(store.idleWashers) 台，共 \(store.totalWashers) 台")
+    }
+
+    private var title: some View {
+        HStack(spacing: 6) {
+            if let floor = LaundryRoomOrder.location(store.name).floor {
+                Text("\(floor) 楼")
+            } else {
+                Text(store.name)
+            }
+            if let expanded {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.headline)
+    }
+
+    private var counts: some View {
+        let available = store.idleWashers > 0
+        return HStack(spacing: 10) {
+            Text("\(store.idleWashers) 台空闲")
+                .fontWeight(.semibold)
+                .foregroundStyle(available ? Color.teal : Color.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background((available ? Color.teal : Color.secondary).opacity(0.1), in: Capsule())
+            Text("共 \(store.totalWashers) 台").foregroundStyle(.secondary)
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+    }
+}
+
+private struct LaundryShopList<Shop, Row: View>: View {
+    let shops: [Shop]
+    let page: Int
+    @ViewBuilder let row: (Shop, Bool) -> Row
+
+    var body: some View {
+        let featured = page == 1 ? shops.first : nil
+        let others = featured == nil ? shops : Array(shops.dropFirst())
+        if let featured {
+            Section { row(featured, true) }
+        }
+        if featured == nil || !others.isEmpty {
+            Section {
+                ToolRows(items: others) { row($0, false) }
+            } header: {
+                Text(featured == nil ? "附近的洗衣房" : "其他洗衣房")
+            }
+        }
+    }
+}
+
 private struct LaundryShopResults: View {
     let search: LaundryShopSearch
     let isNearby: Bool
@@ -839,37 +1418,31 @@ private struct LaundryShopResults: View {
 
     var body: some View {
         ToolQuery(query: search, load: { try await $0.load() }) { shops in
-            // 附近门店接口按距离返回，第一页第一家即为推荐
-            let featured = search.page == 1 ? shops.items.first : nil
-            let others = featured == nil ? shops.items : Array(shops.items.dropFirst())
-            if let featured {
-                Section {
-                    Button {
-                        choose(featured)
-                    } label: {
-                        LaundryFeaturedShop(
-                            name: featured.name, free: featured.freeMachine, total: featured.machineCount,
-                            isNearby: isNearby, isCurrent: "\(featured.id)" == currentID
-                        )
-                    }
-                }
-            }
-            if featured == nil || !others.isEmpty {
-                Section {
-                    ToolRows(items: others) { shop in
-                        Button {
-                            choose(shop)
-                        } label: {
-                            LaundryShopRow(name: shop.name, free: shop.freeMachine, total: shop.machineCount,
-                                           isCurrent: "\(shop.id)" == currentID)
-                        }
-                    }
-                } header: {
-                    Text(featured == nil ? "附近的洗衣房" : "其他洗衣房")
+            LaundryShopList(shops: shops.items, page: search.page) { shop, featured in
+                Button { choose(shop) } label: {
+                    LaundryShopOption(name: shop.name, free: shop.freeMachine, total: shop.machineCount,
+                                      featured: featured, isNearby: isNearby, isCurrent: shop.id == currentID)
                 }
             }
             ToolPageLinks(previous: page > 1 ? { page -= 1 } : nil,
                           next: !shops.items.isEmpty && shops.total > 0 && page <= (shops.total - 1) / 10 ? { page += 1 } : nil)
+        }
+    }
+}
+
+private struct LaundryShopOption: View {
+    let name: String
+    let free: Int?
+    let total: Int?
+    let featured: Bool
+    let isNearby: Bool
+    let isCurrent: Bool
+
+    var body: some View {
+        if featured {
+            LaundryFeaturedShop(name: name, free: free, total: total, isNearby: isNearby, isCurrent: isCurrent)
+        } else {
+            LaundryShopRow(name: name, free: free, total: total, isCurrent: isCurrent)
         }
     }
 }
@@ -976,7 +1549,22 @@ private struct LaundryMachineGroup: Identifiable {
 // MARK: - 正在洗衣
 
 private struct LaundryRunningCard: View {
-    let snapshot: LaundryOrderSnapshot
+    enum Source {
+        case pangguai(LaundryOrderSnapshot)
+        case ujing(UJingOrder)
+    }
+    let source: Source
+
+    private var timer: (id: String, title: String, shop: String?, end: Date?, completion: Date?, status: String?) {
+        switch source {
+        case .pangguai(let snapshot):
+            (snapshot.order.id, snapshot.order.machineName ?? String(localized: "洗衣机"),
+             snapshot.order.shopName, snapshot.estimatedEnd, snapshot.estimatedCompletionTime, nil)
+        case .ujing(let order):
+            (order.activityID(version: session.ujingModifiedAt), order.machineTitle,
+             order.storeName, order.estimatedEndTime, order.estimatedEndTime, order.statusRemark)
+        }
+    }
     let session: LaundrySession
     let report: (String) -> Void
 
@@ -987,9 +1575,9 @@ private struct LaundryRunningCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.order.machineName ?? String(localized: "洗衣机"))
+                    Text(timer.title)
                         .font(.headline)
-                    if let shop = snapshot.order.shopName {
+                    if let shop = timer.shop {
                         Text(shop)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -1006,9 +1594,10 @@ private struct LaundryRunningCard: View {
     }
 
     @ViewBuilder private var countdown: some View {
-        if let seconds = snapshot.remainingSeconds, seconds > 0 {
+        if let deadline = timer.end {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                if let remaining = snapshot.remainingSeconds(at: context.date), remaining > 0 {
+                let remaining = Int(ceil(deadline.timeIntervalSince(context.date)))
+                if remaining > 0 {
                     let layout = typeSize.isAccessibilitySize
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                         : AnyLayout(HStackLayout(alignment: .lastTextBaseline))
@@ -1017,7 +1606,7 @@ private struct LaundryRunningCard: View {
                             .font(.system(size: countdownSize, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                         if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                        if let end = snapshot.estimatedCompletionTime {
+                        if let end = timer.completion {
                             Text("预计 \(end.formatted(date: .omitted, time: .shortened)) 完成")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -1028,6 +1617,8 @@ private struct LaundryRunningCard: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        } else if let status = timer.status {
+            Text(status).foregroundStyle(.secondary)
         } else {
             Text("等待订单确认或暂无预计时间")
                 .foregroundStyle(.secondary)
@@ -1036,14 +1627,14 @@ private struct LaundryRunningCard: View {
 
     #if os(iOS)
     @ViewBuilder private var liveActivityButton: some View {
-        if session.trackedOrderIDs.contains(snapshot.order.id) {
+        if session.trackedOrderIDs.contains(timer.id) {
             Button {
-                Task { await session.stopActivity(snapshot.order.id) }
+                Task { await session.stopActivity(timer.id) }
             } label: {
                 LaundryChip(title: "停止实时活动", systemImage: "stop.fill", tint: .secondary)
             }
             .buttonStyle(.borderless)
-        } else if (snapshot.remainingSeconds(at: .now) ?? 0) > 0 {
+        } else if (timer.end ?? .distantPast) > .now {
             Button {
                 startActivity()
             } label: {
@@ -1060,7 +1651,10 @@ private struct LaundryRunningCard: View {
                     report(String(localized: "当前设备未开启实时活动"))
                     return
                 }
-                try await session.startActivity(snapshot)
+                switch source {
+                case .pangguai(let snapshot): try await session.startActivity(snapshot)
+                case .ujing(let order): try await session.startActivity(order)
+                }
             } catch {
                 report(String(localized: "无法启动实时活动"))
             }
@@ -1087,93 +1681,131 @@ private struct LaundryChip: View {
 // MARK: - 登录
 
 private struct LaundrySignInSheet: View {
-    let session: LaundrySession
+    enum Target {
+        case pangguai(LaundrySession)
+        case ujing(UJingDiscovery, (UJingCredential) throws -> Void)
+    }
+    let target: Target
+    private var provider: LaundryPreferences.Provider {
+        if case .ujing = target { return .ujing }
+        return .pangguai
+    }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var phone = ""
     @State private var code = ""
     @State private var smsSentAt: Date?
     @State private var busy = false
     @State private var showsWebLogin = false
     @State private var message: String?
-    @FocusState private var codeFocused: Bool
+    private enum Field { case phone, code }
+    @FocusState private var focus: Field?
+    private var canSignIn: Bool { !busy && smsSentAt != nil && !trimmedCode.isEmpty }
 
     private var trimmedPhone: String { phone.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedCode: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 12) {
-                        TextField("手机号", text: $phone)
-                            #if !os(macOS)
-                            .keyboardType(.phonePad)
-                            #endif
-                            .textContentType(.telephoneNumber)
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            let wait = resendWait(at: context.date)
-                            let title: LocalizedStringKey = wait > 0 ? "\(wait) 秒后可重发" : (smsSentAt == nil ? "获取验证码" : "重新发送")
-                            Button(title) { sendSMS() }
-                                .disabled(busy || wait > 0 || trimmedPhone.isEmpty)
+        ContentSizedSheet {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(spacing: 12) {
+                        LoginInputRow(systemImage: "phone.fill", isFocused: focus == .phone) {
+                            TextField("手机号", text: $phone)
+                                #if !os(macOS)
+                                .keyboardType(.phonePad)
+                                #endif
+                                .textContentType(.telephoneNumber)
+                                .focused($focus, equals: .phone)
+                                .disabled(busy)
                         }
-                        .font(.subheadline.weight(.medium))
-                        .buttonStyle(.borderless)
-                    }
-                    TextField("短信验证码", text: $code)
-                        #if !os(macOS)
-                        .keyboardType(.numberPad)
-                        #endif
-                        .textContentType(.oneTimeCode)
-                        .focused($codeFocused)
-                } footer: {
-                    Text("查询洗衣房和空闲设备不需要登录。")
-                }
-
-                Section {
-                    Button {
-                        signIn()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if busy { ProgressView() } else { Text("登录").fontWeight(.semibold) }
-                            Spacer()
+                        LoginInputRow(systemImage: "message.fill", isFocused: focus == .code) {
+                            TextField("验证码", text: $code)
+                                #if !os(macOS)
+                                .keyboardType(.numberPad)
+                                #endif
+                                .textContentType(.oneTimeCode)
+                                .focused($focus, equals: .code)
+                                .disabled(busy)
+                        } accessory: {
+                            if !typeSize.isAccessibilitySize {
+                                Divider().frame(height: 22)
+                                sendCodeButton
+                            }
                         }
+                        if typeSize.isAccessibilitySize {
+                            sendCodeButton
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                        Button(action: signIn) {
+                            if busy { ProgressView().tint(.white) } else { Text("登录") }
+                        }
+                        .buttonStyle(LoginPrimaryButtonStyle(isLoading: busy, isActive: canSignIn))
+                        .disabled(!canSignIn)
+                        .padding(.top, 4)
                     }
-                    .disabled(busy || smsSentAt == nil || trimmedCode.isEmpty)
+                    .textFieldStyle(.plain)
+                    let name = provider == .ujing ? String(localized: "U净") : String(localized: "胖乖生活")
+                    Text("手机号和验证码将发送给 \(name)。登录凭据在本机加密保存，开启 iCloud 同步中的「物联网设备账户」后会加密同步。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if provider == .pangguai {
+                        Button("改用网页登录") { showsWebLogin = true }
+                            .font(.subheadline.weight(.medium))
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                            .accessibilityHint("遇到人机验证时会自动打开网页登录。")
+                    }
                 }
-
-                Section {
-                    Button("改用物联网设备账户网页登录") { showsWebLogin = true }
-                        .disabled(busy)
-                } footer: {
-                    Text("遇到人机验证时会自动打开网页登录。")
-                }
+                .frame(maxWidth: 460)
+                .padding(.horizontal, 24)
+                .padding(.top, 16)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity)
             }
-            .fiveEggsListBackground()
-            .navigationTitle("登录物联网设备账户")
+            #if os(iOS)
+            .scrollBounceBehavior(.basedOnSize)
+            #endif
+            .background(AppPaletteBackground())
+            .navigationTitle(provider.loginTitle)
             .fiveEggsSheetTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.disabled(busy)
                 }
             }
+            .interactiveDismissDisabled(busy)
             .onChange(of: phone) { smsSentAt = nil }
             .sheet(isPresented: $showsWebLogin) {
                 LaundryWebSignIn { credential in
+                    guard case .pangguai(let session) = target else { return }
                     try session.signIn(credential)
                     showsWebLogin = false
                 }
             }
-            .alert("物联网设备", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            .alert(provider.loginTitle, isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好", role: .cancel) { message = nil }
             } message: {
                 Text(message ?? "")
             }
         }
         #if os(macOS)
-        .frame(minWidth: 440, idealWidth: 500, minHeight: 290, idealHeight: 360)
+        .frame(minWidth: 440, idealWidth: 500, minHeight: 370, idealHeight: 420)
         #endif
+    }
+
+    private var sendCodeButton: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let wait = resendWait(at: context.date)
+            let title: LocalizedStringKey = wait > 0 ? "\(wait)s" : (smsSentAt == nil ? "获取验证码" : "重新发送")
+            Button(title, action: sendSMS)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .buttonStyle(.borderless)
+                .disabled(busy || wait > 0 || trimmedPhone.isEmpty)
+        }
     }
 
     private func resendWait(at date: Date) -> Int {
@@ -1187,17 +1819,20 @@ private struct LaundrySignInSheet: View {
         Task {
             defer { busy = false }
             do {
-                try await LaundryAuthService().sendSMSCode(to: number)
+                switch target {
+                case .pangguai: try await LaundryAuthService().sendSMSCode(to: number)
+                case .ujing(let service, _): try await service.sendSMSCode(to: number)
+                }
                 if number == trimmedPhone {
                     smsSentAt = .now
-                    codeFocused = true
+                    focus = .code
                 }
             } catch LaundryAuthError.captchaRequired {
                 showsWebLogin = true
             } catch LaundryAuthError.responseFailure(let reason) {
                 message = campusErrorMessage(reason)
             } catch {
-                message = String(localized: "验证码发送失败，请检查手机号或改用物联网设备账户网页登录")
+                message = provider == .ujing ? error.localizedDescription : String(localized: "验证码发送失败，请检查手机号或改用物联网设备账户网页登录")
             }
         }
     }
@@ -1209,8 +1844,13 @@ private struct LaundrySignInSheet: View {
         Task {
             defer { busy = false }
             do {
-                let credential = try await LaundryAuthService().login(phone: number, smsCode: sms)
-                try session.signIn(credential)
+                switch target {
+                case .pangguai(let session):
+                    let credential = try await LaundryAuthService().login(phone: number, smsCode: sms)
+                    try session.signIn(credential)
+                case .ujing(let service, let complete):
+                    try complete(await service.login(mobile: number, code: sms))
+                }
                 code = ""
                 smsSentAt = nil
             } catch LaundryAuthError.captchaRequired {
@@ -1218,7 +1858,7 @@ private struct LaundrySignInSheet: View {
             } catch LaundryAuthError.responseFailure(let reason) {
                 message = campusErrorMessage(reason)
             } catch {
-                message = String(localized: "登录失败，请检查验证码或改用物联网设备账户网页登录")
+                message = provider == .ujing ? error.localizedDescription : String(localized: "登录失败，请检查验证码或改用物联网设备账户网页登录")
             }
         }
     }
@@ -1335,6 +1975,97 @@ struct ToolLoginBrowser: FiveEggsPlatformBrowser {
 
 // MARK: - 历史订单
 
+private struct UJingOrders: View {
+    let service: UJingDiscovery
+    let session: LaundrySession
+    let version: Date
+    @State private var page = 1
+
+    @State private var retry = 0
+
+    private struct History: Sendable {
+        let orders: [UJingOrder]
+        let hasMore: Bool?
+    }
+
+    private func history(_ page: Int) async throws -> History {
+        let size = 10
+        return try await session.authorizedUJing { credential in
+            let items = try await service.fetchHistoryOrders(credential: credential, page: page, size: size)
+            var seen = Set<String>()
+            let unique = items.filter { seen.insert($0.id).inserted }
+            var more: Bool? = false
+            if items.count == size {
+                do {
+                    let next = try await service.fetchHistoryOrders(credential: credential, page: page + 1, size: size)
+                    more = next.contains { !seen.contains($0.id) }
+                } catch UJingError.loginRequired {
+                    throw UJingError.loginRequired
+                } catch {
+                    try Task.checkCancellation()
+                    more = nil
+                }
+            }
+            return History(orders: unique, hasMore: more)
+        }
+    }
+
+    var body: some View {
+        FiveEggsGroupedPage {
+            if session.ujingCredential != nil, session.ujingModifiedAt == version {
+                ToolQuery(query: page, load: history, refreshID: retry) { result in
+                    if result.orders.isEmpty { Text("暂无记录").foregroundStyle(.secondary) }
+                    ForEach(result.orders) { order in
+                        NavigationLink {
+                            FiveEggsGroupedPage {
+                                if session.ujingCredential != nil, session.ujingModifiedAt == version {
+                                    ToolQuery(query: order.id, load: { id in
+                                        try await session.authorizedUJing {
+                                            try await service.fetchOrderDetail(orderID: id, credential: $0)
+                                        }
+                                    }) { detail in
+                                        Section {
+                                            LaundryOrderRow(title: detail.machineTitle,
+                                                            metadata: [detail.storeName ?? order.storeName].compactMap { $0 },
+                                                            createdAt: detail.createdAt ?? order.createdAt)
+                                        }
+                                        Section {
+                                            if let status = detail.statusRemark ?? order.statusRemark {
+                                                LabeledContent("状态", value: status)
+                                            }
+                                            if let number = detail.deviceNo ?? order.deviceNo {
+                                                LabeledContent("机号", value: number)
+                                            }
+                                            if let time = detail.estimatedEndTime {
+                                                LabeledContent("预计完成", value: time.formatted(date: .abbreviated, time: .shortened))
+                                            }
+                                        }
+                                        .modifier(AccessibleDetailLayout())
+                                    }
+                                } else { Text("请重新登录 U净") }
+                            }
+                            .navigationTitle("订单详情")
+                            .fiveEggsInlineTitle()
+                        } label: {
+                            LaundryOrderRow(title: order.machineTitle, metadata: [order.storeName, order.statusRemark].compactMap { $0 },
+                                            createdAt: order.createdAt)
+                        }
+                    }
+                    if result.hasMore == nil {
+                        HStack {
+                            Text("无法确认是否还有订单").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("重试") { retry += 1 }
+                        }
+                    }
+                    ToolPageLinks(previous: page > 1 ? { page -= 1 } : nil, next: result.hasMore == true ? { page += 1 } : nil)
+                }
+            } else { Text("请重新登录 U净") }
+        }
+        .navigationTitle("历史订单")
+    }
+}
+
 struct LaundryOrders: View {
     let session: LaundrySession
     @State private var page = 1
@@ -1397,14 +2128,27 @@ private extension LaundryOrder {
 }
 
 private struct LaundryOrderRow: View {
-    let order: LaundryOrder
+    let title: String
+    let metadata: [String]
+    let createdAt: Date?
+
+    init(order: LaundryOrder) {
+        self.init(title: order.displayTitle, metadata: [order.machineName == nil ? nil : order.machineFunctionName,
+                                                        order.shopName].compactMap { $0 }, createdAt: order.createdAt)
+    }
+
+    init(title: String, metadata: [String], createdAt: Date?) {
+        self.title = title
+        self.metadata = metadata
+        self.createdAt = createdAt
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(order.displayTitle)
+            Text(title)
                 .font(.body.weight(.medium))
-            LaundryMetaRow(items: [order.machineName == nil ? nil : order.machineFunctionName, order.shopName].compactMap { $0 })
-            if let createdAt = order.createdAt {
+            LaundryMetaRow(items: metadata)
+            if let createdAt {
                 Text(laundryCreationTime(createdAt, time: .shortened))
                     .font(.caption)
                     .foregroundStyle(.secondary)

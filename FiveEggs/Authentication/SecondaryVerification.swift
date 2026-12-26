@@ -127,6 +127,7 @@ final class SecondaryVerificationModel: Identifiable {
     private(set) var isActive = true
 
     private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
+    private let requestID = LoginDiagnostics.requestID
     private let onVerified: () -> Void
     private let onCancelled: () -> Void
     @ObservationIgnored private var countdown: Task<Void, Never>?
@@ -522,7 +523,11 @@ final class SecondaryVerificationModel: Identifiable {
         guard isActive, !isBusy else { return }
         isBusy = true
         error = nil
-        let started = Task { try await body() }
+        let started = Task {
+            try await LoginDiagnostics.$requestID.withValue(requestID ?? LoginDiagnostics.requestID) {
+                try await AppDebug.measure("verification.\(operation)", body)
+            }
+        }
         task = started
         defer {
             // Only this step owns the slot; `finish()` cancels whatever it holds.

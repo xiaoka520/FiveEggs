@@ -114,11 +114,13 @@ struct OTPViewer: View {
                 return
             }
             authorized = true
+            AppDebug.log("token.authenticated")
             if let first {
                 await readCode { try await first.value }
             }
         } catch {
             guard !Task.isCancelled, authentication === context else { return }
+            AppDebug.log("token.authenticationFailed type=\(type(of: error)) code=\((error as NSError).code)")
             switch (error as? LAError)?.code {
             case .userCancel, .systemCancel, .appCancel: break
             default: issue = "生物识别未通过，请重试。"

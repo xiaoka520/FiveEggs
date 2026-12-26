@@ -21,6 +21,63 @@ private final class MemoryRecords: CloudRecordStore {
 
 @MainActor
 struct CloudRecordStoreTests {
+    @Test func additionalMeterSyncDoesNotUploadDefaultOrReviveRemoval() async throws {
+        let store = MemoryRecords()
+        let tasks = CloudSyncTasks(store: store, checkActive: {})
+        let id = UUID().uuidString
+        let item = CampusMeterPreferences.item(for: id)
+        let session = CampusCardSession(studentID: id)
+        let consent = CampusCardSync(studentID: id)
+        defer { try? item.remove(); try? consent.clearDevice(); session.close() }
+        let decoder = JSONDecoder()
+        func bookmark(_ room: String) throws -> CampusElectricityLocation.Bookmark {
+            try decoder.decode(CampusElectricityLocation.Bookmark.self, from:
+                Data(#"{"address":"\#(room)","fields":{"room":"\#(room)"}}"#.utf8))
+        }
+        let first = try bookmark("school-default")
+        let second = try bookmark("manual")
+        let other = try bookmark("another-default")
+        let time = Date(timeIntervalSince1970: 500)
+        var local = CampusMeterPreferences(account: "card", primary: first, additional: second, additionalModifiedAt: time)
+        func save() throws { try item.write(JSONEncoder().encode(local)) }
+        func read() throws -> CampusMeterPreferences {
+            try decoder.decode(CampusMeterPreferences.self, from: try #require(try item.read()))
+        }
+        func sync() async throws {
+            try await tasks.syncCampusMeter(session, studentID: id, recordName: "student")
+        }
+        try save()
+        try await sync()
+        #expect(store.records.isEmpty)
+        try consent.setEnabled(true)
+        try await sync()
+        let payload = try #require(store.records.values.first)
+        #expect(!String(decoding: payload, as: UTF8.self).contains("school-default"))
+        local = .init(account: "card", primary: other, additional: nil)
+        try save()
+        try await sync()
+        let imported = try read()
+        #expect(imported.primary == other)
+        #expect(imported.additional == second)
+        local.additionalModifiedAt = time.addingTimeInterval(20)
+        try save()
+        try await sync()
+        local = imported
+        try save()
+        try await sync()
+        #expect(try read().additional == nil)
+        local = .init(account: "different", primary: first, additional: nil)
+        try save()
+        try await sync()
+        #expect(try read() == local)
+        local = imported
+        try save()
+        store.beforeReturn = { session.close() }
+        try await sync()
+        #expect(try read() == imported)
+    }
+
+
     @Test func snapshotRequiresMatchingOwnerRecordAndServerVersion() {
         let cache = CloudRecordCache()
         cache.update("first", name: "a", owner: "user", tag: "1")
@@ -71,7 +128,20 @@ struct CloudRecordStoreTests {
                                     applyCredential: { _, timestamp in signedOut = timestamp })
         #expect(applied == data)
         #expect(signedOut == date)
-        #expect(Set(store.records.keys) == ["recent-account-v1", "test-laundry-v2"])
+        let ujingDate = date.addingTimeInterval(1)
+        let floorPreferences = Data([3, 4])
+        var syncedFloors: Data?
+        let ujing = CloudSyncTasks.DeviceSnapshot<UJingCredential>(
+            credential: nil, modifiedAt: ujingDate, preferences: floorPreferences, preferencesDate: ujingDate)
+        var ujingSignOut: Date?
+        try await tasks.syncLaundry(ujing, legacy: nil, owner: "owner", recordName: "test",
+                                    applyPreferences: { data, _ in syncedFloors = data },
+                                    applyCredential: { _, timestamp in ujingSignOut = timestamp })
+        #expect(syncedFloors == floorPreferences)
+        #expect(ujingSignOut == ujingDate)
+        #expect(Set(store.records.keys) == ["recent-account-v1", "test-laundry-v2", "test-ujing-v1"])
+        let original = try #require(store.records["test-laundry-v2"])
+        #expect(try JSONDecoder().decode(CloudTimetable.Version<CloudLaundry>.self, from: original).value.preferences == data)
     }
 
     @Test(arguments: [true, false])

@@ -22,6 +22,7 @@ struct LaundryShopSelection: Codable, Hashable {
     var coordinate: LaundryCoordinate?
     var page: Int
     var machineCount: Int?
+    var useCampus: Bool?
 }
 
 struct LaundryMachineRef: Codable, Hashable, Identifiable {
@@ -29,34 +30,85 @@ struct LaundryMachineRef: Codable, Hashable, Identifiable {
     var name: String
 }
 
+struct UJingSavedWasher: Codable, Identifiable, Equatable {
+    let id: String
+    let storeName: String
+    let deviceNo: String
+    var note = ""
+}
+
 @Observable
 final class LaundryPreferences {
     static let shared = LaundryPreferences()
+    static let ujing = LaundryPreferences(provider: .ujing)
+    enum Provider: String {
+        case pangguai, ujing
 
+        func preferred(pangguaiSignedIn: Bool, ujingSignedIn: Bool) -> Self {
+            guard pangguaiSignedIn != ujingSignedIn else { return self }
+            return ujingSignedIn ? .ujing : .pangguai
+        }
+    }
+
+    private(set) var savedWashers: [UJingSavedWasher]
     private(set) var shop: LaundryShopSelection?
-    private(set) var hasPromptedForShop: Bool
     /// 门店 ID → 关注的设备 ID
     private var followedIDs: [String: Set<String>]
     /// 门店 ID → 见过的设备（空闲名单只含空闲设备，所以逐次累积）
     private var catalogs: [String: [LaundryMachineRef]]
 
     @ObservationIgnored private let defaults: UserDefaults
-    private static let storageKey = "laundryPreferences.v1"
+    private let storageKey: String
+    private let dateKey: String
+    var snapshot: Data? { defaults.data(forKey: storageKey) }
+    var modifiedAt: Date { defaults.object(forKey: dateKey) as? Date ?? .distantPast }
 
     private struct Stored: Codable {
+        var savedWashers: [UJingSavedWasher]?
         var shop: LaundryShopSelection?
-        var hasPromptedForShop: Bool
+        var hasPromptedForShop: Bool // 兼容仍会自动弹出选店页的旧版客户端
         var followedIDs: [String: Set<String>]
         var catalogs: [String: [LaundryMachineRef]]
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, provider: Provider = .pangguai) {
+        storageKey = provider == .ujing ? "ujingPreferences.v1" : "laundryPreferences.v1"
+        dateKey = provider == .ujing ? "ujingPreferencesModifiedAt" : CloudLaundry.preferencesDateKey
         self.defaults = defaults
-        let stored = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        let stored = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        savedWashers = stored?.savedWashers ?? []
         shop = stored?.shop
-        hasPromptedForShop = stored?.hasPromptedForShop ?? false
         followedIDs = stored?.followedIDs ?? [:]
         catalogs = stored?.catalogs ?? [:]
+        if provider == .ujing, let id = defaults.string(forKey: "laundry.ujing.preferredStoreID"), !id.isEmpty {
+            if shop == nil {
+                shop = LaundryShopSelection(id: id, name: "", coordinate: nil, page: 1)
+                save()
+            }
+            defaults.removeObject(forKey: "laundry.ujing.preferredStoreID")
+        }
+    }
+
+    func recordWasher(id: String, storeName: String, deviceNo: String) {
+        let note = savedWashers.first { $0.id == id }?.note ?? ""
+        saveWasher(.init(id: id, storeName: storeName, deviceNo: deviceNo, note: note))
+    }
+
+    func saveWasher(_ washer: UJingSavedWasher) {
+        var value = washer
+        value.note = value.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let index = savedWashers.firstIndex(where: { $0.id == value.id }) {
+            guard savedWashers[index] != value else { return }
+            savedWashers[index] = value
+        } else {
+            savedWashers.append(value)
+        }
+        save()
+    }
+
+    func removeWasher(id: String) {
+        savedWashers.removeAll { $0.id == id }
+        save()
     }
 
     var knownMachines: [LaundryMachineRef] {
@@ -77,7 +129,6 @@ final class LaundryPreferences {
 
     func select(_ selection: LaundryShopSelection) {
         shop = selection
-        hasPromptedForShop = true
         save()
     }
 
@@ -88,12 +139,6 @@ final class LaundryPreferences {
         guard let result = try? await search.load(), !Task.isCancelled, shop == selection,
               let count = result.items.first(where: { $0.id == selection.id })?.machineCount, count >= 0 else { return }
         shop?.machineCount = count
-        save()
-    }
-
-    func markPrompted() {
-        guard !hasPromptedForShop else { return }
-        hasPromptedForShop = true
         save()
     }
 
@@ -137,24 +182,25 @@ final class LaundryPreferences {
     }
 
     func applyCloud(_ data: Data, modifiedAt: Date) {
-        let current = defaults.data(forKey: Self.storageKey)
-        let currentDate = defaults.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast
+        let current = snapshot
+        let currentDate = self.modifiedAt
         guard current == nil || modifiedAt > currentDate || (modifiedAt == currentDate && data != current),
               let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return }
-        defaults.set(data, forKey: Self.storageKey)
-        defaults.set(modifiedAt, forKey: CloudLaundry.preferencesDateKey)
+        defaults.set(data, forKey: storageKey)
+        defaults.set(modifiedAt, forKey: dateKey)
+        savedWashers = stored.savedWashers ?? []
         shop = stored.shop
-        hasPromptedForShop = stored.hasPromptedForShop
         followedIDs = stored.followedIDs
         catalogs = stored.catalogs
     }
 
     private func save() {
-        let stored = Stored(shop: shop, hasPromptedForShop: hasPromptedForShop, followedIDs: followedIDs, catalogs: catalogs)
+        let stored = Stored(savedWashers: savedWashers.isEmpty ? nil : savedWashers,
+                            shop: shop, hasPromptedForShop: true, followedIDs: followedIDs, catalogs: catalogs)
         if let data = try? JSONEncoder().encode(stored) {
-            defaults.set(data, forKey: Self.storageKey)
-            let previous = defaults.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast
-            defaults.set(max(.now, previous.addingTimeInterval(0.001)), forKey: CloudLaundry.preferencesDateKey)
+            defaults.set(data, forKey: storageKey)
+            let previous = modifiedAt
+            defaults.set(max(.now, previous.addingTimeInterval(0.001)), forKey: dateKey)
         }
     }
 }

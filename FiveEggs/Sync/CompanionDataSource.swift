@@ -78,7 +78,7 @@ final class CompanionDataSource {
             exams: exams,
             laundrySignedIn: true,
             washers: demoWasherEnd.map {
-                [WatchSnapshot.Washer(name: String(localized: "示例 · 洗衣机 08"), location: String(localized: "演示洗衣房"), estimatedEnd: $0)]
+                [WatchSnapshot.Washer(name: String(localized: "示例 洗衣机 08"), location: String(localized: "演示洗衣房"), estimatedEnd: $0)]
             } ?? [],
             idleMachines: .init(shopName: String(localized: "演示洗衣房"), machines: [.init(name: String(localized: "洗衣机 09"), isIdle: true)], idleCount: 1)
         )

@@ -22,14 +22,16 @@ struct LoginCompletion {
         do {
             let profile: StudentProfile
             do {
-                profile = try await fetch()
+                profile = try await AppDebug.measure("login.fetchProfile", fetch)
             } catch WUSTLoginClientError.teachingSessionUnavailable {
                 guard !web, let studentID, let existing = try cached(studentID) else { return .retry }
+                LoginDiagnostics.event("cachedProfile")
                 profile = existing
             } catch let error as URLError where error.code != .cancelled {
                 guard !web, !allowPasswordless, let studentID, let existing = try cached(studentID) else {
                     throw error
                 }
+                LoginDiagnostics.event("cachedProfile")
                 profile = existing
             }
             try Task.checkCancellation()
@@ -52,6 +54,7 @@ struct LoginCompletion {
 @Observable
 final class LoginCoordinator {
     struct Attempt {
+        let requestID = LoginDiagnostics.requestID
         let client: WUSTLoginClient
         let password: String?
         let studentID: String?
@@ -76,6 +79,7 @@ final class LoginCoordinator {
             return .challenge(attempt, challenge)
         } catch let error as WUSTLoginClient.OTPVerificationError {
             guard let challenge = await client.pendingReAuthChallenge else { throw error }
+            LoginDiagnostics.event("challengeFallback", error: error)
             return .challenge(attempt, challenge)
         }
     }
@@ -88,6 +92,7 @@ final class LoginCoordinator {
             return .authenticated(attempt)
         } catch {
             guard let challenge = await client.pendingReAuthChallenge else { throw error }
+            LoginDiagnostics.event("challengeFallback", error: error)
             return .challenge(attempt, challenge)
         }
     }
@@ -140,7 +145,9 @@ final class LoginCoordinator {
         let operation = LoginCompletion(fetch: {
             let profile = StudentProfile(try await attempt.client.fetchStudentInfo())
             if attempt.studentID == nil {
-                client = try await CampusSession.bindSMSClient(attempt.client, studentID: profile.studentID)
+                client = try await AppDebug.measure("login.bindSMS") {
+                    try await CampusSession.bindSMSClient(attempt.client, studentID: profile.studentID)
+                }
             }
             return profile
         }, cached: {

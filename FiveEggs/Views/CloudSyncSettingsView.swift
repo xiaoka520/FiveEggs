@@ -11,6 +11,10 @@ struct CloudSyncSettingsView: View {
     @AppStorage(CampusNetworkPreference.otpICloudSyncKey) private var otpSyncEnabled = true
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var modelContext
+    @State private var cardEnabled = false
+    @State private var cardError: String?
+    @State private var removeCard = false
+    @State private var hasCloudCard = false
     @State private var learningEnabled = false
     @State private var learningFailed = false
     @State private var removeLearning = false
@@ -53,13 +57,49 @@ struct CloudSyncSettingsView: View {
                     ))
                     Toggle("设置", isOn: optionBinding(\.preferences))
                     Toggle("缓存内容", isOn: optionBinding(\.caches))
-                    #if os(iOS)
-                    Toggle("物联网设备账户", isOn: optionBinding(\.laundryAccount))
-                    #endif
+                    Toggle("物联网设备账户（胖乖生活、U净）", isOn: optionBinding(\.laundryAccount))
                 } header: {
                     Text("同步内容")
                 } footer: {
                     Text("自定义考试包含考场和座位号。设置包含界面外观、主题配色、默认作息校区和实时活动开关。缓存内容包含成绩、学分、考试等页面最近一次拉取的结果。")
+                }
+            }
+            if let studentID {
+                Section {
+                    Toggle("一卡通", isOn: Binding(
+                        get: { cardEnabled },
+                        set: { enabled in
+                            do {
+                                let cardSync = CampusCardSync(studentID: studentID)
+                                try cardSync.setEnabled(enabled)
+                                cardEnabled = cardSync.enabled
+                                hasCloudCard = !cardEnabled && cardSync.hasSyncedLogin
+                                sync.requestSync()
+                                if campus?.studentID == studentID { campus?.campusCard.syncSettingChanged() }
+                            } catch CampusCardSync.SyncError.accountConflict {
+                                cardError = String(localized: "本机与云端的一卡通账号不同，未覆盖任何凭据。")
+                            } catch {
+                                cardError = String(localized: "无法更改一卡通钥匙串同步，请稍后重试。")
+                            }
+                        }
+                    ))
+                    .accessibilityIdentifier("cloud.campusCard")
+                    .disabled(campus?.campusCard.savingDefault == true || campus?.campusCard.restoring == true)
+                    if !cardEnabled && hasCloudCard {
+                        Button("删除已同步的一卡通凭据", role: .destructive) { removeCard = true }
+                    }
+                } header: {
+                    Text("一卡通")
+                } footer: {
+                    Text("通过 iCloud 钥匙串同步已保存的密码和令牌。同步手动添加的电表还需开启上方的 iCloud 同步。余额和电量不同步。关闭后保留本机和云端记录。")
+                }
+                .confirmationDialog("删除此学号在 iCloud 钥匙串中的一卡通密码和令牌？", isPresented: $removeCard, titleVisibility: .visible) {
+                    Button("删除", role: .destructive) {
+                        do {
+                            try CampusCardSync(studentID: studentID).deleteSyncedLogin()
+                            hasCloudCard = false
+                        } catch { cardError = String(localized: "无法更改一卡通钥匙串同步，请稍后重试。") }
+                    }
                 }
             }
             Section {
@@ -123,6 +163,10 @@ struct CloudSyncSettingsView: View {
                 }
             }
         }
+        .alert("一卡通同步失败", isPresented: Binding(get: { cardError != nil }, set: { if !$0 { cardError = nil } })) {
+        } message: {
+            Text(cardError ?? "")
+        }
         .alert("学习平台钥匙串操作失败，请重试。", isPresented: $learningFailed) {}
         .alert("无法更改安全令牌同步", isPresented: $otpSyncFailed) {}
         .alert("无法更改通行密钥同步", isPresented: $passkeySyncFailed) {
@@ -130,12 +174,16 @@ struct CloudSyncSettingsView: View {
             Text("尚未更改同步设置，请稍后重试。")
         }
         .task(id: studentID) {
+            let cardSync = studentID.map { CampusCardSync(studentID: $0) }
+            cardEnabled = cardSync?.enabled == true
+            hasCloudCard = !cardEnabled && cardSync?.hasSyncedLogin == true
             renewalEnabled = studentID.map { LearningSync(studentID: $0).syncsRenewal } ?? false
             learningEnabled = studentID.map { LearningSync(studentID: $0).enabled } ?? false
             if let studentID { passkeySyncEnabled = SchoolPasskey.synchronizationEnabled(studentID: studentID) }
         }
         .fiveEggsSettingsForm()
         .navigationTitle("iCloud 同步")
+        .onAppear { AppDebug.log("screen.open iCloud 同步") }
         .fiveEggsInlineTitle()
     }
 

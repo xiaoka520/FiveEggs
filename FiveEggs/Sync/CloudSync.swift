@@ -328,6 +328,24 @@ nonisolated struct CloudTimetable: Codable, Equatable, Sendable {
     }
 }
 
+nonisolated protocol CloudDeviceCredential: Codable, Sendable {
+    static var recordSuffix: String { get }
+    static var cloudBinding: Data { get }
+    var verifiedAt: Date { get }
+}
+
+extension LaundryCredential: CloudDeviceCredential {
+    nonisolated static var recordSuffix: String { "-laundry-v2" }
+    nonisolated static var cloudBinding: Data { Data() } // Existing v2 records use no additional data.
+    nonisolated var verifiedAt: Date { lastVerifiedAt }
+}
+
+extension UJingCredential: CloudDeviceCredential {
+    nonisolated static var recordSuffix: String { "-ujing-v1" }
+    nonisolated static var cloudBinding: Data { Data("fiveeggs.cloud.ujing.v1".utf8) }
+    nonisolated var verifiedAt: Date { .distantPast }
+}
+
 /// Cloud payload serialization and credential encryption.
 actor CloudPayloadCrypto {
     nonisolated static func recordName(studentID: String) -> String {
@@ -350,8 +368,8 @@ actor CloudPayloadCrypto {
         try JSONEncoder().encode(value).write(to: url, options: .atomic)
     }
 
-    @concurrent static func localLaundry(
-        _ credential: LaundryCredential?,
+    @concurrent static func localLaundry<C: CloudDeviceCredential>(
+        _ credential: C?,
         credentialModifiedAt: Date = .distantPast,
         preferences: Data?,
         preferencesModifiedAt: Date,
@@ -363,8 +381,8 @@ actor CloudPayloadCrypto {
             guard let key, let keyID else { throw CloudLaundryKeyStore.KeyUnavailable() }
             cloud.encryptedCredential = try sealLaundry(credential, key: key)
             cloud.credentialKeyID = keyID
-            cloud.credentialModifiedAt = max(credentialModifiedAt, credential.lastVerifiedAt)
-        } else if credential == nil, credentialModifiedAt != .distantPast {
+            cloud.credentialModifiedAt = max(credentialModifiedAt, credential.verifiedAt)
+        } else if credentialModifiedAt != .distantPast {
             cloud.signedOut = true
             cloud.credentialModifiedAt = credentialModifiedAt
         }
@@ -376,16 +394,17 @@ actor CloudPayloadCrypto {
             ? nil : .init(value: cloud, modifiedAt: max(cloud.credentialModifiedAt, cloud.preferencesModifiedAt))
     }
 
-    private static func sealLaundry(_ credential: LaundryCredential, key: SymmetricKey) throws -> Data {
-        let sealed = try AES.GCM.seal(JSONEncoder().encode(credential), using: key)
+    private static func sealLaundry<C: CloudDeviceCredential>(_ credential: C, key: SymmetricKey) throws -> Data {
+        let sealed = try AES.GCM.seal(JSONEncoder().encode(credential), using: key, authenticating: C.cloudBinding)
         guard let combined = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
         return combined
     }
 
-    @concurrent static func openLaundry(_ cloud: CloudLaundry, key: SymmetricKey) async throws -> LaundryCredential? {
+    @concurrent static func openLaundry<C: CloudDeviceCredential>(_ cloud: CloudLaundry, key: SymmetricKey,
+                                                                   as type: C.Type = LaundryCredential.self) async throws -> C? {
         guard let encrypted = cloud.encryptedCredential else { return nil }
-        let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
-        return try JSONDecoder().decode(LaundryCredential.self, from: plaintext)
+        let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key, authenticating: C.cloudBinding)
+        return try JSONDecoder().decode(type, from: plaintext)
     }
 
     @concurrent static func migrateLaundry(_ legacy: CloudTimetable.Version<CloudLaundry>, owner: String,
@@ -478,12 +497,12 @@ final class CloudSync {
 
     func maintainWhileActive(
         localAccount: CloudAccount?, timetable: TimetableModel?, customExams: CustomExamStore?,
-        laundry: LaundrySession?, cache: CampusCache?
+        laundry: LaundrySession?, campusCard: CampusCardSession?, cache: CampusCache?
     ) async {
         while !Task.isCancelled {
             let activeRequest = requestID
             await synchronize(localAccount: localAccount, timetable: timetable, customExams: customExams,
-                              laundry: laundry, cache: cache, request: activeRequest)
+                              laundry: laundry, campusCard: campusCard, cache: cache, request: activeRequest)
             do {
                 try await Task.sleep(for: .seconds(60))
             } catch {
@@ -494,7 +513,7 @@ final class CloudSync {
 
     private func synchronize(
         localAccount: CloudAccount?, timetable: TimetableModel?, customExams: CustomExamStore?,
-        laundry: LaundrySession?, cache: CampusCache?, request: Int
+        laundry: LaundrySession?, campusCard: CampusCardSession?, cache: CampusCache?, request: Int
     ) async {
         while isSynchronizing {
             guard !Task.isCancelled, request == requestID else { return }
@@ -514,18 +533,20 @@ final class CloudSync {
             for waiter in waiters { waiter.finish() }
         }
         await performSynchronization(localAccount: localAccount, timetable: timetable, customExams: customExams,
-                                     laundry: laundry, cache: cache, request: request)
+                                     laundry: laundry, campusCard: campusCard, cache: cache, request: request)
     }
 
     private func performSynchronization(
         localAccount: CloudAccount?, timetable: TimetableModel?, customExams: CustomExamStore?,
-        laundry: LaundrySession?, cache: CampusCache?, request: Int
+        laundry: LaundrySession?, campusCard: CampusCardSession?, cache: CampusCache?, request: Int
     ) async {
         // Everything a pass may read is captured once here. Reading `options` or the account
         // mid-pass would mix a snapshot from before a change with one from after it.
         let context = SyncContext(requestID: request, sessionToken: sessionToken,
                                   options: options, cacheState: await cache?.state())
         status = .syncing
+        var trace = AppDebug.Trace("cloud.sync")
+        defer { trace?.finish() }
         var stage = "account status"
         do {
             let container = CKContainer(identifier: Self.containerID)
@@ -534,6 +555,7 @@ final class CloudSync {
             guard availability == .available else {
                 account = nil
                 status = .unavailable
+                trace?.result("unavailable")
                 return
             }
 
@@ -559,6 +581,11 @@ final class CloudSync {
                 let recordName = Self.recordNames.value(for: localAccount.studentID)
                     ?? CloudPayloadCrypto.recordName(studentID: localAccount.studentID)
                 Self.recordNames.cache(recordName, for: localAccount.studentID)
+                if let campusCard, campusCard.syncEnabled {
+                    stage = "manual electricity meter"
+                    try await tasks.syncCampusMeter(campusCard, studentID: localAccount.studentID, recordName: recordName)
+                    stage = "timetable"
+                }
                 if context.options.customExams == true, let customExams {
                     stage = "custom exams"
                     try await tasks.syncCustomExams(customExams, recordName: recordName)
@@ -578,12 +605,16 @@ final class CloudSync {
             }
             try check()
             status = .current
+            trace?.result("success")
             logger.notice("iCloud sync completed")
         } catch is CancellationError {
+            trace?.result("cancelled")
             if !Task.isCancelled, context.requestID == requestID { status = .waiting }
         } catch is CloudLaundryKeyStore.KeyUnavailable {
+            trace?.result("keyUnavailable")
             if !Task.isCancelled, context.requestID == requestID { status = .laundryKeyUnavailable }
         } catch {
+            trace?.failure(error)
             guard !Task.isCancelled, context.requestID == requestID else { return }
             if (error as? CKError)?.code == .notAuthenticated {
                 account = nil

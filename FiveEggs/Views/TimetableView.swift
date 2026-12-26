@@ -684,7 +684,9 @@ struct TimetableView: View {
         switch problem {
         case .signInRequired: "登录已失效，点按返回登录"
         case .teachingUnavailable: "教务系统暂不可用，点按重试"
-        case .unavailable: "暂时无法获取课表，点按重试"
+        case .queryMismatch: "教务返回的查询条件不匹配，点按重试"
+        case .unreadable: "无法解析课表，点按重试"
+        case .network, .unavailable: "暂时无法获取课表，点按重试"
         }
     }
 
@@ -899,17 +901,20 @@ struct TimetableView: View {
             }
         } else if let problem = model.problem {
             ContentUnavailableView {
-                Label(problemTitle(problem), systemImage: problem == .signInRequired ? "exclamationmark.triangle" : "wifi.slash")
+                Label(problemTitle(problem), systemImage: problem == .network ? "wifi.slash" : "exclamationmark.triangle")
             } description: {
                 switch problem {
                 case .signInRequired: Text("请重新登录后再查看课表")
                 case .teachingUnavailable: Text("学校登录仍然有效，教务恢复后即可继续查看")
-                case .unavailable: Text("请检查网络后重试")
+                case .network: Text("请检查网络后重试")
+                case .queryMismatch: Text("请刷新学期列表后重新选择学期。")
+                case .unreadable: Text("请在教务系统网页核对该学期的课表。")
+                case .unavailable: Text("请稍后重试，或在教务系统网页查看课表。")
                 }
             } actions: {
                 switch problem {
                 case .signInRequired: Button("返回登录", action: onSignOut)
-                case .teachingUnavailable, .unavailable: Button("重试", action: refresh)
+                case .teachingUnavailable, .network, .queryMismatch, .unreadable, .unavailable: Button("重试", action: refresh)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -929,7 +934,9 @@ struct TimetableView: View {
         switch problem {
         case .signInRequired: "登录已失效"
         case .teachingUnavailable: "教务系统暂不可用"
-        case .unavailable: "暂时无法获取课表"
+        case .queryMismatch: "教务返回的查询条件不匹配"
+        case .unreadable: "无法解析课表"
+        case .network, .unavailable: "暂时无法获取课表"
         }
     }
 

@@ -84,6 +84,86 @@ struct TermSelectionTests {
         #expect(model.visibleTimetable?.term.id == b.id)
     }
 
+    #if DEBUG
+    @Test func timeDiagnosticsAreExported() async throws {
+        let start = AppDebug.entries.last
+        let model = TimetableModel(fetchTerms: { list(a) }, fetchTimetable: { term in
+            let headers = ["一", "二", "三", "四", "五", "六", "日"].map { "<th>星期\($0)</th>" }.joined()
+            let empty = String(repeating: "<td><div class='kbcontent'></div></td>", count: 6)
+            let html = """
+            <table id='kbtable'><tbody><tr><th></th>\(headers)</tr>
+            <tr><th>第一大节</th><td><div class='kbcontent'>privateCourse<br>
+            <font title='周次(节次)'>1-16(周)[privateSection节]</font></div></td>\(empty)</tr>
+            <tr><th>备注</th><td colspan='7'></td></tr></tbody></table>
+            """
+            return try TimetableParser().parse(from: html, term: term, maxWeek: 30, maxSection: 12)
+        }, fetchCalendar: { throw CancellationError() })
+        await model.load()
+        #expect(model.problem == .unreadable)
+        let entries = AppDebug.entries
+        let recent = entries.dropFirst(start.flatMap { entries.lastIndex(of: $0) }.map { $0 + 1 } ?? 0)
+        let event = try #require(recent.first { $0.contains("timetable.schedule.time field=sections reason=invalidNumber") })
+        let request = try #require(event.split(separator: " ").dropFirst().first)
+        #expect(recent.contains { $0.contains("\(request) timetable.schedule failed reason=invalidNumberList") })
+        #expect(!recent.contains { $0.contains("privateCourse") || $0.contains("privateSection") })
+    }
+    #endif
+
+    @Test func currentSemesterFailureDoesNotReuseLastYearsCourses() async throws {
+        let old = AcademicTerm(id: "2025-2026-1", name: "去年")
+        let current = AcademicTerm(id: "2026-2027-1", name: "本学期")
+        var failure: Error? = TimetableError.invalidTimeFormat
+        let model = TimetableModel(fetchTerms: {
+            AcademicTermList(terms: [current, old], selectedTermID: current.id)
+        }, fetchTimetable: { term in
+            if term == current, let failure { throw failure }
+            return schedule(term)
+        }, fetchCalendar: { throw TimetableError.teachingWeekNotFound })
+        await model.load()
+        #expect(model.problem == .unreadable)
+        model.choose(old)
+        for _ in 0..<200 {
+            if model.visibleTimetable?.term == old && !model.isLoading { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.visibleTimetable?.term == old)
+        failure = TimetableError.selectionNotReflected
+        model.choose(current)
+        for _ in 0..<200 {
+            if model.problem != nil && !model.isLoading { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.problem == .queryMismatch)
+        #expect(model.visibleTimetable == nil)
+        failure = URLError(.notConnectedToInternet)
+        await model.load(refresh: true)
+        #expect(model.problem == .network)
+        failure = nil
+        await model.load(refresh: true)
+        #expect(model.visibleTimetable?.term == current)
+    }
+
+    @Test func malformedFutureTermDoesNotInvalidateCurrentSchedule() async throws {
+        let current = AcademicTerm(id: "2026-2027-1", name: "秋")
+        let next = AcademicTerm(id: "2026-2027-2", name: "春")
+        let calendar = try TeachingCalendar(referenceDate: AcademicDate(yyyyMMdd: "20260907"), referenceWeek: 1, totalWeeks: 20)
+        let date = try #require(TimetableCampus.calendar.date(from: DateComponents(year: 2026, month: 12, day: 28)))
+        var probed = false
+        let model = TimetableModel(fetchTerms: {
+            AcademicTermList(terms: [next, current], selectedTermID: current.id)
+        }, fetchTimetable: { term in
+            if term == next {
+                probed = true
+                throw TimetableError.tableNotFound
+            }
+            return schedule(term)
+        }, fetchCalendar: { calendar }, clock: { _ in date })
+        await model.load()
+        #expect(probed)
+        #expect(model.problem == nil)
+        #expect(model.visibleTimetable?.term == current)
+    }
+
     @Test func legacyCoursesAndWatchConversion() throws {
         let meetings = schedule(b).meetings
         let migrated = CustomCourseStore.decode(try JSONEncoder().encode([b.id: meetings]))

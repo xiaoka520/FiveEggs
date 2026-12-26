@@ -6,6 +6,58 @@ import WUSTFoundation
 
 @MainActor
 struct LearningSyncTests {
+    private func oldZhihuishuKey(_ id: String) -> String {
+        let digest = SHA256.hash(data: Data("zhihuishu.tasks.\(id)".utf8))
+        return "zhihuishu.savedPasswordConsent.v1." + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    @Test func legacyZhihuishuPermissionRestoresOnlyItsAccount() async throws {
+        let id = UUID().uuidString
+        let key = oldZhihuishuKey(id)
+        let session = ZhihuishuSession(studentID: id)
+        defer {
+            session.signOut()
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        UserDefaults.standard.set(true, forKey: key)
+        var attempts = 0
+        session.prepareLogin { attempts += 1; return nil }
+        while session.loading { await Task.yield() }
+        #expect(attempts == 1)
+        #expect(UserDefaults.standard.object(forKey: key) == nil)
+        #expect(ZhihuishuSession(studentID: id).allowsAutomaticLogin)
+        #expect(!ZhihuishuSession(studentID: UUID().uuidString).allowsAutomaticLogin)
+        #expect(!SchoolLearningAccess(platform: .chaoxing, studentID: id).allowsAutomaticLogin)
+        session.signOut()
+        try SchoolLearningAccess(platform: .zhihuishu, studentID: id).migrateLegacyConsent()
+        #expect(!session.allowsAutomaticLogin)
+    }
+
+    @Test func legacyZhihuishuPermissionRespectsSyncedSignOut() throws {
+        let id = UUID().uuidString
+        let key = oldZhihuishuKey(id)
+        let sync = LearningSync(studentID: id)
+        let access = SchoolLearningAccess(platform: .zhihuishu, studentID: id)
+        defer {
+            try? sync.setEnabled(false)
+            try? sync.removeCloudItems()
+            UserDefaults.standard.removeObject(forKey: key)
+            access.allowsAutomaticLogin = false
+        }
+        try sync.setEnabled(true)
+        UserDefaults.standard.set(true, forKey: key)
+        try access.migrateLegacyConsent()
+        #expect(access.allowsAutomaticLogin)
+        try access.setPermission(false)
+        UserDefaults.standard.set(true, forKey: key)
+        try access.migrateLegacyConsent()
+        #expect(try access.isRevoked())
+        #expect(!access.allowsAutomaticLogin)
+        #expect(UserDefaults.standard.object(forKey: key) == nil)
+        try sync.setEnabled(false)
+        #expect(!access.allowsAutomaticLogin)
+    }
+
     @Test func schoolConsentKeepsLegacyKeysAndStaysLocalToEachPlatform() {
         let id = UUID().uuidString
         let chaoxing = SchoolLearningAccess(platform: .chaoxing, studentID: id)

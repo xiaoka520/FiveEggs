@@ -5,7 +5,7 @@ struct LearningSignInSheet<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        NavigationStack {
+        ContentSizedSheet {
             ScrollView {
                 content()
                     .padding(16)

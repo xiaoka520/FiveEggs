@@ -62,6 +62,8 @@ struct LoginView: View {
     @State private var agreementPage: AgreementPage?
     @State private var showsPasswordRecovery = false
     @State private var showsNetworkSettings = false
+    @State private var diagnosticsEnabled = AppDebug.enabled
+    @State private var showsDiagnostics = false
 
     private enum AgreementPage: String, Identifiable {
         case terms, privacy
@@ -208,7 +210,7 @@ struct LoginView: View {
             }
         }
         .sheet(isPresented: $showsNetworkSettings) {
-            NavigationStack {
+            ContentSizedSheet {
                 NetworkSettingsView {
                     resetSMSLogin()
                     loginError = nil
@@ -218,6 +220,16 @@ struct LoginView: View {
                         Button("完成") { showsNetworkSettings = false }
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $showsDiagnostics) {
+            NavigationStack {
+                DiagnosticsLogView.appLogs
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("完成") { showsDiagnostics = false }
+                        }
+                    }
             }
         }
         .sheet(item: $agreementPage) { page in
@@ -242,6 +254,10 @@ struct LoginView: View {
             newValue != nil
         }
         #endif
+        .task {
+            await AppDebug.waitForVerification()
+            diagnosticsEnabled = AppDebug.enabled
+        }
         .task(id: passkeyLookupAccount) { [account = passkeyLookupAccount] in
             guard !Task.isCancelled, account == passkeyLookupAccount else { return }
             refreshSilentPasskey(for: account)
@@ -289,25 +305,25 @@ struct LoginView: View {
             ? AnyLayout(VStackLayout(spacing: 8))
             : AnyLayout(HStackLayout(spacing: 20))
         return layout {
-            Button {
-                focusedField = nil
-                showsPasswordRecovery = true
-            } label: {
-                Text("忘记密码")
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            Button {
-                focusedField = nil
-                showsNetworkSettings = true
-            } label: {
-                Text("网络设置")
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+            helpButton("忘记密码", presenting: $showsPasswordRecovery)
+            helpButton("网络设置", presenting: $showsNetworkSettings)
+            if diagnosticsEnabled {
+                helpButton("诊断日志", presenting: $showsDiagnostics)
             }
         }
         .font(.footnote)
         .disabled(isSigningIn || isSendingCode)
+    }
+
+    private func helpButton(_ title: LocalizedStringKey, presenting: Binding<Bool>) -> some View {
+        Button {
+            focusedField = nil
+            presenting.wrappedValue = true
+        } label: {
+            Text(title)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
     }
 
     private var agreementNotice: some View {
@@ -347,7 +363,7 @@ struct LoginView: View {
         OfficialTeachingLoginSheet(studentID: login.studentID, loginError: $loginError) {
             webLogin = nil
         } verify: { webView in
-            await verifyOfficialLogin(login, webView: webView)
+            await LoginDiagnostics.attempt("web") { await verifyOfficialLogin(login, webView: webView) }
         }
     }
 
@@ -367,7 +383,7 @@ struct LoginView: View {
                         focusedField = nil
                         Task {
                             defer { isSigningIn = false }
-                            await signInWithPasskey(account: account)
+                            await LoginDiagnostics.attempt("passkey") { await signInWithPasskey(account: account) }
                         }
                     } label: {
                         Image(systemName: LoginBiometrics.symbol)
@@ -612,9 +628,9 @@ private extension LoginView {
             webFallbackStudentID = nil
             switch method {
             case .studentID:
-                await signInWithStudentID()
+                await LoginDiagnostics.attempt("studentID") { await signInWithStudentID() }
             case .sms:
-                await signInWithSMS()
+                await LoginDiagnostics.attempt("sms", id: smsLogin?.id ?? UUID()) { await signInWithSMS() }
             }
         }
     }
@@ -626,6 +642,7 @@ private extension LoginView {
 
         if submittedStudentID == ReviewDemoView.username {
             guard submittedPassword == ReviewDemoView.password else {
+                LoginDiagnostics.event("demoRejected")
                 loginError = "演示账户密码有误。"
                 return
             }
@@ -639,8 +656,10 @@ private extension LoginView {
                                                            password: submittedPassword, context: modelContext)
             await advance(step)
         } catch let error as WUSTLoginClient.OTPVerificationError {
+            LoginDiagnostics.event("otp", error: error)
             report(error, operation: "安全令牌验证", fallback: "动态口令未通过，请重试或改用短信。")
         } catch {
+            LoginDiagnostics.event("password", error: error)
             switch error {
             case AuthServerCredentialError.invalidCredentials,
                  AuthServerLoginError.unexpectedStatusCode(401):
@@ -679,6 +698,7 @@ private extension LoginView {
             context.localizedFallbackTitle = ""
             var availabilityError: NSError?
             guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &availabilityError) else {
+                LoginDiagnostics.event("biometricsUnavailable", error: availabilityError)
                 loginError = "设备生物识别暂不可用，请使用密码或验证码登录。"
                 return
             }
@@ -688,8 +708,11 @@ private extension LoginView {
             let step = try await coordinator.passkeyLogin(studentID: account, binding: binding)
             await advance(step)
         } catch is CancellationError {
+            LoginDiagnostics.event("cancelled")
         } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+            LoginDiagnostics.event("cancelled")
         } catch {
+            LoginDiagnostics.event("passkey", error: error)
             report(error, operation: "学校通行密钥登录", fallback: "密钥登录未完成，请重试或使用密码登录。")
         }
     }
@@ -702,6 +725,7 @@ private extension LoginView {
 
     func signInWithSMS() async {
         guard let login = smsLogin, login.target == trimmedPhoneNumber else {
+            LoginDiagnostics.event("missingSMSChallenge")
             loginError = "请先为当前账号获取短信验证码。"
             return
         }
@@ -713,6 +737,7 @@ private extension LoginView {
             await advance(step, smsTarget: login.target)
         } catch {
             guard smsLogin?.id == login.id, login.target == trimmedPhoneNumber, loginOrder == .sms else { return }
+            LoginDiagnostics.event("sms", error: error)
             report(error, operation: "短信登录", fallback: "短信登录失败，请稍后重试。")
         }
     }
@@ -721,6 +746,7 @@ private extension LoginView {
         guard canSendCode else { return }
         guard savedAccounts.contains(where: { $0.encryptedPassword != nil }) else {
             loginOrder = .studentID
+            LoginDiagnostics.event("passwordRequired")
             loginError = "请先用学号和密码登录"
             return
         }
@@ -736,15 +762,19 @@ private extension LoginView {
 
         Task {
             defer { isSendingCode = false }
-            do {
-                let client = try await coordinator.sendSMS(target: target, studentID: verifiedStudentID, context: modelContext)
-                remaining = 120
-                guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }
-                smsLogin = SMSLogin(id: id, target: target, verifiedStudentID: verifiedStudentID, client: client)
-                focusedField = .smsCode
-            } catch {
-                guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }
-                report(error, operation: "发送短信验证码", fallback: "验证码发送失败，请稍后重试。")
+            await LoginDiagnostics.attempt("requestSMS", id: id) {
+                do {
+                    let client = try await coordinator.sendSMS(target: target, studentID: verifiedStudentID, context: modelContext)
+                    LoginDiagnostics.event("smsSent")
+                    remaining = 120
+                    guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }
+                    smsLogin = SMSLogin(id: id, target: target, verifiedStudentID: verifiedStudentID, client: client)
+                    focusedField = .smsCode
+                } catch {
+                    guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }
+                    LoginDiagnostics.event("requestSMS", error: error)
+                    report(error, operation: "发送短信验证码", fallback: "验证码发送失败，请稍后重试。")
+                }
             }
         }
     }
@@ -758,8 +788,10 @@ private extension LoginView {
             guard webLogin?.id == login.id else { return }
             await finish(attempt)
         } catch WUSTLoginClientError.notAuthenticated {
+            LoginDiagnostics.event("web", error: WUSTLoginClientError.notAuthenticated)
             loginError = "请先在学校页面完成登录。"
         } catch {
+            LoginDiagnostics.event("web", error: error)
             report(error, operation: "学校网页登录", fallback: "无法验证教务登录，请重试。")
         }
     }
@@ -767,10 +799,13 @@ private extension LoginView {
     private func advance(_ step: LoginCoordinator.Step, smsTarget: String? = nil) async {
         switch step {
         case .authenticated(let attempt):
+            LoginDiagnostics.event("authenticated")
             await finish(attempt)
         case .incomplete:
+            LoginDiagnostics.event("incomplete")
             loginError = smsTarget == nil ? "学校认证未完成，请重新登录。" : "学校短信认证未完成，请重新获取验证码。"
         case .challenge(let attempt, let challenge):
+            LoginDiagnostics.event("verificationRequired")
             loginError = nil
             coordinator.verify(attempt, challenge: challenge, label: smsTarget) {
                 guard !isSigningIn else { return }
@@ -780,6 +815,9 @@ private extension LoginView {
                     await finish(attempt)
                 }
             } cancelled: {
+                LoginDiagnostics.$requestID.withValue(attempt.requestID) {
+                    LoginDiagnostics.event("verificationCancelled")
+                }
                 resetSMSLogin()
                 loginError = "已取消二次验证，请重新登录。"
             }
@@ -787,21 +825,31 @@ private extension LoginView {
     }
 
     private func finish(_ attempt: LoginCoordinator.Attempt) async {
+        await LoginDiagnostics.$requestID.withValue(attempt.requestID) {
+            await completeLogin(attempt)
+        }
+    }
+
+    private func completeLogin(_ attempt: LoginCoordinator.Attempt) async {
         let (outcome, client) = await coordinator.finish(attempt, context: modelContext)
         switch outcome {
         case .success(let profile, let avatar):
+            LoginDiagnostics.event("success")
             webLogin = nil
             recordAgreementAcceptance()
             onAuthenticated(client, profile, avatar)
         case .retry:
+            LoginDiagnostics.event("retry")
             webLogin = nil
             loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
         case .passwordRequired(let id):
+            LoginDiagnostics.event("passwordRequired")
             studentID = id
             password = ""
             loginOrder = .studentID
             loginError = "请先用学号和密码登录"
         case .failed(let error, let saving):
+            LoginDiagnostics.event(saving ? "saveAccount" : "profile", error: error)
             if attempt.web {
                 switch error {
                 case WUSTLoginClientError.studentIDMismatch:

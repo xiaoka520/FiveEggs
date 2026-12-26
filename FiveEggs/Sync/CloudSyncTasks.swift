@@ -28,6 +28,31 @@ struct CloudSyncTasks {
         if let merged { try exams.apply(merged) }
     }
 
+    // Only the second meter is synced. A dated nil represents an explicit removal.
+    func syncCampusMeter(_ session: CampusCardSession, studentID: String, recordName: String) async throws {
+        try checkActive()
+        guard !session.closed, session.syncEnabled, !studentID.isEmpty else { return }
+        let item = CampusMeterPreferences.item(for: studentID)
+        guard let data = try item.read() else { return }
+        var local = try JSONDecoder().decode(CampusMeterPreferences.self, from: data)
+        let account = CloudPayloadCrypto.recordName(studentID: local.account)
+        let id = recordName + "-manual-meter-v1-" + account
+        typealias Meter = CampusMeterPreferences.ManualMeter
+        let current = local.manualMeter
+        let merged = try await store.exchange(Meter.self, id: id) { remote in
+            try checkActive()
+            guard session.syncEnabled, try item.read() == data else { throw CancellationError() }
+            return Meter.latest(current, remote)
+        }
+        try checkActive()
+        guard let merged, merged != current, !session.closed, session.syncEnabled,
+              !session.loading, !session.restoring, try item.read() == data else { return }
+        local.additional = merged.value
+        local.additionalModifiedAt = merged.modifiedAt
+        try item.write(JSONEncoder().encode(local))
+        session.receivedMeters(local)
+    }
+
     func syncPreferences(legacy: CloudTimetable.Version<CloudPreferences>?,
                          read: () -> CloudPreferences.Fields = CloudPreferences.localFields,
                          apply: (CloudPreferences.Fields) -> Void = CloudPreferences.apply) async throws {
@@ -40,29 +65,43 @@ struct CloudSyncTasks {
 
     func syncLaundry(_ laundry: LaundrySession, legacy: CloudTimetable.Version<CloudLaundry>?,
                      owner: String, recordName: String) async throws {
-        let defaults = UserDefaults.standard
         let local = LaundrySnapshot(credential: laundry.credential, modifiedAt: laundry.credentialModifiedAt,
-                                    preferences: defaults.data(forKey: "laundryPreferences.v1"),
-                                    preferencesDate: defaults.object(forKey: CloudLaundry.preferencesDateKey) as? Date ?? .distantPast)
-        try await syncLaundry(local, legacy: legacy, owner: owner, recordName: recordName,
-                              applyPreferences: LaundryPreferences.shared.applyCloud,
-                              applyCredential: laundry.applyCloudCredential)
+                                    preferences: LaundryPreferences.shared.snapshot,
+                                    preferencesDate: LaundryPreferences.shared.modifiedAt)
+        // A pending Pangguai key must not prevent a UJing sign-out from propagating.
+        var waitingForKey = false
+        do {
+            try await syncLaundry(local, legacy: legacy, owner: owner, recordName: recordName,
+                                  applyPreferences: LaundryPreferences.shared.applyCloud,
+                                  applyCredential: laundry.applyCloudCredential)
+        } catch is CloudLaundryKeyStore.KeyUnavailable {
+            waitingForKey = true
+        }
+        try checkActive()
+        let ujing = DeviceSnapshot(credential: laundry.ujingCredential, modifiedAt: laundry.ujingModifiedAt,
+                                   preferences: LaundryPreferences.ujing.snapshot,
+                                   preferencesDate: LaundryPreferences.ujing.modifiedAt)
+        try await syncLaundry(ujing, legacy: nil, owner: owner, recordName: recordName,
+                              applyPreferences: LaundryPreferences.ujing.applyCloud, applyCredential: laundry.applyCloudUJing)
+        if waitingForKey { throw CloudLaundryKeyStore.KeyUnavailable() }
     }
 
-    struct LaundrySnapshot {
-        let credential: LaundryCredential?
+    typealias LaundrySnapshot = DeviceSnapshot<LaundryCredential>
+
+    struct DeviceSnapshot<C: CloudDeviceCredential> {
+        let credential: C?
         let modifiedAt: Date
         let preferences: Data?
         let preferencesDate: Date
     }
 
-    func syncLaundry(_ snapshot: LaundrySnapshot, legacy: CloudTimetable.Version<CloudLaundry>?,
+    func syncLaundry<C: CloudDeviceCredential>(_ snapshot: DeviceSnapshot<C>, legacy: CloudTimetable.Version<CloudLaundry>?,
                      owner: String, recordName: String,
-                     applyPreferences: (Data, Date) -> Void,
-                     applyCredential: (LaundryCredential?, Date) async throws -> Void) async throws {
+                     applyPreferences: ((Data, Date) -> Void)?,
+                     applyCredential: (C?, Date) async throws -> Void) async throws {
         typealias Version = CloudTimetable.Version<CloudLaundry>
         // A separate record keeps older clients from overwriting the new credential format.
-        let synced = try await store.exchange(Version.self, id: recordName + "-laundry-v2") { remote -> Version? in
+        let synced = try await store.exchange(Version.self, id: recordName + C.recordSuffix) { remote -> Version? in
             let key: (id: UUID, key: SymmetricKey)?
             if let remote, remote.value.encryptedCredential != nil {
                 guard let id = remote.value.credentialKeyID else { throw CocoaError(.fileReadCorruptFile) }
@@ -85,17 +124,17 @@ struct CloudSyncTasks {
         }
         try checkActive()
         guard let cloud = synced?.value else { return }
-        let incoming: LaundryCredential?
+        let incoming: C?
         if cloud.encryptedCredential != nil {
             guard let id = cloud.credentialKeyID else { throw CocoaError(.fileReadCorruptFile) }
             let key = try CloudLaundryKeyStore.load(owner: owner, id: id)
-            incoming = try await CloudPayloadCrypto.openLaundry(cloud, key: key)
+            incoming = try await CloudPayloadCrypto.openLaundry(cloud, key: key, as: C.self)
         } else {
             incoming = nil
         }
         try checkActive()
         if let data = cloud.preferences {
-            applyPreferences(data, cloud.preferencesModifiedAt)
+            applyPreferences?(data, cloud.preferencesModifiedAt)
         }
         if cloud.signedOut == true {
             try await applyCredential(nil, cloud.credentialModifiedAt)

@@ -13,3 +13,7 @@
 还可以在 Apple Watch 上查看课表，或把课表小组件添加到主屏幕。
 
 [隐私政策](FiveEggs/Resources/PRIVACY.md)
+
+### iOS 支付依赖
+
+构建 iOS 版前，在 macOS 运行 `bash Scripts/install-alipay-sdk.sh`，再打开工程。脚本从支付宝下载 15.8.30 版 SDK，校验压缩包 SHA-256 后在本地安装框架和资源包。第三方 SDK 不随 Git 仓库分发。

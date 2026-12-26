@@ -14,6 +14,7 @@ final class CampusWidgetPublisher {
 
     func republish() {
         CampusWidgetStore.publish(source?.content)
+        AppDebug.log("widget.republish")
     }
 
     private func observe(_ id: UUID) {
@@ -25,5 +26,6 @@ final class CampusWidgetPublisher {
             Task { @MainActor in publisher.observe(id) }
         }
         CampusWidgetStore.publish(content)
+        AppDebug.log("widget.publish hasContent=\(content != nil)")
     }
 }

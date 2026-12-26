@@ -42,7 +42,7 @@ struct PasskeyRegistrationView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        ContentSizedSheet {
             Form {
                 Section {
                     PasskeyRegistrationProgress(stage: stage, isBusy: busy, removing: removing)
@@ -144,6 +144,7 @@ struct PasskeyRegistrationView: View {
     }
 
     private func signIn() async {
+        AppDebug.log("passkey.registration signIn")
         guard active else { return }
         busy = true
         stage = .account
@@ -232,6 +233,7 @@ struct PasskeyRegistrationView: View {
         await registration.cancel()
         self.registration = nil
         try SchoolPasskey.removeLocalCredential(studentID: studentID)
+        AppDebug.log("passkey.removed")
     }
 
     private func registerDevice() async throws {
@@ -296,12 +298,14 @@ struct PasskeyRegistrationView: View {
         guard active, let completedBinding else { return }
         stage = .confirmation
         try SchoolPasskey.save(completedBinding, studentID: studentID, mode: mode, credentialID: completedCredentialID, label: completedLabel)
+        AppDebug.log("passkey.saved")
         credential = nil
         stage = .completed
         dismiss()
     }
 
     private func record(_ error: Error) {
+        AppDebug.log("passkey.failed type=\(type(of: error)) code=\((error as NSError).code)")
         guard active else { return }
         issue = campusErrorMessage(error)
         if let error = error as? PasskeyRegistrationError {

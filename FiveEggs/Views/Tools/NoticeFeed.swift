@@ -69,6 +69,8 @@ final class NoticeFeed {
         }
         let id = UUID()
         request = id
+        var trace = AppDebug.Trace("notices.load nextPage=\(url != nil)", id: id)
+        defer { trace?.finish() }
         refreshing = url == nil
         failure = nil
         defer {
@@ -92,8 +94,10 @@ final class NoticeFeed {
             await cache?.write(page, key: "notices.page", query: query, expected: token)
             guard request == id, !Task.isCancelled else { return }
             accept(page, at: url)
+            trace?.result("success")
             if url == nil { showingCache = false }
         } catch {
+            trace?.failure(error)
             guard request == id, !Task.isCancelled else { return }
             if url != nil, let cached {
                 accept(cached, at: url)

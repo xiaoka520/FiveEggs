@@ -27,6 +27,7 @@ struct NextClassIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<CampusEventResult> & ProvidesDialog {
+        AppDebug.log("shortcut.run \(Self.self)")
         let course = try await CampusShortcutData.next(CampusShortcutData.schedule(), after: .now)
         let day = CampusShortcutData.dayLabel(course.start ?? .now)
         return .result(value: CampusEventResult(course), dialog: "下一节课是\(day)，\(course.description)。")
@@ -40,6 +41,7 @@ struct DayClassesIntent: AppIntent {
     @Parameter(title: "日期") var date: Date?
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<[CampusEventResult]> & ProvidesDialog {
+        AppDebug.log("shortcut.run \(Self.self)")
         let day = date ?? .now
         let entries = try await CampusShortcutData.entries(CampusShortcutData.schedule(), on: day)
         let label = CampusShortcutData.dayLabel(day)
@@ -54,6 +56,7 @@ struct RemainingClassesIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
+        AppDebug.log("shortcut.run \(Self.self)")
         let schedule = try await CampusShortcutData.schedule()
         let now = Date.now
         let entries = try CampusShortcutData.entries(schedule, on: now)
@@ -68,6 +71,7 @@ struct TomorrowClassIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<[CampusEventResult]> & ProvidesDialog {
+        AppDebug.log("shortcut.run \(Self.self)")
         let schedule = try await CampusShortcutData.schedule()
         guard let day = CampusShortcutData.calendar.date(byAdding: .day, value: 1, to: .now) else {
             throw CampusShortcutData.Failure.outsideTerm
@@ -85,6 +89,7 @@ struct OpenExamScheduleIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult {
+        AppDebug.log("shortcut.run \(Self.self)")
         FiveEggsRuntime.shared.shortcutDestination = .tool(.exams)
         return .result()
     }
@@ -96,6 +101,7 @@ struct NextExamIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<CampusEventResult> & ProvidesDialog {
+        AppDebug.log("shortcut.run \(Self.self)")
         guard let exams = try await CampusShortcutData.content().exams else { throw CampusShortcutData.Failure.exams }
         let exam = try CampusShortcutData.nextExam(exams, after: .now)
         let day = CampusShortcutData.dayLabel(exam.start ?? .now)
@@ -108,6 +114,7 @@ struct IdleWashersIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
+        AppDebug.log("shortcut.run \(Self.self)")
         guard let shop = LaundryPreferences.shared.shop else { throw CampusShortcutData.Failure.shop }
         guard let inventory = try? await LaundryIdleFetcher.load(selection: shop),
               LaundryPreferences.shared.shop?.id == shop.id else { throw CampusShortcutData.Failure.inventory }
@@ -122,6 +129,7 @@ struct CampusCodeIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult {
+        AppDebug.log("shortcut.run \(Self.self)")
         FiveEggsRuntime.shared.shortcutDestination = .identityCode
         return .result()
     }
@@ -133,6 +141,7 @@ struct ShuttleScheduleIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @MainActor func perform() async throws -> some IntentResult {
+        AppDebug.log("shortcut.run \(Self.self)")
         guard CampusFeatures.campusShuttle else { throw CampusShortcutData.Failure.shuttle }
         FiveEggsRuntime.shared.shortcutDestination = .tool(.shuttle)
         return .result()

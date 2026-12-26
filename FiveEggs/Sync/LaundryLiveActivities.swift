@@ -78,7 +78,7 @@ enum LaundryLiveActivities {
             await existing.update(content)
         } else {
             _ = try LaundryActivity.request(
-                attributes: .init(orderID: reviewOrderID, washer: String(localized: "示例 · 洗衣机 08"), shop: String(localized: "演示洗衣房")),
+                attributes: .init(orderID: reviewOrderID, washer: String(localized: "示例 洗衣机 08"), shop: String(localized: "演示洗衣房")),
                 content: content, pushType: nil
             )
         }
@@ -114,26 +114,35 @@ enum LaundryLiveActivities {
 
     static func start(_ snapshot: LaundryOrderSnapshot) async throws {
         guard snapshot.order.isRunningWasher, let end = snapshot.estimatedEnd, end > .now else { return }
+        try await start(id: snapshot.order.id, washer: snapshot.order.machineName ?? String(localized: "洗衣机"),
+                        shop: snapshot.order.shopName ?? String(localized: "物联网设备"), end: end, snapshot: snapshot)
+    }
+
+    static func start(_ order: UJingOrder, version: Date) async throws {
+        guard let end = order.estimatedEndTime, end > .now else { return }
+        try await start(id: order.activityID(version: version), washer: order.machineTitle,
+                        shop: order.storeName ?? "U净", end: end)
+    }
+
+    private static func start(id: String, washer: String, shop: String, end: Date,
+                              snapshot: LaundryOrderSnapshot? = nil) async throws {
         let content = ActivityContent(state: LaundryActivityAttributes.ContentState(
             estimatedEnd: end, confirmedFinished: false
         ), staleDate: end)
-        if let existing = ongoing.first(where: { $0.attributes.orderID == snapshot.order.id }) {
+        if let existing = ongoing.first(where: { $0.attributes.orderID == id }) {
             guard !existing.content.state.confirmedFinished else { return }
-            logCountdown("restart", snapshot, previous: existing.content.state.estimatedEnd)
+            if let snapshot { logCountdown("restart", snapshot, previous: existing.content.state.estimatedEnd) }
             await existing.update(content)
         } else {
-            logCountdown("request", snapshot, previous: nil)
-            _ = try LaundryActivity.request(
-                attributes: LaundryActivityAttributes(orderID: snapshot.order.id,
-                                                       washer: snapshot.order.machineName ?? String(localized: "洗衣机"),
-                                                       shop: snapshot.order.shopName ?? String(localized: "物联网设备")),
-                content: content, pushType: nil
-            )
+            if let snapshot { logCountdown("request", snapshot, previous: nil) }
+            _ = try LaundryActivity.request(attributes: LaundryActivityAttributes(orderID: id, washer: washer, shop: shop),
+                                            content: content, pushType: nil)
         }
     }
 
     static func reconcile(_ snapshots: [LaundryOrderSnapshot], only id: String? = nil) async {
         for activity in ongoing where activity.attributes.orderID != reviewOrderID
+            && !UJingOrder.isActivity(activity.attributes.orderID)
             && !activity.content.state.confirmedFinished && completionDismissals[activity.id] == nil
             && (id == nil || activity.attributes.orderID == id) {
             if let snapshot = snapshots.first(where: { $0.order.id == activity.attributes.orderID }) {
@@ -191,6 +200,12 @@ enum LaundryLiveActivities {
             guard !Task.isCancelled else { return }
             await activity.end(activity.content, dismissalPolicy: .after(completedAt.addingTimeInterval(300)))
             completionDismissals[id] = nil
+        }
+    }
+
+    static func stopPangguai() async {
+        for activity in LaundryActivity.activities where !UJingOrder.isActivity(activity.attributes.orderID) {
+            await stop(activity.attributes.orderID)
         }
     }
 

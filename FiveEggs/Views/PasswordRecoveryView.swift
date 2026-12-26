@@ -100,6 +100,7 @@ struct PasswordRecoveryView: View {
             }
             .formStyle(.grouped)
             .navigationTitle("忘记密码")
+            .onAppear { AppDebug.log("screen.open 忘记密码") }
             .fiveEggsSheetTitle()
             .toolbar {
                 if step != .complete {
@@ -360,7 +361,7 @@ struct PasswordRecoveryView: View {
         operation = Task {
             defer { operation = nil }
             do {
-                try await action()
+                try await AppDebug.measure("passwordRecovery.\(step)") { try await action() }
             } catch {
                 if !Task.isCancelled {
                     showError(error)

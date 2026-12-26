@@ -33,7 +33,7 @@ struct SecondaryVerificationView: View {
     private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
 
     var body: some View {
-        NavigationStack {
+        ContentSizedSheet {
             ScrollView {
                 VStack(spacing: 20) {
                     header
@@ -77,7 +77,7 @@ struct SecondaryVerificationView: View {
         }
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 620, minHeight: 420, idealHeight: 540)
-        #else
+        #elseif os(visionOS)
         .presentationDetents([.large])
         .presentationDragIndicator(.hidden)
         #endif

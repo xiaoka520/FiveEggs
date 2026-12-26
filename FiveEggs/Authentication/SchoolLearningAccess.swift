@@ -9,20 +9,34 @@ struct SchoolLearningAccess {
     let platform: Platform
     let studentID: String
 
-    // Preserve both historical preference keys so upgrading never changes consent.
+    private var accountDigest: String {
+        let input = platform == .zhihuishu ? "zhihuishu.tasks." + studentID : studentID
+        return SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     private var consentKey: String {
-        let prefix: String
-        let input: String
         switch platform {
-        case .chaoxing:
-            prefix = "learning.keychain.v1."
-            input = studentID
-        case .zhihuishu:
-            prefix = "zhihuishu.schoolSSOConsent.v1."
-            input = "zhihuishu.tasks." + studentID
+        case .chaoxing: "learning.keychain.v1." + accountDigest + ".chaoxing.connected"
+        case .zhihuishu: "zhihuishu.schoolSSOConsent.v1." + accountDigest
         }
-        let digest = SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
-        return prefix + digest + (platform == .chaoxing ? ".chaoxing.connected" : "")
+    }
+
+    private var legacyConsentKey: String? {
+        guard platform == .zhihuishu, !studentID.isEmpty else { return nil }
+        return "zhihuishu.savedPasswordConsent.v1." + accountDigest
+    }
+
+    // 只迁移同一学号的授权标记，不读取旧密码。先落盘新决定，再清理旧标记。
+    func migrateLegacyConsent() throws {
+        let defaults = UserDefaults.standard
+        guard let key = legacyConsentKey, defaults.bool(forKey: key) else { return }
+        if synced {
+            if try grant.read() == nil { try grant.write(Data([1])) }
+        } else if defaults.object(forKey: consentKey) == nil {
+            setDevicePermission(true)
+        }
+        defaults.removeObject(forKey: key)
+        LearningLoginRetry.log(platform.rawValue, "legacyConsentMigrated")
     }
 
     private var grant: LearningItem {
@@ -36,12 +50,16 @@ struct SchoolLearningAccess {
         return try grant.read() == Data([0])
     }
 
+    // nil means a synced decision has not arrived. An explicit denial is final.
+    func permission() throws -> Bool? {
+        guard !studentID.isEmpty else { return false }
+        guard synced else { return UserDefaults.standard.bool(forKey: consentKey) }
+        guard let decision = try grant.read() else { return nil }
+        return decision == Data([1])
+    }
+
     var allowsAutomaticLogin: Bool {
-        get {
-            guard !studentID.isEmpty else { return false }
-            if synced { return (try? grant.read()) == Data([1]) }
-            return UserDefaults.standard.bool(forKey: consentKey)
-        }
+        get { (try? permission()) == true }
         nonmutating set {
             do { try setPermission(newValue) }
             catch { LearningLoginRetry.log(platform.rawValue, "storageFailed", error: error) }
@@ -53,6 +71,7 @@ struct SchoolLearningAccess {
         // An explicit denial survives migration from an older offline installation.
         if synced { try grant.write(Data([allowed ? 1 : 0])) }
         else { setDevicePermission(allowed) }
+        if let key = legacyConsentKey { UserDefaults.standard.removeObject(forKey: key) }
     }
 
     private func setDevicePermission(_ allowed: Bool) {
@@ -61,6 +80,7 @@ struct SchoolLearningAccess {
     }
 
     func migrate(toCloud: Bool) throws {
+        try migrateLegacyConsent()
         let current = try grant.read()
         if toCloud {
             if current == nil && UserDefaults.standard.bool(forKey: consentKey) { try grant.write(Data([1])) }

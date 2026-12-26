@@ -86,26 +86,9 @@ enum EvaluationDiagnostics {
 
 #if DEBUG
 struct EvaluationDiagnosticsView: View {
-    @State private var entries = EvaluationDiagnostics.entries
-
     var body: some View {
-        ScrollView {
-            Text(entries.isEmpty ? String(localized: "暂无评价日志") : entries.joined(separator: "\n"))
-                .font(.footnote.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-        }
-        .navigationTitle("评价诊断日志")
-        .toolbar {
-            if !entries.isEmpty {
-                ShareLink(item: entries.joined(separator: "\n"))
-                Button("清空", role: .destructive) {
-                    EvaluationDiagnostics.clear()
-                    entries = []
-                }
-            }
-        }
+        DiagnosticsLogView(title: "评价诊断日志", empty: "暂无评价日志",
+                           read: { EvaluationDiagnostics.entries }, clear: EvaluationDiagnostics.clear)
     }
 }
 #endif

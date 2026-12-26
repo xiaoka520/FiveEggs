@@ -147,7 +147,7 @@ struct CloudTimetableSyncTests {
         let newSignIn = signedOutAt.addingTimeInterval(10)
         let oldCredential = CloudLaundry(encryptedCredential: Data([1]), credentialModifiedAt: old)
         let version = try await CloudPayloadCrypto.localLaundry(
-            nil, credentialModifiedAt: signedOutAt, preferences: nil, preferencesModifiedAt: .distantPast, key: nil
+            nil as LaundryCredential?, credentialModifiedAt: signedOutAt, preferences: nil, preferencesModifiedAt: .distantPast, key: nil
         )
         let signOut = try #require(version)
         let merged = try #require(CloudLaundry.merge(signOut, .init(value: oldCredential, modifiedAt: old)))
@@ -163,7 +163,7 @@ struct CloudTimetableSyncTests {
     @Test func laundryCryptoCanSyncPreferencesWithoutACredential() async throws {
         let preferences = Data(#"{"followed":["machine-1"]}"#.utf8)
         let version = try await CloudPayloadCrypto.localLaundry(
-            nil, preferences: preferences,
+            nil as LaundryCredential?, preferences: preferences,
             preferencesModifiedAt: Date(timeIntervalSinceReferenceDate: 5), key: nil
         )
         #expect(version?.value.encryptedCredential == nil)

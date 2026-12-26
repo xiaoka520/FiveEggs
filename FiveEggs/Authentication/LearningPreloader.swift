@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import WUSTFoundation
 
-/// One delayed retry per foreground visit. Only transport failures are eligible.
+/// Network retries run once per foreground visit. Storage retries stay inside the original task.
 @MainActor
 final class LearningLoginRetry {
     private var active = false
@@ -15,6 +15,28 @@ final class LearningLoginRetry {
     init(platform: String = "learning", delay: Duration = .seconds(5)) {
         self.platform = platform
         self.delay = delay
+    }
+
+    // Repeat only the local read. Never replay an SSO exchange or a write.
+    func readWithRetry<Value>(pending: (Value) -> Bool = { _ in false },
+                              _ read: () throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        do {
+            let value = try read()
+            if !pending(value) { return value }
+            Self.log(platform, "waitingForSync")
+        } catch {
+            if error is CancellationError { throw error }
+            Self.log(platform, "storageReadFailed", error: error)
+        }
+        try await Task.sleep(for: delay)
+        try Task.checkCancellation()
+        Self.log(platform, "storageReadRetry")
+        do { return try read() }
+        catch {
+            Self.log(platform, "storageReadFailed", error: error)
+            throw error
+        }
     }
 
     static func transient(_ error: Error) -> Bool {

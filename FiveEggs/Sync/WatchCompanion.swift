@@ -67,6 +67,7 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
             let data = try JSONEncoder().encode(WatchSnapshot(sentAt: sentAt, content: content))
             try connection.updateApplicationContext([WatchSnapshot.contextKey: data])
             lastSentAt = sentAt
+            AppDebug.log("watch.published force=\(force)")
         } catch {
             logger.error("Could not update the paired watch: \(error.localizedDescription, privacy: .public)")
         }
@@ -82,6 +83,7 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
     }
 
     private func startRefresh(manual: Bool) {
+        AppDebug.log("watch.refresh manual=\(manual)")
         guard let source else { return }
         forceNextPublish = forceNextPublish || manual
         guard refreshTask == nil else { return }

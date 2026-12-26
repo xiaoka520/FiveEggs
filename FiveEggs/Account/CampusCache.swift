@@ -33,6 +33,7 @@ actor CampusCache {
     func clear() async throws {
         try Task.checkCancellation()
         try storage.clear()
+        AppDebug.log("cache.clear local")
         _ = Self.generationBox.advance()
         await postClearNotification(storage.state())
         await postWriteNotification()
@@ -42,6 +43,7 @@ actor CampusCache {
     func clearAllSynced() async throws {
         try Task.checkCancellation()
         try storage.clear(allSynced: true)
+        AppDebug.log("cache.clear synced")
         _ = Self.generationBox.advance()
         await postClearNotification(storage.state())
         await postWriteNotification()
@@ -51,7 +53,9 @@ actor CampusCache {
         _ type: Value.Type, key: String, query: Query
     ) async -> Value? {
         guard !Task.isCancelled else { return nil }
-        return storage.read(type, key: key, query: query)
+        let value = storage.read(type, key: key, query: query)
+        AppDebug.log("cache.read \(Value.self) hit=\(value != nil)")
+        return value
     }
 
     func removeChaoxingTasks() async throws {
@@ -139,7 +143,9 @@ actor CampusCache {
         _ value: Value, key: String, query: Query, modifiedAt: Date? = nil, expected: State? = nil
     ) async -> Bool {
         guard !Task.isCancelled else { return false }
-        guard storage.write(value, key: key, query: query, modifiedAt: modifiedAt, expected: expected) else { return false }
+        let written = storage.write(value, key: key, query: query, modifiedAt: modifiedAt, expected: expected)
+        AppDebug.log("cache.write \(Value.self) saved=\(written)")
+        guard written else { return false }
         await postWriteNotification()
         return true
     }

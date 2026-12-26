@@ -29,6 +29,7 @@ struct FiveEggsApp: App {
     @AppStorage(TimetableCampus.storageKey) private var timetableCampus: TimetableCampus = .huangjiahu
 
     init() {
+        AppDebug.start()
         CloudSync.ensureDefaultEnabled()
         #if os(iOS)
         // Install the delegate on process launch, including a Watch Connectivity wake.
@@ -136,16 +137,25 @@ struct FiveEggsApp: App {
             .preferredColorScheme(theme.colorScheme)
             .task { accountRuntime.loadSavedAccount() }
             .task(id: scenePhase) {
-                if scenePhase == .active { await CampusSpotlight.indexIfNeeded() }
+                AppDebug.log("app.phase=\(scenePhase)")
+            }
+            .task(id: scenePhase == .active ? (accountRuntime.session?.campus.hasOpenEvaluation ?? false) : nil) {
+                guard scenePhase == .active else { return }
+                await CampusSpotlight.indexIfNeeded(evaluationOpen: accountRuntime.session?.campus.hasOpenEvaluation == true)
             }
             .onContinueUserActivity(CSSearchableItemActionType) { activity in
                 guard let tool = CampusSpotlight.tool(for: activity) else { return }
+                AppDebug.log("spotlight.open tool=\(tool.rawValue)")
                 accountRuntime.loadSavedAccount()
                 widgetRoute = nil
                 accountRuntime.shortcutDestination = .tool(tool)
             }
             .onOpenURL { url in
+                #if os(iOS)
+                if UJingAlipay.handle(url) { return }
+                #endif
                 guard let destination = CampusWidgetKind(url: url) else { return }
+                AppDebug.log("widget.open")
                 accountRuntime.loadSavedAccount()
                 widgetRoute = destination
             }
@@ -199,7 +209,7 @@ struct FiveEggsApp: App {
                 let session = accountRuntime.session
                 await accountRuntime.cloudSync.maintainWhileActive(
                     localAccount: session?.cloudAccount, timetable: session?.timetable, customExams: session?.campus.customExams,
-                    laundry: session?.laundry, cache: session?.campus.cache
+                    laundry: session?.laundry, campusCard: session?.campus.campusCard, cache: session?.campus.cache
                 )
             }
             .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
@@ -382,7 +392,9 @@ final class FiveEggsRuntime {
 
     func loadSavedAccount() {
         guard !didLoadAccount, pendingAgreementID == nil else { return }
-        let shouldRestore = UserDefaults.standard.object(forKey: Self.restoreKey) as? Bool ?? true
+        AppDebug.log("account.restore requested")
+        let defaults = UserDefaults.standard
+        let shouldRestore = defaults.object(forKey: Self.restoreKey) == nil || defaults.bool(forKey: Self.restoreKey)
         #if os(iOS)
         // A cold Watch Connectivity wake can occur while the phone's account data is locked.
         if shouldRestore, !UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .active {
@@ -391,6 +403,7 @@ final class FiveEggsRuntime {
         #endif
         defer {
             didLoadAccount = pendingAgreementID == nil
+            AppDebug.log("account.restore session=\(session != nil) pendingAgreement=\(pendingAgreementID != nil)")
             if didLoadAccount { cloudSync.requestSync() }
             if session == nil {
                 widgets.setSource(nil)
@@ -419,6 +432,7 @@ final class FiveEggsRuntime {
     }
 
     func openSession(student: StudentProfile, avatar: Data?, client: WUSTLoginClient? = nil) {
+        AppDebug.log("session.open restored=\(client == nil)")
         let context = accountContainer.mainContext
         if let session {
             session.calendarSync.stop()
@@ -426,6 +440,11 @@ final class FiveEggsRuntime {
             session.campus.close(preservingZhihuishuConsent: true, preservingLearningSessions: sameAccount)
         }
         let campus = CampusSession(studentID: student.studentID, context: context, client: client)
+        campus.campusCard.onMeterChange = { [cloudSync] in
+            if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
+                cloudSync.requestSync()
+            }
+        }
         campus.customExams.onLocalChange = { [cloudSync] in
             if cloudSync.options.customExams == true && UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
                 cloudSync.requestSync()
@@ -481,6 +500,7 @@ final class FiveEggsRuntime {
     var signOutFailed = false
 
     func signOut() {
+        AppDebug.log("session.signOut")
         guard let session else { return }
         do {
             try WUSTAccount.clearSignIn(studentID: session.student.studentID, in: accountContainer.mainContext)
@@ -660,6 +680,9 @@ struct StudentTabs: View {
         navigation
         .sheet(item: $verification) { model in
             SecondaryVerificationView(model: model)
+        }
+        .onChange(of: selection, initial: true) {
+            AppDebug.log("navigation.tab=\(selection)")
         }
         .onChange(of: rootVerification?.id, initial: true) {
             verification = rootVerification

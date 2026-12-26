@@ -13,3 +13,7 @@ FiveEggs is an unofficial campus app for students at Wuhan University of Science
 You can also check your timetable on Apple Watch or add a widget to your Home Screen.
 
 [Privacy Policy](FiveEggs/Resources/PRIVACY.en.md)
+
+### iOS payment dependency
+
+Before opening the project for an iOS build, run `bash Scripts/install-alipay-sdk.sh` on macOS. It downloads Alipay SDK 15.8.30 from Alipay, checks the archive SHA-256 and installs the framework and resource bundle locally. The third-party SDK is excluded from Git.

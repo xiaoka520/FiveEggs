@@ -15,6 +15,7 @@ struct CampusToolsHome: View {
     let onSignIn: () -> Void
     let onSelect: (CampusTool) -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var scheme
     @Environment(\.appPalette) private var palette
     @Environment(\.dynamicTypeSize) private var type
@@ -43,6 +44,13 @@ struct CampusToolsHome: View {
         TimelineView(.everyMinute) { context in
             grid(now: max(context.date, Date.now))
         }
+            .task(id: scenePhase == .active ? campus.map(ObjectIdentifier.init) : nil) {
+                guard scenePhase == .active, let campus else { return }
+                while !Task.isCancelled {
+                    await campus.checkEvaluations()
+                    try? await Task.sleep(for: .seconds(900))
+                }
+            }
             .task(id: tools.contains(.chaoxing) ? campus.map { ObjectIdentifier($0) } : nil) {
                 guard tools.contains(.chaoxing), let store = campus?.chaoxingTasks,
                       store.deadlines == nil else { return }
@@ -396,6 +404,7 @@ private struct CampusToolCard: View {
     private var artwork: (symbol: String, color: Color) {
         switch tool {
         case .laundry: ("washer.fill", .cyan)
+        case .campusCard: ("creditcard.fill", .teal)
         case .chaoxing: ("checkmark.circle.fill", Color(red: 0.62, green: 0.32, blue: 0.98))
         case .zhihuishu: ("tree.fill", .mint)
         case .pta: ("terminal", .indigo)

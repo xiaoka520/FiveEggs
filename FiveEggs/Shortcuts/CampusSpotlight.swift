@@ -8,10 +8,11 @@ import UniformTypeIdentifiers
 enum CampusSpotlight {
     static let domain = "top.listfx.FiveEggs.tools"
     private static var indexing = false
-    private static var indexed = false
+    private static var indexed: [CampusTool]?
+    private static var evaluationOpen = false
 
     static var tools: [CampusTool] {
-        CampusTool.available(signedIn: true, demo: false)
+        CampusTool.available(signedIn: true, demo: false).filter { $0 != .evaluation || evaluationOpen }
     }
 
     static func identifier(_ tool: CampusTool) -> String {
@@ -39,20 +40,24 @@ enum CampusSpotlight {
         return tools.first { identifier($0) == id }
     }
 
-    static func indexIfNeeded() async {
-        guard !indexed, !indexing, CSSearchableIndex.isIndexingAvailable() else { return }
+    static func indexIfNeeded(evaluationOpen: Bool) async {
+        self.evaluationOpen = evaluationOpen
+        guard indexed != tools, !indexing, CSSearchableIndex.isIndexingAvailable() else { return }
         indexing = true
         defer { indexing = false }
         let index = CSSearchableIndex.default()
-        let visible = tools
-        let hidden = CampusTool.allCases.filter { !visible.contains($0) }.map { identifier($0) }
-        do {
-            if !hidden.isEmpty { try await index.deleteSearchableItems(withIdentifiers: hidden) }
-            try await index.indexSearchableItems(visible.map { item($0) })
-            indexed = true
-        } catch {
-            Logger(subsystem: "top.listfx.FiveEggs", category: "Spotlight")
-                .error("Tool indexing failed: \((error as NSError).code)")
+        while indexed != tools {
+            let visible = tools
+            let hidden = CampusTool.allCases.filter { !visible.contains($0) }.map { identifier($0) }
+            do {
+                if !hidden.isEmpty { try await index.deleteSearchableItems(withIdentifiers: hidden) }
+                try await index.indexSearchableItems(visible.map { item($0) })
+                indexed = visible
+            } catch {
+                Logger(subsystem: "top.listfx.FiveEggs", category: "Spotlight")
+                    .error("Tool indexing failed: \((error as NSError).code)")
+                return
+            }
         }
     }
 }

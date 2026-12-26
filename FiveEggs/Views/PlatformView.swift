@@ -129,6 +129,39 @@ struct AccessibleDetailLayout: ViewModifier {
     }
 }
 
+/// 用于根内容是单个 ScrollView、Form 或 List 的短表单弹窗。
+struct ContentSizedSheet<Content: View>: View {
+    var maximumHeight: CGFloat? = nil
+    var resizeAnimation: Animation? = nil
+    @ViewBuilder let content: () -> Content
+    #if os(iOS)
+    @State private var height: CGFloat?
+    #endif
+
+    var body: some View {
+        NavigationStack {
+            content()
+                #if os(iOS)
+                // 顶部包含导航栏，底部键盘和安全区由系统处理。
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    ceil(geometry.contentSize.height + geometry.contentInsets.top)
+                } action: { _, measured in
+                    let target = min(measured, maximumHeight ?? measured)
+                    guard target > 0, height != target else { return }
+                    if let resizeAnimation, height != nil {
+                        withAnimation(resizeAnimation) { height = target }
+                    } else {
+                        height = target
+                    }
+                }
+                #endif
+        }
+        #if os(iOS)
+        .presentationDetents([height.map { .height($0) } ?? .medium, .large])
+        #endif
+    }
+}
+
 /// Mac 的普通列表没有 iOS 分组卡片和内容宽度限制。
 struct FiveEggsGroupedPage<Content: View>: View {
     @ViewBuilder let content: () -> Content

@@ -93,6 +93,8 @@ final class WUSTAccount {
     }
 
     static func clearSignIn(studentID: String, in context: ModelContext) throws {
+        try CampusMeterPreferences.item(for: studentID).remove()
+        try CampusCardSync(studentID: studentID).clearDevice()
         guard let account = try find(studentID: studentID, in: context) else { return }
         account.encryptedSession = nil
         try save(in: context)
@@ -147,6 +149,8 @@ final class WUSTAccount {
         // Only a committed real account switch invalidates local platform sessions.
         // Synced items belong to the other account across all its devices.
         for previous in previousAccounts {
+            try? CampusMeterPreferences.item(for: previous.studentID).remove()
+            try? CampusCardSync(studentID: previous.studentID).clearDevice()
             let previousSync = LearningSync(studentID: previous.studentID)
             try? previousSync.clearDeviceLogin(.welearn)
             try? previousSync.removeLegacyZhihuishuLocalPassword()

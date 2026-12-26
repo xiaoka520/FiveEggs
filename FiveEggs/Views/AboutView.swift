@@ -91,6 +91,7 @@ struct AboutView: View {
         #endif
         .onDisappear { versionNotice = nil }
         .navigationTitle("关于五颗蛋")
+        .onAppear { AppDebug.log("screen.open 关于五颗蛋") }
     }
 
     /// 头部：可以拖着转的 3D 图标，下面是名字、一句话介绍和版本号
@@ -356,6 +357,7 @@ struct LicensesView: View {
         .fiveEggsGroupedList()
         .desktopToolWidth()
         .navigationTitle("开源许可")
+        .onAppear { AppDebug.log("screen.open 开源许可") }
         .fiveEggsInlineTitle()
     }
 }

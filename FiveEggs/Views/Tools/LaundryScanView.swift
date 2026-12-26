@@ -59,7 +59,7 @@ struct LaundryScanDevice {
     }
 
     static let example = LaundryScanDevice(
-        name: "洗衣机 08", location: "黄家湖 · 学生公寓洗衣房",
+        name: "洗衣机 08", location: "黄家湖 学生公寓洗衣房",
         modes: [
             .init(id: "quick", name: "标准快洗", feature: "约 25 分钟", price: "3.00"),
             .init(id: "normal", name: "标准洗", feature: "约 40 分钟", price: "4.00"),
@@ -68,17 +68,17 @@ struct LaundryScanDevice {
     )
 
     static let exampleDrinkingWater = LaundryScanDevice(
-        name: "直饮水机 03", location: "黄家湖 · 学生公寓",
+        name: "直饮水机 03", location: "黄家湖 学生公寓",
         modes: [.init(id: "water", name: "常温水", feature: "按用量结算", price: "0.30")]
     )
 
     static let exampleShower = LaundryScanDevice(
-        name: "热水淋浴 06", location: "黄家湖 · 学生公寓",
+        name: "热水淋浴 06", location: "黄家湖 学生公寓",
         modes: [.init(id: "shower", name: "热水淋浴", feature: "按用量结算", price: "1.20")]
     )
 
     static func reviewWasher(_ name: String, room: String) -> Self {
-        Self(name: name, location: "黄家湖 · " + room, modes: example.modes)
+        Self(name: name, location: "黄家湖 " + room, modes: example.modes)
     }
 
     private init(name: String, location: String?, modes: [Mode]) {
@@ -155,6 +155,8 @@ struct LaundryScanView: View {
     private var shouldPollWaterUsage: Bool { needsWaterPolling && canProcessWater }
 
     #if os(iOS)
+    @State private var openPhotosAfterCamera = false
+    @State private var showsPhotos = false
     @State private var waterBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private var needsBackgroundTime: Bool {
@@ -255,6 +257,7 @@ struct LaundryScanView: View {
             if let device { deviceSections(device) }
         }
         .navigationTitle("扫码用机")
+        .onAppear { AppDebug.log("screen.open 扫码用机") }
         .fiveEggsInlineTitle()
         #if os(macOS)
         .fileImporter(isPresented: $showsImageImporter, allowedContentTypes: [.image]) { result in
@@ -314,56 +317,22 @@ struct LaundryScanView: View {
             if createsWasherOrder { await createWasherOrder() }
         }
         #if os(iOS)
-        .sheet(isPresented: $showsCamera) {
-            NavigationStack {
-                GeometryReader { geometry in
-                    let side = min(280, geometry.size.width * 0.74, geometry.size.height * 0.62)
-                    let frame = CGRect(
-                        x: (geometry.size.width - side) / 2,
-                        y: (geometry.size.height - side) / 2,
-                        width: side,
-                        height: side
-                    )
-                    ZStack(alignment: .topLeading) {
-                        LaundryCameraScanner(region: frame) { result in
-                            showsCamera = false
-                            switch result {
-                            case .success(let text): begin(.text(text))
-                            case .failure: issue = "相机暂不可用，请从相册选图或粘贴二维码。"
-                            }
-                        }
-
-                        Path { path in
-                            path.addRect(CGRect(origin: .zero, size: geometry.size))
-                            path.addRoundedRect(in: frame, cornerSize: CGSize(width: 22, height: 22))
-                        }
-                        .fill(.black.opacity(0.48), style: FillStyle(eoFill: true))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-
-                        RoundedRectangle(cornerRadius: 22)
-                            .strokeBorder(.white.opacity(0.9), lineWidth: 2)
-                            .frame(width: side, height: side)
-                            .position(x: frame.midX, y: frame.midY)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-
-                        Text("将设备二维码放入框内")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 16)
-                            .padding(.top, frame.maxY + 16)
-                            .allowsHitTesting(false)
-                    }
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                }
-                .navigationTitle("扫描设备二维码")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showsCamera = false }
-                    }
+        .photosPicker(isPresented: $showsPhotos, selection: $photo, matching: .images)
+        .sheet(isPresented: $showsCamera, onDismiss: {
+            if openPhotosAfterCamera {
+                openPhotosAfterCamera = false
+                showsPhotos = true
+            }
+        }) {
+            LaundryCameraSheet(close: { showsCamera = false }, choosePhoto: {
+                openPhotosAfterCamera = true
+                showsCamera = false
+            }) { result in
+                guard showsCamera else { return }
+                showsCamera = false
+                switch result {
+                case .success(let text): begin(.text(text))
+                case .failure: issue = "相机暂不可用，请从相册选图或粘贴二维码。"
                 }
             }
         }
@@ -467,7 +436,8 @@ struct LaundryScanView: View {
         }
         if isExample || device.isWaterDevice || device.isWasher {
             Section("支付方式") {
-                Text("校园一卡通")
+                if isExample { Text("校园一卡通") }
+                else { LaundryCardPaymentRow().id(device.goodsID) }
             }
         }
         if device.isWaterDevice, let session {
@@ -971,6 +941,102 @@ struct LaundryScanView: View {
 }
 
 #if os(iOS)
+struct LaundryCameraSheet: View {
+    let close: () -> Void
+    let choosePhoto: () -> Void
+    let finish: (Result<String, Error>) -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let compact = size.height < 440
+            let side = max(0, min(320, compact ? size.width - 152 : size.width * 0.74,
+                                  size.height - (compact ? 88 : 240)))
+            let region = CGRect(x: (size.width - side) / 2, y: (size.height - side) / 2 - (compact ? 28 : 0),
+                                width: side, height: side)
+            LaundryCameraScanner(region: region, finish: finish)
+            .frame(width: size.width, height: size.height)
+            .overlay {
+                LaundryViewfinder(region: region, compact: compact, close: close, choosePhoto: choosePhoto)
+            }
+        }
+        .background(.black)
+        .presentationBackground(.black)
+    }
+}
+
+private struct LaundryViewfinder: View {
+    let region: CGRect
+    let compact: Bool
+    let close: () -> Void
+    let choosePhoto: () -> Void
+
+    var body: some View {
+        ZStack {
+            Canvas { context, size in
+                let window = Path(roundedRect: region, cornerRadius: 16)
+                var mask = Path(CGRect(origin: .zero, size: size))
+                mask.addPath(window)
+                context.fill(mask, with: .linearGradient(
+                    Gradient(colors: [.black.opacity(0.65), .black.opacity(0.36), .black.opacity(0.68)]),
+                    startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
+                ), style: FillStyle(eoFill: true))
+
+                context.translateBy(x: region.midX, y: region.midY)
+                let edge = region.width / 2
+                let length = min(32, edge * 0.6)
+                var corner = Path()
+                corner.move(to: CGPoint(x: -edge, y: -edge + length))
+                corner.addArc(tangent1End: CGPoint(x: -edge, y: -edge),
+                              tangent2End: CGPoint(x: -edge + length, y: -edge), radius: min(16, length))
+                corner.addLine(to: CGPoint(x: -edge + length, y: -edge))
+                for _ in 0..<4 {
+                    context.stroke(corner, with: .color(.white),
+                                   style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    context.rotate(by: .degrees(90))
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            HStack {
+                Button("取消", systemImage: "xmark", action: close)
+                Spacer()
+                Button("从相册识别", systemImage: "photo", action: choosePhoto)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(CameraButtonStyle())
+            .padding(18)
+            .frame(maxHeight: .infinity, alignment: .top)
+
+            Text("将设备二维码放入框内")
+                .font(.subheadline.weight(.medium))
+                .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+                .position(x: region.midX, y: region.maxY + 36)
+                .allowsHitTesting(false)
+        }
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private struct CameraButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            let icon = configuration.label
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 46, height: 46)
+                .contentShape(Circle())
+                .opacity(configuration.isPressed ? 0.6 : 1)
+            if #available(iOS 26, macOS 26, *) {
+                icon.glassEffect(.regular.interactive(), in: .circle)
+            } else {
+                icon.background(.thinMaterial, in: Circle())
+            }
+        }
+    }
+}
+
 private struct LaundryCameraScanner: UIViewControllerRepresentable {
     let region: CGRect
     let finish: (Result<String, Error>) -> Void
@@ -1032,7 +1098,7 @@ private struct LaundryCameraScanner: UIViewControllerRepresentable {
 #endif
 
 #if DEBUG
-#Preview("扫码用机 · 示例") {
+#Preview("扫码用机 示例") {
     NavigationStack {
         LaundryScanView(example: .example)
     }

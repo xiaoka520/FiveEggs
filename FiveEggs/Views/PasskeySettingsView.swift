@@ -69,6 +69,7 @@ struct PasskeySettingsView: View {
         }
         .fiveEggsSettingsForm()
         .navigationTitle("学校通行密钥")
+        .onAppear { AppDebug.log("screen.open 学校通行密钥") }
         .fiveEggsInlineTitle()
         .task { load() }
         .onDisappear { biometricTask?.cancel() }

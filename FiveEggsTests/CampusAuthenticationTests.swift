@@ -127,11 +127,37 @@ struct CampusAuthenticationTests {
     }
 
     #if DEBUG
+    @Test func exportedLoginFailures() async {
+        let id = UUID()
+        let marker = "[\(id.uuidString.prefix(8))]"
+        await LoginDiagnostics.attempt("studentID", id: id) {
+            LoginSessionDiagnostic.record(.authenticationResponse, cookies: [],
+                                          url: URL(string: "https://private-host.invalid/private-path?ticket=private-ticket"),
+                                          status: 401, diagnostics: { LoginDiagnostics.sessionEvent($0) })
+            LoginDiagnostics.event("password", error: AuthServerCredentialError.invalidCredentials)
+            LoginDiagnostics.event("sms", error: AuthServerLoginError.smsCodeRejected("private-message"))
+            LoginDiagnostics.event("verification", error: AuthServerReAuthError.smsNotSent("private-message"))
+            LoginDiagnostics.event("profile", error: StudentInfoParserError.fieldNotFound("private-field"))
+            LoginDiagnostics.event("session", error: AuthServerLoginError.unexpectedStatusCode(503))
+            LoginDiagnostics.event("network", error: URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: "private-url"]))
+            let operation = LoginCompletion(fetch: { throw StudentInfoParserError.fieldNotFound("院系：") },
+                                            cached: { _ in nil }, save: { _ in nil })
+            _ = await operation.run(studentID: nil, allowPasswordless: false, web: false)
+        }
+        let lines = AppDebug.entries.filter { $0.contains(marker) }.joined(separator: "\n")
+        for value in ["authenticationResponse HTTP=401", "invalidCredentials", "smsCodeRejected", "smsNotSent", "field=unknown", "HTTP=503",
+                      "timedOut", "login.fetchProfile failed", "field=院系：", "durationMs="] {
+            #expect(lines.contains(value))
+        }
+        #expect(!lines.contains("private-"))
+    }
+
     @Test func loginDiagnosticsDescribeFailuresWithoutFieldValues() {
         #expect(LoginDiagnostics.failure(AuthServerLoginError.responseFailure(.unexpectedHost)) == "AuthServerLoginError.responseFailure.unexpectedHost")
         #expect(LoginDiagnostics.failure(WUSTLoginClientError.verificationMethodMismatch) == "WUSTLoginClientError.verificationMethodMismatch")
         #expect(LoginDiagnostics.failure(AuthServerPasskeyError.invalidChallenge) == "AuthServerPasskeyError.invalidChallenge")
-        #expect(LoginDiagnostics.failure(StudentInfoParserError.fieldNotFound("private")) == "StudentInfoParserError.fieldNotFound")
+        #expect(LoginDiagnostics.failure(StudentInfoParserError.fieldNotFound("private")) == "StudentInfoParserError.fieldNotFound field=unknown")
+        #expect(LoginDiagnostics.failure(StudentInfoParserError.fieldNotFound("学号：")) == "StudentInfoParserError.fieldNotFound field=学号：")
         #expect(LoginDiagnostics.failure(TimetableError.unexpectedStatusCode(401)) == "TimetableError.unexpectedStatusCode HTTP=401")
     }
     #endif
@@ -218,6 +244,26 @@ struct CampusAuthenticationTests {
         }
         let retained = try await campus.request { $0 }
         #expect(retained === client)
+    }
+
+    @Test func serviceCookiesStayScopedAndOutOfTeachingRestore() async throws {
+        func cookie(_ domain: String) throws -> HTTPCookie {
+            try #require(HTTPCookie(properties: [
+                .domain: domain, .path: "/", .name: "service", .value: "fixture", .secure: "TRUE"
+            ]))
+        }
+        let services = try ["xg", "portal", "portaltest", "libsys"].map { try cookie($0 + ".wust.edu.cn") }
+        let saved = services.compactMap(CampusCookie.init)
+        #expect(saved.map(\.serviceSite) == [.secondClass, .campusShuttle, .campusShuttle, .library])
+        #expect(try CampusCookie(cookie("other.xg.wust.edu.cn")) == nil)
+        #expect(try CampusCookie(cookie("xg.wust.edu.cn.example.org")) == nil)
+        let client = try await CampusSession.restoreTeachingSession(
+            cookies: cookies().compactMap(CampusCookie.init) + saved, studentID: "test-account", exchangeTicket: false
+        ) { _ in try makeClient(protocolClass: AlignmentProtocol.self) }
+        let leaked = try await client.withSchoolSession { transport in
+            transport.configuration.httpCookieStorage?.cookies?.contains { $0.name == "service" } ?? false
+        }
+        #expect(!leaked)
     }
 
     @Test func verifiedReaderSurvivesSchoolClientReplacement() async throws {

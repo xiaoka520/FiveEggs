@@ -61,6 +61,7 @@ struct StudentInfoView: View {
         .scrollBounceBehavior(.basedOnSize)
         .academicPage()
         .navigationTitle("个人资料")
+        .onAppear { AppDebug.log("screen.open 个人资料") }
         .fiveEggsInlineTitle()
     }
 
@@ -86,6 +87,7 @@ struct StudentInfoView: View {
         .fiveEggsGroupedList()
         .desktopToolWidth()
         .navigationTitle("学生信息")
+        .onAppear { AppDebug.log("screen.open 学生信息") }
         .fiveEggsInlineTitle()
     }
 

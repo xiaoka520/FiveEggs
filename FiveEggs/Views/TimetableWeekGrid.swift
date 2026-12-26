@@ -53,6 +53,7 @@ struct TimetableWeekGrid: View {
 
     @ScaledMetric(relativeTo: .caption2) private var scaledSmallText: CGFloat = 11
     @ScaledMetric(relativeTo: .caption) private var scaledCourseText: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption) private var compactCourseText: CGFloat = 11.5
     @ScaledMetric(relativeTo: .subheadline) private var scaledDateText: CGFloat = 17
 
     private var timeColumnWidth: CGFloat {
@@ -248,27 +249,26 @@ struct TimetableWeekGrid: View {
         return Button {
             onSelect(meeting)
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: compact ? .center : .leading, spacing: 8) {
                 Text(meeting.name)
-                    .font(compact ? .system(size: scaledCourseText * 0.9, weight: .semibold)
+                    .font(compact ? .system(size: compactCourseText, weight: .semibold)
                                  : gridFont(.caption, size: 12, weight: .semibold))
                     .lineLimit(compact ? 6 : 4)
                     .layoutPriority(compact ? 0 : 1)
 
-                Spacer(minLength: 0)
-
                 if let location {
                     Text(verbatim: location)
-                        .font(compact ? .system(size: scaledSmallText * 0.9) : gridFont(.caption2, size: 11))
+                        .font(compact ? .system(size: scaledSmallText) : gridFont(.caption2, size: 11))
                         .lineLimit(compact ? 4 : 3)
                         .opacity(contrast == .increased ? 1 : 0.8)
                 }
             }
+            .multilineTextAlignment(compact ? .center : .leading)
             .minimumScaleFactor(compact ? 0.75 : 0.85)
             .foregroundStyle(contrast == .increased ? Color.primary : tint.text(colorScheme))
-            .padding(.horizontal, compact ? 3 : 4 + 8 * (textScale - 1))
-            .padding(.vertical, 5 + 6 * (textScale - 1))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, compact ? 2.5 : 4 + 8 * (textScale - 1))
+            .padding(.vertical, (compact ? 6 : 5) + 6 * (textScale - 1))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .center : .leading)
             .background { cardBackground(tint, item: item, day: day) }
             .overlay {
                 if selected == meeting {

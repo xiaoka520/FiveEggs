@@ -73,12 +73,12 @@ nonisolated private struct CampusOTPSecretStore: OTPSecretStore {
 }
 
 nonisolated func makeCampusLoginClient(username: String, site: SchoolLoginDestination = .teaching) throws -> WUSTLoginClient {
-    let verifyProfile = site == .personalCenter || site == .chaoxing || site == .campusNotices
+    let verifyProfile = site != .teaching
     let allowsIPv6 = UserDefaults.standard.bool(forKey: CampusNetworkPreference.allowsIPv6Key)
-    #if DEBUG
-    let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
-    return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, reuseTeachingReads: true,
-                               verifySiteLoginWithProfile: verifyProfile, otpSecretStore: CampusOTPSecretStore(), sessionDiagnostics: { event in
+    let diagnostics: @Sendable (LoginSessionDiagnostic) -> Void = { event in
+        LoginDiagnostics.sessionEvent(event)
+        #if DEBUG
+        let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
         if event.stage == .authenticationResponse || event.stage == .authenticationRedirect {
             let line = "\(event.stage.rawValue) HTTP=\(event.statusCode.map(String.init) ?? "-") host=\(event.host ?? "-") redirect=\(event.redirectHost ?? "-")"
             Task { @MainActor in LoginDiagnostics.record(line) }
@@ -137,21 +137,22 @@ nonisolated func makeCampusLoginClient(username: String, site: SchoolLoginDestin
             "scriptPath=\(event.scriptNavigationPath ?? "-")"
         ]
         logger.debug("[WUSTSession] \(fields.joined(separator: " "), privacy: .public)")
-    })
-    #else
+        #endif
+    }
     return try WUSTLoginClient(username: username, allowsIPv6: allowsIPv6, reuseTeachingReads: true,
-                               verifySiteLoginWithProfile: verifyProfile, otpSecretStore: CampusOTPSecretStore())
-    #endif
+                               verifySiteLoginWithProfile: verifyProfile, otpSecretStore: CampusOTPSecretStore(),
+                               sessionDiagnostics: AppDebug.enabled ? diagnostics : nil)
 }
 
-#if DEBUG
 /// Separate from the high-volume teaching cookie trace. Never persist raw errors,
 /// associated strings, challenge data, URLs, or student identifiers.
 @MainActor
 enum LoginDiagnostics {
+    @TaskLocal nonisolated static var requestID: String?
+
+    #if DEBUG
     private static let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Login")
     private static let key = "campus.login.diagnostics"
-    @TaskLocal static var requestID: String?
 
     static func record(_ event: String) {
         let stamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .colon))
@@ -161,11 +162,71 @@ enum LoginDiagnostics {
         let entries = defaults.stringArray(forKey: key) ?? []
         defaults.set(Array((entries + [line]).suffix(200)), forKey: key)
     }
+    #endif
 
-    static func failure(_ error: Error) -> String {
+    // Only fixed stage names and status flags belong in the export. Never include
+    // URLs, cookie contents, server messages or arbitrary parser field names.
+    nonisolated static func sessionEvent(_ event: LoginSessionDiagnostic) {
+        guard AppDebug.enabled, let id = requestID else { return }
+        switch event.stage {
+        case .authenticationRedirect, .authenticationResponse, .sessionCheckResponse, .studentInfoResponse:
+            AppDebug.log("[\(id)] login.\(event.stage.rawValue) HTTP=\(event.statusCode.map(String.init) ?? "-") redirect=\(event.redirectHost != nil)")
+        case .receivedCookies, .copiedCookies, .cookieReadBeforeValidation, .cookieReadAfterValidation:
+            AppDebug.log("[\(id)] login.\(event.stage.rawValue) hasStudentCookie=\(event.hasStudentInfoCookie)")
+        default: break
+        }
+    }
+
+    static func attempt(_ method: StaticString, id: UUID = UUID(), _ body: () async -> Void) async {
+        guard AppDebug.enabled else { return await body() }
+        await $requestID.withValue(String(id.uuidString.prefix(8))) {
+            var trace = AppDebug.Trace("login.\(method)", id: id)
+            defer {
+                trace?.result("ended")
+                trace?.finish()
+            }
+            await body()
+        }
+    }
+
+    static func event(_ stage: StaticString, error: Error? = nil) {
+        guard AppDebug.enabled else { return }
+        let reason = error.map { " failed \(failure($0)) code=\(($0 as NSError).code)" } ?? ""
+        AppDebug.log("[\(requestID ?? "-")] login.\(stage)\(reason)")
+    }
+
+    nonisolated static func failure(_ error: Error) -> String {
         let reason: String
         switch error {
-        case AuthServerLoginError.unexpectedStatusCode(let status),
+        case let error as URLError:
+            switch error.code {
+            case .timedOut: reason = "timedOut"
+            case .notConnectedToInternet: reason = "offline"
+            case .networkConnectionLost: reason = "networkConnectionLost"
+            case .cannotFindHost, .dnsLookupFailed: reason = "dnsLookupFailed"
+            case .cannotConnectToHost: reason = "cannotConnectToHost"
+            case .secureConnectionFailed: reason = "secureConnectionFailed"
+            case .cancelled: reason = "cancelled"
+            default: reason = "code=\(error.code.rawValue)"
+            }
+        case AuthServerReAuthError.smsNotSent: reason = "smsNotSent"
+        case AuthServerReAuthError.rejected: reason = "rejected"
+        case AuthServerReAuthError.challengeExpired: reason = "challengeExpired"
+        case AuthServerReAuthError.methodUnavailable: reason = "methodUnavailable"
+        case AuthServerReAuthError.methodNotSupported: reason = "methodNotSupported"
+        case AuthServerReAuthError.unexpectedMethod: reason = "unexpectedMethod"
+        case WUSTLoginClient.OTPVerificationError.attemptsExhausted: reason = "attemptsExhausted"
+        case WUSTLoginClient.OTPVerificationError.rejectedByServer: reason = "rejectedByServer"
+        case SliderCaptchaError.invalidImage: reason = "invalidImage"
+        case SliderCaptchaError.invalidGeometry: reason = "invalidGeometry"
+        case SliderCaptchaError.noReliableMatch: reason = "noReliableMatch"
+        case SliderCaptchaError.challengeRefreshLimitExceeded: reason = "challengeRefreshLimitExceeded"
+        case SliderCaptchaError.encryptionFailed: reason = "encryptionFailed"
+        case SliderCaptchaError.invalidResponse: reason = "invalidResponse"
+        case SliderCaptchaError.rejected: reason = "rejected"
+        case SliderCaptchaError.invalidAttempts: reason = "invalidAttempts"
+        case SliderCaptchaError.unexpectedStatusCode(let status),
+             AuthServerLoginError.unexpectedStatusCode(let status),
              PersonalCenterError.unexpectedStatusCode(let status),
              TimetableError.unexpectedStatusCode(let status),
              UndergraduateAuthServiceError.unexpectedStatusCode(let status),
@@ -228,7 +289,6 @@ enum LoginDiagnostics {
         return "\(type(of: error)).\(reason)"
     }
 }
-#endif
 
 @MainActor
 enum ShuttleDiagnostics {
@@ -252,7 +312,14 @@ nonisolated struct CampusCookie: Codable, Equatable, Sendable {
     let isHTTPOnly: Bool
     let sameSite: String?
 
-    var isLibraryCookie: Bool { host == "libsys.wust.edu.cn" }
+    var serviceSite: SchoolLoginDestination? {
+        switch host {
+        case "libsys.wust.edu.cn": .library
+        case "xg.wust.edu.cn": .secondClass
+        case "portal.wust.edu.cn", "portaltest.wust.edu.cn": .campusShuttle
+        default: nil
+        }
+    }
     var isTeachingCookie: Bool { host == "bkjx.wust.edu.cn" }
     var isSchoolAuthenticationCookie: Bool { host == "auth.wust.edu.cn" || host == "wust.edu.cn" }
 
@@ -272,7 +339,7 @@ nonisolated struct CampusCookie: Codable, Equatable, Sendable {
     }
 
     private var isCampusCookie: Bool {
-        isLibraryCookie || ["bkjx.wust.edu.cn", "auth.wust.edu.cn", "wust.edu.cn", "portal.wust.edu.cn", "portaltest.wust.edu.cn"].contains(host)
+        serviceSite != nil || isTeachingCookie || isSchoolAuthenticationCookie
     }
 
     func restore(at now: Date) -> HTTPCookie? {
@@ -306,6 +373,7 @@ struct SecondaryVerificationRequired: Error, Equatable {
 @MainActor
 @Observable
 final class CampusSession {
+    let campusCard: CampusCardSession
     @TaskLocal static var isManualRefresh = false
     private static let refreshInterval: TimeInterval = 50 * 60
     private static let maximumRenewalAttempts = 3
@@ -316,6 +384,9 @@ final class CampusSession {
     }
 
     @ObservationIgnored let cache: CampusCache
+    var evaluationBatches: [EvaluationBatch]?
+    @ObservationIgnored var evaluationCheckedAt: Date?
+    @ObservationIgnored var checkingEvaluations = false
     @ObservationIgnored let customExams: CustomExamStore
     @ObservationIgnored let zhihuishu: ZhihuishuSession
     @ObservationIgnored let pta: PTASession
@@ -355,6 +426,7 @@ final class CampusSession {
 
     init(studentID: String, context: ModelContext, client: WUSTLoginClient? = nil) {
         self.studentID = studentID
+        campusCard = CampusCardSession(studentID: studentID)
         sites = SchoolSiteSessions(username: studentID)
         cache = CampusCache(studentID: studentID)
         customExams = CustomExamStore(studentID: studentID)
@@ -368,7 +440,7 @@ final class CampusSession {
         }
         session = client.map { AuthenticatedSession(client: $0, renewedWithCredential: false) }
         let cached = (try? WUSTAccount.sessionSnapshot(studentID: studentID, in: context)) ?? .init()
-        cookies = client == nil ? cached.campus : cached.campus.filter(\.isLibraryCookie)
+        cookies = client == nil ? cached.campus : cached.campus.filter { $0.serviceSite == .library }
         personalCookies = client == nil ? cached.personal : []
         #if DEBUG
         do {
@@ -378,6 +450,10 @@ final class CampusSession {
             ShuttleDiagnostics.record("passkey binding read failed: type=\(String(reflecting: type(of: error))), code=\((error as NSError).code)")
         }
         #endif
+    }
+
+    private static func usesServiceTicket(_ site: SchoolLoginDestination) -> Bool {
+        site == .secondClass || site == .campusShuttle || site == .library
     }
 
     private func withSiteClient<Value: Sendable>(
@@ -404,19 +480,18 @@ final class CampusSession {
             current = try await awaitRecovery(recovery).client
         } else if let client = session?.client {
             current = client
-        } else if site != .personalCenter {
+        } else if site != .personalCenter && !Self.usesServiceTicket(site) {
             // WF can probe these sites without first initiating a teaching login.
             current = try makeCampusLoginClient(username: studentID)
         } else {
-            // Restore before preparing an identity code. Never replay issuance.
-            #if DEBUG
-            LoginDiagnostics.record("personalCenter missing client, restoring shared session")
-            #endif
+            // A tool opened during cold start joins the same school recovery as the timetable.
             current = try await readySession().client
         }
         try checkOpen()
         do {
-            let value = try await body(current)
+            let value = try await AppDebug.measure("site.\(site) \(Value.self)") {
+                try await body(current)
+            }
             if site == .personalCenter, let owner = sites.client(for: site) {
                 await updatePersonalCookies(using: owner)
             }
@@ -433,7 +508,16 @@ final class CampusSession {
         _ query: @Sendable (WUSTLoginClient) async throws -> Value
     ) async throws -> Value {
         try await withSiteClient(site) { current in
-            try await sites.read(site, using: current, authenticate: { try await self.authenticateSite($0) }, perform: query)
+            let scoped = Self.usesServiceTicket(site)
+            if scoped { try await restoreServiceIfNeeded(site, using: current) }
+            return try await sites.read(site, using: current, authenticate: {
+                try await self.authenticateSite($0)
+            }) { owner in
+                let result = try await query(owner)
+                // A manual sign-in can replace the reader while the request is in flight.
+                if scoped { await self.updateService(site, using: owner) }
+                return result
+            }
         }
     }
 
@@ -500,7 +584,9 @@ final class CampusSession {
         while true {
             try checkOpen()
             do {
-                let value = try await operation(current.client)
+                let value = try await AppDebug.measure("teaching.request \(Value.self) attempt=\(renewals + 1)") {
+                    try await operation(current.client)
+                }
                 try checkOpen()
                 return value
             } catch AuthServerCredentialError.accountFrozen {
@@ -534,13 +620,8 @@ final class CampusSession {
         _ query: @Sendable (WUSTLoginClient) async throws -> Value
     ) async throws -> Value {
         try await siteRead(.library) { client in
-            // WF has checked the account. Always snapshot or invalidate the actual
-            // reader, which may have changed between the first read and the retry.
-            try await self.restoreLibraryIfNeeded(using: client)
             do {
-                let value = try await query(client)
-                await self.updateLibrarySession(using: client)
-                return value
+                return try await query(client)
             } catch let error as LibraryError {
                 await self.rejectLibrarySessionIfNeeded(client, error: error)
                 if error == .unexpectedStatusCode(401) { throw LibraryError.authenticationRequired }
@@ -556,7 +637,7 @@ final class CampusSession {
              .ssoFailed(.missingLibrarySession), .ssoFailed(.statisticsRejected),
              .ssoFailed(.queryRejected), .ssoFailed(.httpStatus(401)):
             sites.invalidate(.library)
-            saveLibraryCookies([])
+            saveServiceCookies([], for: .library)
         default: break
         }
     }
@@ -932,9 +1013,10 @@ final class CampusSession {
             #if DEBUG
             LoginDiagnostics.record("\(destination) renewal succeeded")
             #endif
-            if destination == .personalCenter, let snapshot = await cookieSnapshot(using: renewed.client) {
+            let verifiedID = await renewed.client.verifiedSiteStudentID
+            if let snapshot = await cookieSnapshot(using: renewed.client) {
                 try checkOpen()
-                savePersonalCookies(snapshot)
+                rememberVerifiedProfile(snapshot, id: verifiedID, site: destination)
             }
             return renewed.client
         } catch AuthServerCredentialError.accountFrozen {
@@ -1049,6 +1131,7 @@ final class CampusSession {
 
     func close(preservingZhihuishuConsent: Bool = false, preservingLearningSessions: Bool = false) {
         closed = true
+        campusCard.close()
         zhihuishu.close(preservingConsent: preservingZhihuishuConsent, preservingSnapshot: preservingLearningSessions)
         chaoxingRetry.cancel()
         learningPreloader.stop()
@@ -1429,7 +1512,8 @@ final class CampusSession {
         // login in between and `abandon` can still find this model.
         do {
             try await CampusAuthentication.checkTeachingAccountIfAvailable(using: model.client, studentID: studentID)
-            let snapshot = (verificationSite == .teaching || verificationSite == .personalCenter) ? await cookieSnapshot(using: model.client) : nil
+            let snapshot = await cookieSnapshot(using: model.client)
+            let verifiedID = await model.client.verifiedSiteStudentID
             try checkOpen()
             guard pendingVerification === model, model.id == id else { return }
             let renewed = AuthenticatedSession(client: model.client, renewedWithCredential: true)
@@ -1440,7 +1524,7 @@ final class CampusSession {
                 lastRecoveryError = nil
             } else {
                 try sites.install(model.client, for: verificationSite)
-                if verificationSite == .personalCenter, let snapshot { savePersonalCookies(snapshot) }
+                if let snapshot { rememberVerifiedProfile(snapshot, id: verifiedID, site: verificationSite) }
             }
             pendingVerification = nil
             verificationWaiters.finish(.success(renewed))
@@ -1527,33 +1611,49 @@ final class CampusSession {
         try checkOpen()
         guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
         try sites.install(candidate, for: .library)
-        await updateLibrarySession(using: candidate)
+        await updateService(.library, using: candidate)
         try checkOpen()
     }
 
-    /// The reader state belongs to this account and is restored only for library reads.
-    /// A successful business response is still required before refreshing the snapshot.
-    private func restoreLibraryIfNeeded(using client: WUSTLoginClient) async throws {
-        try checkOpen()
-        guard sites.client(for: .library) == nil, session?.client === client else { return }
-        let saved = cookies.filter(\.isLibraryCookie)
-        guard !saved.isEmpty else { return }
-        try await client.withSchoolSession { session in
+    // A fresh login owns the matching CAS cookie and User-Agent. Exchange the
+    // ticket before a legacy service redirect can clear that cookie. Never
+    // overwrite the resulting session with an older saved service cookie.
+    private func restoreServiceIfNeeded(_ site: SchoolLoginDestination, using current: WUSTLoginClient) async throws {
+        guard sites.client(for: site) == nil else { return }
+        if try await current.prepareSchoolService(site) {
+            try checkOpen()
+            return
+        }
+        let saved = cookies.filter { $0.serviceSite == site && $0.restore(at: .now) != nil }
+        if saved.isEmpty {
+            let school = personalCookies.filter(\.isSchoolAuthenticationCookie).compactMap { $0.restore(at: .now) }
+            guard school.contains(where: { $0.name == "CASTGC" && !$0.value.isEmpty }) else { return }
+            let candidate = try makeCampusLoginClient(username: studentID, site: site)
+            guard try await candidate.restorePersonalCenterSession(school) else { return }
+            try checkOpen()
+            guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
+            if sites.client(for: site) == nil { try sites.install(candidate, for: site) }
+            return
+        }
+        guard session?.client === current else { return }
+        try await current.withSchoolSession { session in
             guard let store = session.configuration.httpCookieStorage else { return }
             let present = (store.cookies ?? []).compactMap(CampusCookie.init)
-            guard !present.contains(where: \.isLibraryCookie) else { return }
-            for entry in saved {
+            for entry in saved where !present.contains(where: {
+                $0.domain == entry.domain && $0.name == entry.name && $0.path == entry.path
+            }) {
                 if let cookie = entry.restore(at: .now) { store.setCookie(cookie) }
             }
         }
         try checkOpen()
-        guard sites.client(for: .library) == nil, session?.client === client else { throw CancellationError() }
+        guard sites.client(for: site) != nil || session?.client === current else { throw CancellationError() }
     }
 
     // Avatar, nickname and identity code may all start before the first profile GET returns.
     private func restorePersonalCenterIfNeeded() async throws {
         if let personalRestore { return try await personalRestore.value }
         guard sites.client(for: .personalCenter) == nil, !personalCookies.isEmpty else { return }
+        let original = personalCookies
         let saved = personalCookies.filter(\.isSchoolAuthenticationCookie).compactMap { $0.restore(at: .now) }
         guard !saved.isEmpty else { savePersonalCookies([]); return }
         let task = Task { @MainActor [self] in
@@ -1564,17 +1664,28 @@ final class CampusSession {
                 accepted = try await candidate.restorePersonalCenterSession(saved)
             } catch WUSTLoginClientError.studentIDMismatch {
                 try checkOpen()
-                savePersonalCookies([])
+                if personalCookies == original { savePersonalCookies([]) }
                 throw WUSTLoginClientError.studentIDMismatch
             }
             try checkOpen()
-            guard !accountFrozen, sites.client(for: .personalCenter) == nil else { return }
+            guard !accountFrozen, sites.client(for: .personalCenter) == nil, personalCookies == original else { return }
             guard accepted else { savePersonalCookies([]); return }
             try sites.install(candidate, for: .personalCenter)
             await updatePersonalCookies(using: candidate)
         }
         personalRestore = task
         try await task.value
+    }
+
+    // A new CAS login can retire the previous personal session. Only a profile
+    // verified by WF for this account may replace it, never a service cookie alone.
+    private func rememberVerifiedProfile(_ snapshot: [CampusCookie], id: String?, site: SchoolLoginDestination) {
+        if site != .personalCenter {
+            guard id == studentID, Self.usesServiceTicket(site),
+                  snapshot.contains(where: \.isSchoolAuthenticationCookie) else { return }
+            sites.invalidate(.personalCenter)
+        }
+        savePersonalCookies(snapshot)
     }
 
     private func updatePersonalCookies(using client: WUSTLoginClient) async {
@@ -1588,15 +1699,15 @@ final class CampusSession {
         persistCookies(cookies, personal: saved)
     }
 
-    private func updateLibrarySession(using client: WUSTLoginClient) async {
+    private func updateService(_ site: SchoolLoginDestination, using client: WUSTLoginClient) async {
         guard let snapshot = await cookieSnapshot(using: client), !closed,
-              (sites.client(for: .library) ?? session?.client) === client else { return }
-        saveLibraryCookies(snapshot)
+              (sites.client(for: site) ?? session?.client) === client else { return }
+        saveServiceCookies(snapshot, for: site)
     }
 
-    private func saveLibraryCookies(_ snapshot: [CampusCookie]) {
-        let reader = snapshot.filter { $0.isLibraryCookie && $0.restore(at: .now) != nil }
-        persistCookies(cookies.filter { !$0.isLibraryCookie } + reader)
+    private func saveServiceCookies(_ snapshot: [CampusCookie], for site: SchoolLoginDestination) {
+        let saved = snapshot.filter { $0.serviceSite == site && $0.restore(at: .now) != nil }
+        persistCookies(cookies.filter { $0.serviceSite != site } + saved)
     }
 
     func shuttlePortalDataStore() async -> WKWebsiteDataStore? {
@@ -1636,8 +1747,8 @@ final class CampusSession {
     }
 
     private func saveCookies(_ snapshot: [CampusCookie]) {
-        // School renewals and verified reader sessions rotate independently.
-        persistCookies(snapshot.filter { !$0.isLibraryCookie } + cookies.filter(\.isLibraryCookie))
+        // Only successful service reads may replace their own cookies.
+        persistCookies(snapshot.filter { $0.serviceSite == nil } + cookies.filter { $0.serviceSite != nil })
     }
 
     private func persistCookies(_ snapshot: [CampusCookie], personal: [CampusCookie]? = nil) {

@@ -179,12 +179,15 @@ final class CalendarSync {
         if !previewOnly { message = nil }
         task = Task {
             defer { if token == generation { busy = false; task = nil } }
+            var trace = AppDebug.Trace("calendar.sync automatic=\(automatic) remove=\(remove)")
+            defer { trace?.finish() }
             do {
                 if automatic { try await Task.sleep(for: .milliseconds(700)) }
                 if remove {
                     try await store.apply([], scopes: [], remove: true)
                     try Task.checkCancellation()
                     lastSync = nil
+                    trace?.result("removed")
                     UserDefaults.standard.removeObject(forKey: key + ".lastSync")
                     disable()
                     return
@@ -199,6 +202,7 @@ final class CalendarSync {
                 if exams && !customExams.readFailed { plan.addCustomExams(customExams.entries) }
                 try Task.checkCancellation()
                 preview = plan
+                trace?.result("preview")
                 guard !previewOnly, enabled || enable else { return }
                 let items = plan.ordered
                 guard !items.isEmpty || (enabled && lastSync != nil && !plan.completeScopes.isEmpty) else {
@@ -213,9 +217,11 @@ final class CalendarSync {
                 try Task.checkCancellation()
                 enabled = true
                 lastSync = .now
+                trace?.result("success")
                 UserDefaults.standard.set(true, forKey: key + ".enabled")
                 UserDefaults.standard.set(lastSync, forKey: key + ".lastSync")
             } catch {
+                trace?.failure(error)
                 guard token == generation, !Task.isCancelled else { return }
                 switch error {
                 case AcademicCalendarStore.Failure.access:

@@ -22,6 +22,7 @@ struct CampusToolsView: View {
 
     private var availableTools: [CampusTool] {
         CampusTool.available(signedIn: campus != nil, demo: isDemo).filter { tool in
+            if tool == .evaluation { return isDemo || campus?.hasOpenEvaluation == true }
             guard tool.usesMiniCard else { return true }
             if isDemo { return review?.disconnectedPlatforms.contains(tool) == false }
             return campus?.isLearningSignedIn(tool) == true
@@ -126,17 +127,25 @@ struct CampusToolsView: View {
         }
         #endif
         .onChange(of: availableTools) { _, tools in
+            if destination == .tool(.evaluation), !tools.contains(.evaluation) { destination = nil }
             if let selected = selection.selected, !tools.contains(selected) {
                 selection.selected = nil
             }
         }
         .environment(\.toolReauthenticate, onReauthenticate)
+        .environment(isDemo ? nil : campus?.campusCard)
         .environment(\.libraryCampus, campus)
         .environment(\.campusCache, campus?.cache)
     }
 
-    @ViewBuilder
     private func page(for tool: CampusTool) -> some View {
+        toolContent(for: tool)
+            .onAppear { AppDebug.log("tool.open \(tool.rawValue)") }
+            .onDisappear { AppDebug.log("tool.close \(tool.rawValue)") }
+    }
+
+    @ViewBuilder
+    private func toolContent(for tool: CampusTool) -> some View {
         switch tool {
         case .chaoxing:
             if isDemo { ReviewLearningTool(tool: tool) }
@@ -172,6 +181,9 @@ struct CampusToolsView: View {
             } else if let campus {
                 NoticesTool(reader: .school(campus)).id(ObjectIdentifier(campus))
             }
+        case .campusCard:
+            if isDemo { ReviewCampusCard().navigationTitle("一卡通").fiveEggsInlineTitle() }
+            else if let campus { CampusCardTool(session: campus.campusCard).id(ObjectIdentifier(campus)) }
         case .laundry:
             if isDemo { demoLaundry } else { LaundryTool(session: laundry) }
         }
@@ -314,6 +326,7 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
     var store: ((Query, Value, CampusCache.State?) async -> Void)? = nil
     var cacheState: (() async -> CampusCache.State?)? = nil
     var refreshID = 0
+    var compactErrors = false
     @ViewBuilder let content: (Value) -> Content
     var versionedContent: ((Value, Int) -> Content)? = nil
     var loadingContent: ((Value?, Bool) -> Content)? = nil
@@ -337,7 +350,7 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
         Section {
             ToolIssueView(
                 error: error,
-                compact: isShowingCachedResult,
+                compact: compactErrors || isShowingCachedResult,
                 reauthenticate: { reauthenticate() },
                 retry: { requestRetry() }
             )
@@ -393,6 +406,8 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
         guard !Task.isCancelled else { return }
         let id = UUID()
         requestID = id
+        var trace = AppDebug.Trace("query.\(Value.self) manual=\(isManual)", id: id)
+        defer { trace?.finish() }
         defer { if requestID == id { requestID = nil } }
         issue = nil
         if result?.0 != query {
@@ -408,14 +423,18 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
         let token = await cacheState?()
         do {
             let value = try await CampusSession.$isManualRefresh.withValue(isManual) {
-                try await load(query)
+                return try await LoginDiagnostics.$requestID.withValue(String(id.uuidString.prefix(8))) {
+                    try await load(query)
+                }
             }
             guard requestID == id, !Task.isCancelled else { return }
             result = (query, value)
+            trace?.result("success")
             resultRevision += 1
             await store?(query, value, token)
         } catch {
             guard requestID == id, !Task.isCancelled else { return }
+            trace?.failure(error)
             #if DEBUG
             if !(error is SecondaryVerificationRequired) {
                 if case LibraryError.ssoFailed(let reason) = error {
@@ -465,6 +484,10 @@ struct ToolIssueView: View {
         case WUSTLoginClientError.teachingSessionUnavailable:
             issue("教务系统暂不可用", icon: "calendar.badge.exclamationmark",
                   detail: "学校登录仍然有效，教务恢复后再试。") {
+                Button("重试", action: retry)
+            }
+        case let failure as UJingError:
+            issue("U净查询失败", icon: "washer", detail: LocalizedStringKey(failure.localizedDescription)) {
                 Button("重试", action: retry)
             }
         case LaundryAuthError.loginRequired:
@@ -911,7 +934,7 @@ private struct ReviewLaundryView: View {
                 }
                 let first = review.room == rooms[0]
                 machine(first ? "洗衣机 08" : "洗衣机 12", room: review.room)
-                LabeledContent(first ? "洗衣机 09" : "洗衣机 13", value: first ? "使用中 · 剩余 18 分钟" : "维护中")
+                LabeledContent(first ? "洗衣机 09" : "洗衣机 13", value: first ? "使用中 剩余 18 分钟" : "维护中")
             }
             Section("用水设备") {
                 NavigationLink("直饮水机 03") { LaundryScanView(example: .exampleDrinkingWater) }
@@ -960,7 +983,7 @@ private struct ReviewLaundryView: View {
             } label: {
                 VStack(alignment: .leading) {
                     Text(name)
-                    Text(room + " · 空闲").font(.caption).foregroundStyle(.secondary)
+                    Text(room + " 空闲").font(.caption).foregroundStyle(.secondary)
                 }.accessibilityElement(children: .ignore).accessibilityLabel(Text(name))
             }
         }

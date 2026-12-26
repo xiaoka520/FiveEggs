@@ -219,7 +219,11 @@ struct CustomExamForm: View {
     private func save(deleting: Bool = false) {
         do {
             try store.save(draft, deleting: deleting)
+            AppDebug.log("customExam.saved deleting=\(deleting)")
             dismiss()
-        } catch { failed = true }
+        } catch {
+            AppDebug.log("customExam.failed type=\(type(of: error))")
+            failed = true
+        }
     }
 }

@@ -174,6 +174,52 @@ struct LearningPreloadTests {
 
 @MainActor
 struct LearningLoginRetryTests {
+    @Test func storageReadRetriesFailureOrPendingSyncOnlyOnce() async throws {
+        let retry = LearningLoginRetry(delay: .milliseconds(1))
+        var reads = 0
+        let restored = try await retry.readWithRetry {
+            reads += 1
+            if reads == 1 { throw CocoaError(.fileReadNoPermission) }
+            return true
+        }
+        #expect(restored && reads == 2)
+        reads = 0
+        let synced = try await retry.readWithRetry(pending: { $0 == nil }) { () -> Bool? in
+            reads += 1
+            return reads == 1 ? nil : true
+        }
+        #expect(synced == true && reads == 2)
+        reads = 0
+        let denied = try await retry.readWithRetry(pending: { $0 == nil }) { () -> Bool? in
+            reads += 1
+            return false
+        }
+        #expect(denied == false && reads == 1)
+        reads = 0
+        await #expect(throws: CocoaError.self) {
+            try await retry.readWithRetry { () -> Bool in
+                reads += 1
+                throw CocoaError(.fileReadNoPermission)
+            }
+        }
+        #expect(reads == 2)
+    }
+
+    @Test func cancellingRestoreStopsPendingKeychainRead() async {
+        let retry = LearningLoginRetry(delay: .seconds(5))
+        var reads = 0
+        let task = Task {
+            try await retry.readWithRetry(pending: { !$0 }) {
+                reads += 1
+                return false
+            }
+        }
+        while reads == 0 { await Task.yield() }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(reads == 1)
+    }
+
     @Test func retryOnlyTransportErrors() {
         #expect(LearningLoginRetry.transient(URLError(.timedOut)))
         #expect(LearningLoginRetry.transient(URLError(.networkConnectionLost)))

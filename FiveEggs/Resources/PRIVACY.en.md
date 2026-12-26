@@ -4,7 +4,7 @@
 
 **Effective date:** December 24, 2026
 
-**App version:** FiveEggs 0.2.2
+**App version:** FiveEggs 0.2.3
 
 FiveEggs (the “App”) is independently developed and maintained by Enming Cao (the “Developer”) to help Wuhan University of Science and Technology students access and manage campus information.
 
@@ -24,16 +24,17 @@ When you choose to use a feature, the App may process the information below. The
 | Academic information | Course timetables, academic calendar, exam schedules, grades, extracurricular credits, progress by category, assessment results, credit progress, training plans, library loans, and campus shuttle queries | Access campus information, manage schedules, and view data offline |
 | Learning platforms | Platform account, authentication data, course names, assignments, exams, deadlines and completion status | Sign in and display pending tasks |
 | Campus service account | Sign-in credentials, orders, and followed devices for the IoT device service (drinking water, laundry, showers) | Check device status, orders, and settlements |
+| Campus card | University ID, card password, CAPTCHA, session credentials, card balance, linked room and meter readings | Sign in separately to check card and dorm electricity balances. After you confirm, the app sends the first meter’s address and identifiers to the school to set your default meter. Meter addresses and identifiers are stored locally. The second meter can optionally sync via CloudKit. When automatic sign-in is enabled, the account, card password, access and refresh tokens, and retry time are stored in Keychain with optional iCloud Keychain sync. Save Password and Sign In Automatically is on by default at first sign-in. You can turn it off before signing in. The App reuses sessions and renews tokens on demand. If automatic sign-in is enabled and no valid refresh credential is available, the App can sign in again using the saved card password. Signing out of Campus Card removes the active credentials. Signing out of or switching university accounts clears local records and disables credential sync on this device. CAPTCHA answers, balances, electricity readings and prices stay in memory and never sync. |
 | Security token | One-time password (OTP) secret | Generate verification codes at sign-in |
 | User-created data | Custom courses, custom exams, App preferences, and settings | Personalize features and sync across devices |
-| Device permissions | Camera (scan device QR codes), location (recommend nearby laundry rooms), biometrics (Face ID / Touch ID, on-device verification only) | Each is used only when you choose the feature |
+| Device permissions | Camera (scan device QR codes), Bluetooth (match and start the UJing washer for a paid order), location (recommend nearby laundry rooms), biometrics (Face ID / Touch ID, on-device verification only) | Each is used only when you choose the feature |
 | Network communications | IP address and necessary network requests and protocol data | Establish connections and complete service requests |
 
 The App processes information only as necessary to provide the relevant features. Optional features are available at your discretion. If you do not provide required authentication information, the corresponding campus services may be unavailable. Features that do not require that information remain available.
 
-Where information qualifies as sensitive personal information under applicable law, the App processes it only for a specific purpose and when strictly necessary. The App applies appropriate safeguards, explains the need for processing and its impact on your rights and interests, and obtains separate consent as required by law. Disclosure of authentication credentials can lead to unauthorized access. Keep your devices and accounts secure.
+Where information qualifies as sensitive personal information under applicable law, the App processes it only for a specific purpose and when strictly necessary. The App applies appropriate safeguards, and explains why processing is needed and how it may affect you. Acceptance of this policy does not replace any separate consent required by law. Disclosure of authentication credentials can lead to unauthorized access. Keep your devices and accounts secure.
 
-The university returns the additional student record fields together with your basic profile. When you sign in, the App saves the record in encrypted form on this device for subsequent access. Signing out does not erase the saved profile. Unauthorized access could expose your identity and other personal details. Protect access to your device.
+During sign-in and session checks, the App may request your student record to verify your account. The university returns the additional fields together with your basic profile. The sign-in screen does not let you select individual fields. When you sign in, the App saves the record in encrypted form on this device for subsequent access. Signing out does not erase the saved profile. Unauthorized access could expose your identity and other personal details. Protect access to your device.
 
 ## 2. Data Transfers and Local Storage
 
@@ -59,11 +60,13 @@ When you save a teaching evaluation draft or submit an evaluation, your device s
 
 When you open Campus ID Code, the App requests a code from the university or reuses a valid code held in memory. It can refresh the code before it expires. Anyone who obtains a valid code may be able to impersonate you.
 
+**Diagnostic logs.** Debug and TestFlight builds record event times, feature names, request IDs, durations, outcomes and error types on your device for troubleshooting. The App keeps the latest 1,000 entries in memory. System logs may also retain events. In Diagnostic Logs you can view, search, clear, copy, export or share entries. The App does not automatically send these logs to the Developer. Review them before sharing. Clearing the in-app log leaves system logs and previously copied, exported or shared copies intact.
+
 ## 3. iCloud Data Sync
 
 If you enable sync and your device allows iCloud access, some features may use Apple iCloud services, including CloudKit, to sync necessary App data to private cloud storage associated with your personal Apple Account. This keeps data consistent across devices.
 
-CloudKit sync is on by default at first launch. It syncs the most recent student ID and sign-in time when enabled. The first six items below use CloudKit and can be turned on or off individually. The last three use independent iCloud Keychain settings that remain in effect when CloudKit is off.
+CloudKit sync is on by default at first launch. It syncs the most recent student ID and sign-in time when enabled. The first six items below use CloudKit and the last three use iCloud Keychain. The Campus Card switch covers both credentials and the additional meter. Turning off CloudKit pauses meter sync but leaves Keychain sync enabled.
 
 | Synced content | Scope |
 | --- | --- |
@@ -72,10 +75,13 @@ CloudKit sync is on by default at first launch. It syncs the most recent student
 | Custom exams (off by default) | Exam name, term, time, campus, room, seat number, and record identifiers and timestamps for syncing changes and deletions |
 | Settings | Appearance, theme palette, default class-schedule campus, and Live Activity switch |
 | Cached content | The most recent results of grades, exams, credits, extracurricular credit records, training plans, library pages, and similar |
-| IoT device account | Sign-in credentials and preferences for the device service (drinking water, laundry, showers) |
+| IoT device account | Pangguai Life credentials and preferences, and UJing credentials (including the random device ID generated at sign-in), preferred building, followed floors and saved washers (device ID, store name, machine number and note) |
+| Campus Card (off by default) | iCloud Keychain syncs the saved card account, password, access and refresh tokens and recovery retry state. CloudKit syncs the second meter’s address, location identifiers and selection or removal time. Sync never changes the school default. |
 | Learning platforms (off by default) | Sessions for all five platforms, automatic sign-in permissions for Chaoxing and Zhihuishu, the campus password used by Chaoxing and saved renewal credentials for WE Learn, Educg and PTA |
 | Security token (OTP) | The OTP secret, synced through iCloud Keychain |
 | Silent sign-in key | Newly registered software private keys and school binding identifiers, synced through iCloud Keychain |
+
+Enable Campus Card for the same university ID on each trusted device. Meter sync also requires the main iCloud sync switch. Turning it off retains local and cloud copies. You can delete the cloud copy separately. Signing out of Campus Card while sync is enabled also deletes synced credentials. Removing the second meter syncs that removal. Signing out does not delete the CloudKit selection.
 
 Enable learning platform sync on each trusted device using the same Apple Account and campus ID. iCloud Keychain syncs the items listed above. Other devices may sign in automatically. Campus single sign-on cookies, verification codes and Apple passwords are excluded. Apple sign-in to WE Learn and official PTA web sign-in sync only the session.
 
@@ -87,7 +93,7 @@ Signing out of a platform clears its session and revokes its automatic sign-in p
 
 Before upload, IoT device account credentials are encrypted with a randomly generated key that syncs through iCloud Keychain. Another device must be signed in to the same Apple Account and receive the key before it can restore the credentials. You can control CloudKit sync on the sign-in screen or in "iCloud Sync" in App settings, or turn items off individually. Turning off CloudKit sync does not delete data already synced to the cloud. Separate iCloud Keychain controls manage OTP and silent sign-in key sync independently of the CloudKit switch. Turning off sign-in key sync moves the current account’s private key and binding to device-only Keychain storage and removes their synchronized records; other devices may need to register again.
 
-The App uses a private CloudKit database to sync the data described above except learning platform credentials, OTP secrets and silent sign-in keys and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. SMS codes and CAPTCHA answers never sync. Newly registered silent sign-in keys sync independently through iCloud Keychain by default and can be switched to device-only storage. Both modes support automatic renewal after the first device unlock following a restart. Existing device-bound keys require registration again to sync. Removing a synced key revokes its school registration and deletes the synced private key and binding.
+The App uses a private CloudKit database to sync the data described above except Campus Card credentials, learning platform credentials, OTP secrets and silent sign-in keys and does not publish it to a public database. The Developer does not use a separate backend to read, centrally collect, or use this private synced data. SMS codes and CAPTCHA answers never sync. Newly registered silent sign-in keys sync independently through iCloud Keychain by default and can be switched to device-only storage. Both modes support automatic renewal after the first device unlock following a restart. Existing device-bound keys require registration again to sync. Removing a synced key revokes its school registration and deletes the synced private key and binding.
 
 You can manage the App’s iCloud access in the applicable device settings. Turning off sync may affect your experience across devices. Local features that do not require iCloud remain available.
 
@@ -108,12 +114,15 @@ When you choose to use a feature, your device may send relevant information to t
 | Service provider | Information | Purpose |
 | --- | --- | --- |
 | Relevant Wuhan University of Science and Technology systems | Campus authentication and session information, network data, queries, evaluation scores and comments | Authenticate your account, issue a Campus ID Code, retrieve academic, extracurricular, library and shuttle information, and save or submit evaluations |
+| University Campus Card system | University ID, card password, CAPTCHA, session tokens, room and meter addresses and identifiers | Sign in, renew access, check card and dorm electricity balances and set the default meter after confirmation |
 | Chaoxing | Campus single sign-on result, Chaoxing session cookies, course and task queries. The campus password is submitted to the university sign-in service. | Retrieve course assignments, AI practice and exams |
 | PTA | Separate account, password and session cookies. Verification is available on the official site. Saved renewal passwords can sync as described in Section 3. Web sign-in saves only the session. Account and session sync is optional. Problem sets are encrypted and cached locally only. | Retrieve Wuhan University of Science and Technology problem sets |
 | Educg | Separate account, password, verification code and session cookies. The App reads the CAPTCHA on device and does not save the code. Automatic sign-in saves your password in Keychain. The session and saved password may sync as described in Section 3. The encrypted task cache stays on this device. | Sign in and retrieve homepage tasks |
 | SFLEP WE Learn | SFLEP email or phone number, separate password and any required verification codes, or the Apple authorization result. Pending tasks are encrypted and cached on this device. Sessions are saved in Keychain. Local automatic sign-in and password sync have separate controls. | Sign in and retrieve pending tasks |
 | Zhihuishu | Student ID, campus authentication result and session data. With your permission, the app can use campus single sign-on for automatic sign-in. Sign out of Zhihuishu to revoke permission. | Sign in and retrieve course assignments and exams |
 | Pangguai Life (胖乖生活, IoT device service) | Mobile phone number, verification codes, sign-in credentials, order and device information | Query, start, and settle drinking water, laundry, and shower devices |
+| UJing | Phone number, SMS code, random device identifier, sign-in credential, search coordinates, store ID, personal orders and device information | Scan washer codes, look up programs, place orders and verify payment. The QR content is sent to UJing and is not stored in the device list. After a successful scan, the washer ID, store name and machine number are automatically saved locally. These details and your optional note can sync under IoT Device Accounts. When you confirm Bluetooth start, the app matches the washer locally and sends its identifier and status data to UJing for start commands. Find nearby laundry rooms, availability, order history and wash progress. Credentials are encrypted locally and can sync in encrypted form under IoT Device Accounts. Phone numbers and SMS codes are neither stored nor synced by the app. |
+| Alipay SDK (iOS) | Signed payment order, device and network information, payment result | Open the Alipay cashier when you confirm payment. FiveEggs does not receive your payment password. |
 | Apple or the applicable regional iCloud service operator | App data enabled for sync and technical information necessary to provide the service | Cloud storage and cross-device sync |
 
 See the [Chaoxing privacy policy](https://homewh.chaoxing.com/html/agree/privacyPolicy.html), [Zhihuishu privacy policy](https://login.zhihuishu.com/privacyPolicy) and [SFLEP WE privacy rules](https://qr.sflep.com/privacy.html). For other services, check the privacy notices in the official apps or websites of [PTA](https://pintia.cn/), [Educg](https://www.educg.net/) or [Pangguai Life](https://www.qiekj.com/).

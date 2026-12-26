@@ -4,6 +4,7 @@ import WUSTFoundation
 struct EvaluationTool: View {
     let source: EvaluationSource
     @State private var batches: [EvaluationBatch]?
+    @State private var coursesByBatch: [UUID: [EvaluationCourse]] = [:]
     @State private var loading = false
     @State private var issue: Error?
     @Environment(\.toolReauthenticate) private var reauthenticate
@@ -13,7 +14,7 @@ struct EvaluationTool: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(batches ?? []) { batch in
                     NavigationLink {
-                        EvaluationCourses(source: source, batch: batch)
+                        EvaluationCourses(source: source, batch: batch, courses: $coursesByBatch[batch.id])
                     } label: {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
@@ -30,7 +31,16 @@ struct EvaluationTool: View {
                                 } else { Text("暂未开放").font(.caption) }
                             }
                             Text(batch.name).font(.title3.bold())
-                            Text(batch.category).font(.subheadline).foregroundStyle(.secondary)
+                            HStack {
+                                Text(batch.category).foregroundStyle(.secondary)
+                                if let courses = coursesByBatch[batch.id], !courses.isEmpty,
+                                   courses.allSatisfy(\.submitted) {
+                                    Spacer()
+                                    Label("已完成", systemImage: "checkmark.circle.fill")
+                                        .foregroundStyle(.tint)
+                                }
+                            }
+                            .font(.subheadline)
                             Divider()
                             Text(verbatim: "\(batch.start) – \(batch.end)")
                                 .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
@@ -41,6 +51,12 @@ struct EvaluationTool: View {
                     .buttonStyle(.plain)
                     .disabled(!batch.available)
                     .accessibilityIdentifier("evaluation.batch")
+                    .task(id: batch.id) {
+                        guard batch.available, coursesByBatch[batch.id] == nil else { return }
+                        let courses = try? await source.loadCourses(batch)
+                        guard !Task.isCancelled, coursesByBatch[batch.id] == nil else { return }
+                        coursesByBatch[batch.id] = courses
+                    }
                 }
                 if loading && batches == nil { ProgressView().frame(maxWidth: .infinity) }
                 else if let issue {
@@ -73,14 +89,20 @@ struct EvaluationTool: View {
 
     private func load(manual: Bool = false) async {
         guard !loading else { return }
+        if !manual, case .school(let campus) = source, let cached = campus.evaluationBatches {
+            batches = cached
+            return
+        }
         loading = true
         defer { loading = false }
         do {
-            batches = try await CampusSession.$isManualRefresh.withValue(manual) {
+            let refreshed = try await CampusSession.$isManualRefresh.withValue(manual) {
                 try await EvaluationDiagnostics.trace(.batches, demo: source.simulated) {
                     try await source.batches()
                 }
             }
+            coursesByBatch.removeAll()
+            batches = refreshed
             issue = nil
         } catch {
             batches = nil
@@ -89,10 +111,21 @@ struct EvaluationTool: View {
     }
 }
 
+private extension EvaluationSource {
+    func loadCourses(_ batch: EvaluationBatch, manual: Bool = false,
+                     step: EvaluationDiagnostics.Step = .courses, id: UUID = UUID()) async throws -> [EvaluationCourse] {
+        try await CampusSession.$isManualRefresh.withValue(manual) {
+            try await EvaluationDiagnostics.trace(step, demo: simulated, id: id) {
+                try await courses(batch)
+            }
+        }
+    }
+}
+
 private struct EvaluationCourses: View {
     let source: EvaluationSource
     let batch: EvaluationBatch
-    @State private var courses: [EvaluationCourse]?
+    @Binding var courses: [EvaluationCourse]?
     @State private var sheet: EvaluationSheet?
     @State private var busy = false
     @State private var spinner: UUID?
@@ -162,11 +195,7 @@ private struct EvaluationCourses: View {
         issue = nil
         defer { busy = false }
         do {
-            courses = try await CampusSession.$isManualRefresh.withValue(manual) {
-                try await EvaluationDiagnostics.trace(step, demo: source.simulated, id: id) {
-                    try await source.courses(batch)
-                }
-            }
+            courses = try await source.loadCourses(batch, manual: manual, step: step, id: id)
             issue = nil
         } catch {
             courses = nil

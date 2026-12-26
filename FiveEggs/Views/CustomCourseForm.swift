@@ -416,10 +416,12 @@ struct CustomCourseForm: View {
         )
         do {
             try save(meeting)
+            AppDebug.log("customCourse.saved")
             hasUnsavedInput = false
             close()
         } catch {
             saveFailed = true
+            AppDebug.log("customCourse.failed type=\(type(of: error))")
         }
     }
 

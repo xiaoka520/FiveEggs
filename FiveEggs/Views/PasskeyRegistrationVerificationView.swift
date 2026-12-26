@@ -97,7 +97,7 @@ struct PasskeyRegistrationVerificationView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        ContentSizedSheet {
             ScrollView {
                 verificationContent
             }

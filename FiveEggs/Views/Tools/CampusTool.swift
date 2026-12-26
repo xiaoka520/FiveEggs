@@ -3,7 +3,7 @@ import SwiftUI
 /// These identifiers are also the values pushed by the tools navigation stack.
 enum CampusTool: String, CaseIterable, Identifiable {
     case grades, exams, credits, training, secondClass, evaluation, chaoxing, zhihuishu, weLearn, educg, pta
-    case shuttle, library, notices, laundry
+    case shuttle, library, laundry, campusCard, notices
 
     var id: Self { self }
 
@@ -23,7 +23,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
         switch self {
         case .grades, .exams, .credits, .training, .secondClass, .evaluation, .chaoxing, .zhihuishu, .weLearn, .educg, .pta: .academics
         case .shuttle, .library: .services
-        case .notices, .laundry: .life
+        case .laundry, .campusCard, .notices: .life
         }
     }
 
@@ -58,6 +58,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
         case .shuttle: "校车时刻"
         case .notices: "学校通知"
         case .laundry: "饮水洗衣"
+        case .campusCard: "一卡通"
         }
     }
 
@@ -73,6 +74,7 @@ enum CampusTool: String, CaseIterable, Identifiable {
         case .shuttle: return ["校车"]
         case .notices: return ["通知"]
         case .laundry: return ["洗衣机", "饮水", "洗衣"]
+        case .campusCard: return ["校园卡余额", "宿舍电费", "电费"]
         default: return []
         }
     }

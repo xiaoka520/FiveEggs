@@ -56,8 +56,11 @@ final class ZhihuishuSession {
                 self.savedSnapshot = nil
                 clearTasks()
             }
-            if client == nil, try store.snapshot() != nil || allowsAutomaticLogin { start() }
-        } catch { storageFailure = true }
+            if client == nil { start() }
+        } catch {
+            LearningLoginRetry.log("zhihuishu", "storageReadFailed", error: error)
+            start()
+        }
     }
 
     // The remote device owns the Keychain change. Discard only this process's state.
@@ -118,7 +121,7 @@ final class ZhihuishuSession {
 
     private func automaticLogin() async throws -> ZhihuishuSchoolSession? {
         try Task.checkCancellation()
-        guard allowsAutomaticLogin else {
+        guard try await loginRetry.readWithRetry({ try store.access.permission() }) == true else {
             LearningLoginRetry.log("zhihuishu", "consentMissing")
             return nil
         }
@@ -139,14 +142,14 @@ final class ZhihuishuSession {
             return nil
         }
         try Task.checkCancellation()
-        guard allowsAutomaticLogin else { return nil }
+        guard try await loginRetry.readWithRetry({ try store.access.permission() }) == true else { return nil }
         return candidate
     }
 
     private func saveSession(_ candidate: ZhihuishuSchoolSession, renewing: Bool) async throws {
         let snapshot = try await candidate.sessionSnapshot()
         try Task.checkCancellation()
-        if try store.access.isRevoked() {
+        if try await loginRetry.readWithRetry({ try store.access.isRevoked() }) {
             resetAfterRevocation()
             return
         }
@@ -189,20 +192,30 @@ final class ZhihuishuSession {
                 }
             }
             do {
-                if try store.access.isRevoked() {
-                    resetAfterRevocation()
-                    return
-                }
-                if sync.enabled, let savedSnapshot, try !store.matches(savedSnapshot) {
+                try store.access.migrateLegacyConsent()
+                if sync.enabled, let savedSnapshot,
+                   try await loginRetry.readWithRetry({ try store.matches(savedSnapshot) }) == false {
                     client = nil
                     self.savedSnapshot = nil
                 }
-                if client == nil, let snapshot = try store.snapshot(), snapshot.studentID == studentID {
+                // Re-read both items together: a session may arrive before its cloud grant.
+                let state = try await loginRetry.readWithRetry(
+                    pending: { $0.permission == nil && $0.snapshot == nil && client == nil }
+                ) { () -> (permission: Bool?, snapshot: ZhihuishuSessionSnapshot?) in
+                    let permission = try store.access.permission()
+                    if sync.syncsRenewal && permission == false { return (false, nil) }
+                    return (permission, client == nil ? try store.snapshot() : nil)
+                }
+                if sync.syncsRenewal, state.permission == false {
+                    resetAfterRevocation()
+                    return
+                }
+                if let snapshot = state.snapshot, snapshot.studentID == studentID {
                     savedSnapshot = snapshot
                     LearningLoginRetry.log("zhihuishu", "snapshotRestoreStarted")
                     let restored = try await WUSTLoginClient.restoreZhihuishuSession(snapshot, studentID: studentID)
                     try Task.checkCancellation()
-                    if try store.access.isRevoked() {
+                    if try await loginRetry.readWithRetry({ try store.access.isRevoked() }) {
                         resetAfterRevocation()
                         return
                     }

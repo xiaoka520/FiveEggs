@@ -35,6 +35,7 @@ enum AppTheme: String, CaseIterable {
 }
 
 struct SettingView: View {
+    @State private var showsDiagnostics = AppDebug.enabled
     @Binding var theme: AppTheme
     var cache: CampusCache? = nil
     var studentID: String? = nil
@@ -306,6 +307,22 @@ struct SettingView: View {
                     }
                 }
             }
+
+            if showsDiagnostics {
+                Section {
+                    NavigationLink {
+                        DiagnosticsLogView.appLogs
+                    } label: {
+                        Label("诊断日志", systemImage: "doc.text.magnifyingglass")
+                    }
+                } footer: {
+                    Text("仅保留本次运行最近 1,000 条日志。分享前请检查内容。")
+                }
+            }
+        }
+        .task {
+            await AppDebug.waitForVerification()
+            showsDiagnostics = AppDebug.enabled
         }
         .task(id: CredentialRefresh(studentID: studentID, revision: credentialRevision, phase: scenePhase)) {
             if scenePhase == .active { await refreshCredentialAvailability() }
@@ -338,6 +355,7 @@ struct SettingView: View {
             learningLogin = nil
         }
         .navigationTitle("设置")
+        .onAppear { AppDebug.log("screen.open 设置") }
     }
 }
 
@@ -364,6 +382,7 @@ private struct PalettePresetList: View {
         .fiveEggsGroupedList()
         .desktopToolWidth()
         .navigationTitle("双色预设")
+        .onAppear { AppDebug.log("screen.open 双色预设") }
         .fiveEggsInlineTitle()
     }
 }
@@ -480,6 +499,7 @@ struct CacheSettingsView: View {
         }
         .fiveEggsSettingsForm()
         .navigationTitle("缓存设置")
+        .onAppear { AppDebug.log("screen.open 缓存设置") }
         .fiveEggsInlineTitle()
     }
 }
@@ -499,6 +519,7 @@ struct NetworkSettingsView: View {
         }
         .fiveEggsSettingsForm()
         .navigationTitle("网络设置")
+        .onAppear { AppDebug.log("screen.open 网络设置") }
         .fiveEggsInlineTitle()
     }
 }

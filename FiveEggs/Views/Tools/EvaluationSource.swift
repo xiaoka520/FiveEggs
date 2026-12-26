@@ -67,6 +67,22 @@ enum EvaluationReceipt: Equatable {
     }
 }
 
+extension CampusSession {
+    var hasOpenEvaluation: Bool {
+        evaluationBatches?.contains(where: \.available) == true
+    }
+
+    func checkEvaluations() async {
+        guard !checkingEvaluations, evaluationCheckedAt.map({ Date.now.timeIntervalSince($0) >= 900 }) ?? true else { return }
+        checkingEvaluations = true
+        defer { checkingEvaluations = false }
+        // Only a successful response changes the last known availability.
+        _ = try? await EvaluationDiagnostics.trace(.batches, demo: false) {
+            try await EvaluationSource.school(self).batches()
+        }
+    }
+}
+
 @MainActor
 enum EvaluationSource {
     case school(CampusSession)
@@ -81,8 +97,12 @@ enum EvaluationSource {
             let items = try await campus.request(replay: .readOnly) { client in
                 try await EvaluationDiagnostics.clientCall { try await client.fetchTeachingEvaluationBatches() }
             }
-            return items.map { EvaluationBatch(name: $0.name, term: $0.term, category: $0.category,
+            let batches = items.map { EvaluationBatch(name: $0.name, term: $0.term, category: $0.category,
                                                start: $0.startDate, end: $0.endDate, original: $0) }
+            try Task.checkCancellation()
+            campus.evaluationBatches = batches
+            campus.evaluationCheckedAt = .now
+            return batches
         }
     }
 
