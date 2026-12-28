@@ -8,6 +8,7 @@ import WUSTFoundation
 
 @MainActor
 struct LoginView: View {
+    @Environment(\.destructiveForeground) private var destructiveForeground
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var modelContext
@@ -62,9 +63,6 @@ struct LoginView: View {
     @State private var agreementPage: AgreementPage?
     @State private var showsPasswordRecovery = false
     @State private var showsNetworkSettings = false
-    @State private var diagnosticsEnabled = AppDebug.enabled
-    @State private var showsDiagnostics = false
-
     private enum AgreementPage: String, Identifiable {
         case terms, privacy
 
@@ -107,12 +105,22 @@ struct LoginView: View {
         let studentID: String
     }
 
+    private static func accountDigits(_ value: String) -> String {
+        value.filter { "0123456789".contains($0) }
+    }
+
+    // Never turn an old, nonnumeric account into a different account during autofill.
+    private static func restoredAccount(_ value: String) -> String {
+        let id = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return accountDigits(id) == id ? id : ""
+    }
+
     private var trimmedStudentID: String {
-        studentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.restoredAccount(studentID)
     }
 
     private var trimmedPhoneNumber: String {
-        phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.restoredAccount(phoneNumber)
     }
 
     private var webLoginStudentID: String? {
@@ -202,7 +210,7 @@ struct LoginView: View {
                 resetSMSLogin()
                 coordinator.pending = nil
                 loginOrder = .studentID
-                studentID = account
+                studentID = Self.restoredAccount(account)
                 password = ""
                 showsPassword = false
                 loginError = nil
@@ -222,18 +230,8 @@ struct LoginView: View {
                 }
             }
         }
-        .sheet(isPresented: $showsDiagnostics) {
-            NavigationStack {
-                DiagnosticsLogView.appLogs
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("完成") { showsDiagnostics = false }
-                        }
-                    }
-            }
-        }
         .sheet(item: $agreementPage) { page in
-            NavigationStack {
+            ContentSizedSheet {
                 Group {
                     switch page {
                     case .terms: TermsView()
@@ -254,10 +252,6 @@ struct LoginView: View {
             newValue != nil
         }
         #endif
-        .task {
-            await AppDebug.waitForVerification()
-            diagnosticsEnabled = AppDebug.enabled
-        }
         .task(id: passkeyLookupAccount) { [account = passkeyLookupAccount] in
             guard !Task.isCancelled, account == passkeyLookupAccount else { return }
             refreshSilentPasskey(for: account)
@@ -284,14 +278,21 @@ struct LoginView: View {
                 phoneNumber = studentID
             }
         }
-        .onChange(of: studentID) { _, _ in coordinator.pending = nil }
-        .onChange(of: trimmedPhoneNumber) { _, _ in
+        .onChange(of: studentID) { old, value in
+            let digits = Self.accountDigits(value)
+            if value != digits { studentID = digits }
+            if Self.accountDigits(old) != digits { coordinator.pending = nil }
+        }
+        .onChange(of: phoneNumber) { old, value in
+            let digits = Self.accountDigits(value)
+            if value != digits { phoneNumber = digits }
+            guard Self.accountDigits(old) != digits else { return }
             coordinator.pending = nil
             resetSMSLogin()
         }
         .onAppear {
             if studentID.isEmpty, let account = savedAccounts.first {
-                studentID = account.studentID
+                studentID = Self.restoredAccount(account.studentID)
             }
         }
     }
@@ -307,9 +308,6 @@ struct LoginView: View {
         return layout {
             helpButton("忘记密码", presenting: $showsPasswordRecovery)
             helpButton("网络设置", presenting: $showsNetworkSettings)
-            if diagnosticsEnabled {
-                helpButton("诊断日志", presenting: $showsDiagnostics)
-            }
         }
         .font(.footnote)
         .disabled(isSigningIn || isSendingCode)
@@ -431,12 +429,32 @@ struct LoginView: View {
 
     private var formCard: some View {
         VStack(spacing: 12) {
-            Picker(LocalizedStringResource("登录方式"), selection: $loginOrder) {
-                ForEach(LoginMethod.allCases, id: \.self) { method in
-                    Text(method.title).tag(method)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    ForEach(LoginMethod.allCases, id: \.self) { method in
+                        Button {
+                            loginOrder = method
+                        } label: {
+                            HStack {
+                                Text(method.title)
+                                Spacer()
+                                if loginOrder == method {
+                                    Image(systemName: "checkmark").accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityAddTraits(loginOrder == method ? .isSelected : [])
+                    }
+                } else {
+                    Picker(LocalizedStringResource("登录方式"), selection: $loginOrder) {
+                        ForEach(LoginMethod.allCases, id: \.self) { method in
+                            Text(method.title).tag(method)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 }
             }
-            .pickerStyle(.segmented)
             .disabled(isSigningIn)
             .padding(.bottom, 4)
 
@@ -453,14 +471,24 @@ struct LoginView: View {
     @ViewBuilder
     private var studentIDFields: some View {
         LoginInputRow(systemImage: "person.fill", isFocused: focusedField == .studentID) {
-            TextField("学号", text: $studentID)
-                .accessibilityIdentifier("login.studentID")
-                .textContentType(.username)
-                .fiveEggsNoCapitalization()
-                .autocorrectionDisabled()
-                .submitLabel(.next)
-                .focused($focusedField, equals: .studentID)
-                .onSubmit { focusedField = .password }
+            Group {
+                let field = TextField("学号", text: $studentID)
+                if typeSize.isAccessibilitySize {
+                    field.font(.body.monospacedDigit()).minimumScaleFactor(0.55)
+                } else {
+                    field
+                }
+            }
+            .accessibilityIdentifier("login.studentID")
+            #if !os(macOS)
+            .keyboardType(.asciiCapableNumberPad)
+            #endif
+            .textContentType(.username)
+            .fiveEggsNoCapitalization()
+            .autocorrectionDisabled()
+            .submitLabel(.next)
+            .focused($focusedField, equals: .studentID)
+            .onSubmit { focusedField = .password }
         }
 
         LoginInputRow(systemImage: "lock.fill", isFocused: focusedField == .password) {
@@ -514,6 +542,9 @@ struct LoginView: View {
         ) {
             TextField("学号/手机号", text: $phoneNumber)
                 .accessibilityInputLabels([Text("学号/手机号"), Text("手机号"), Text("学号")])
+                #if !os(macOS)
+                .keyboardType(.asciiCapableNumberPad)
+                #endif
                 .textContentType(.telephoneNumber)
                 .fiveEggsNoCapitalization()
                 .autocorrectionDisabled()
@@ -582,7 +613,7 @@ struct LoginView: View {
     private func errorBanner(_ message: LocalizedStringKey) -> some View {
         Label(message, systemImage: "exclamationmark.circle.fill")
             .font(.footnote.weight(.medium))
-            .foregroundStyle(.red)
+            .foregroundStyle(destructiveForeground)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -844,7 +875,7 @@ private extension LoginView {
             loginError = "学校认证已完成，教务系统暂不可用。恢复后可重试读取账号，无需重新验证。"
         case .passwordRequired(let id):
             LoginDiagnostics.event("passwordRequired")
-            studentID = id
+            studentID = Self.restoredAccount(id)
             password = ""
             loginOrder = .studentID
             loginError = "请先用学号和密码登录"
@@ -932,10 +963,11 @@ private struct OfficialTeachingLoginSheet: View {
     let verify: (WKWebView) async -> Void
 
     @State private var browser = WebKitBrowserOwner()
+    @Environment(\.destructiveForeground) private var destructiveForeground
     @State private var isCheckingWebLogin = false
 
     var body: some View {
-        NavigationStack {
+        ViewportNavigationSheet {
             VStack(spacing: 8) {
                 Text("在学校页面完成登录，进入教务系统后点「验证登录」。")
                     .font(.footnote)
@@ -945,7 +977,7 @@ private struct OfficialTeachingLoginSheet: View {
                 if let loginError {
                     Label(loginError, systemImage: "exclamationmark.circle.fill")
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(destructiveForeground)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
@@ -1004,6 +1036,7 @@ struct LoginInputRow<Field: View, Accessory: View>: View {
     private let field: Field
     private let accessory: Accessory
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 22
 
     init(
@@ -1022,8 +1055,9 @@ struct LoginInputRow<Field: View, Accessory: View>: View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.body.weight(.medium))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .foregroundStyle(isFocused ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .frame(width: iconWidth)
+                .frame(width: typeSize.isAccessibilitySize ? min(iconWidth, 32) : iconWidth)
                 .accessibilityHidden(true)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 // 动画只挂在图标上，不再包住整行的位置和尺寸
@@ -1138,7 +1172,7 @@ private struct LoginBrandMark: View {
 
 
 private struct ReviewDemoView: View {
-    static let username = "fiveeggs-review"
+    static let username = "0000000000"
     static let password = "FiveEggsReview2026"
 
     @Environment(\.dismiss) private var dismiss

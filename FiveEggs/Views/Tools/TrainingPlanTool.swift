@@ -232,25 +232,17 @@ private struct TrainingPlanDocumentLoader: View {
     @State private var document: TrainingPlanDocumentModel?
 
     var body: some View {
-        Group {
-            if let document {
-                PlanDocument(model: document, scrollTarget: $scrollTarget)
-            } else {
-                ProgressView("正在整理培养方案")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 40)
+        PlanDocument(title: plan.title, model: document, scrollTarget: $scrollTarget)
+            .task(id: LoadKey(plan: plan, revision: revision)) {
+                let plan = plan
+                // 保持旧文档直到新文档在后台准备好；新文档在 actor 上整体替换，
+                // 不把正在阅读的页面闪回 loading。
+                let model = await Task.detached(priority: .userInitiated) {
+                    TrainingPlanDocumentModel(plan: plan)
+                }.value
+                guard !Task.isCancelled else { return }
+                document = model
             }
-        }
-        .task(id: LoadKey(plan: plan, revision: revision)) {
-            let plan = plan
-            // 保持旧文档直到新文档在后台准备好；新文档在 actor 上整体替换，
-            // 不把正在阅读的页面闪回 loading。
-            let model = await Task.detached(priority: .userInitiated) {
-                TrainingPlanDocumentModel(plan: plan)
-            }.value
-            guard !Task.isCancelled else { return }
-            document = model
-        }
     }
 
     private struct LoadKey: Equatable {
@@ -267,34 +259,37 @@ private struct TrainingPlanDocumentLoader: View {
 
 private struct PlanDocument: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let model: TrainingPlanDocumentModel
+    let title: String
+    let model: TrainingPlanDocumentModel?
     @Binding var scrollTarget: Int?
 
     var body: some View {
         // 只构建当前可见的文档块；目录跳转由 scrollPosition 定位，目标进入视口时再实例化。
         LazyVStack(alignment: .leading, spacing: 0) {
             PlanTitlePage(
-                title: model.title,
-                sectionCount: model.sectionCount,
-                tableCount: model.tableCount,
-                readingMinutes: model.readingMinutes
+                title: title,
+                sectionCount: model?.sectionCount,
+                tableCount: model?.tableCount,
+                readingMinutes: model?.readingMinutes
             )
-            if !model.outline.isEmpty {
+            if let model, !model.outline.isEmpty {
                 PlanContentsCard(outline: model.outline, collapsed: model.collapsedOutline) { index in
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { scrollTarget = index }
                 }
                 .padding(.top, 20)
                 .padding(.bottom, 8)
             }
-            ForEach(model.blocks.indices, id: \.self) { index in
-                PlanBlockView(block: model.blocks[index])
-                    .id(index)
+            if let model {
+                ForEach(model.blocks.indices, id: \.self) { index in
+                    PlanBlockView(block: model.blocks[index])
+                        .id(index)
+                }
             }
         }
         .scrollTargetLayout()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                if !model.outline.isEmpty {
+                if let model, !model.outline.isEmpty {
                     Menu {
                         ForEach(model.outline) { item in
                             Button {
@@ -315,9 +310,9 @@ private struct PlanDocument: View {
 private struct PlanTitlePage: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
-    let sectionCount: Int
-    let tableCount: Int
-    let readingMinutes: Int
+    let sectionCount: Int?
+    let tableCount: Int?
+    let readingMinutes: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -332,8 +327,8 @@ private struct PlanTitlePage: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                 : AnyLayout(HStackLayout(spacing: 20))
             layout {
-                if sectionCount > 0 { PlanTitleFact(value: sectionCount, unit: "个小节") }
-                if tableCount > 0 { PlanTitleFact(value: tableCount, unit: "张表格") }
+                if sectionCount != 0 { PlanTitleFact(value: sectionCount, unit: "个小节") }
+                if tableCount != 0 { PlanTitleFact(value: tableCount, unit: "张表格") }
                 PlanTitleFact(value: readingMinutes, unit: "分钟读完", prefix: "约")
             }
         }
@@ -343,7 +338,7 @@ private struct PlanTitlePage: View {
 }
 
 private struct PlanTitleFact: View {
-    let value: Int
+    let value: Int?
     let unit: LocalizedStringKey
     var prefix: LocalizedStringKey? = nil
 
@@ -352,9 +347,8 @@ private struct PlanTitleFact: View {
             if let prefix {
                 Text(prefix).font(.caption).foregroundStyle(.secondary)
             }
-            Text("\(value)")
+            Text(value.map(String.init) ?? "—").rollingValue()
                 .font(.system(.title3, design: .rounded).weight(.bold))
-                .monospacedDigit()
             Text(unit)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -379,9 +373,8 @@ private struct PlanContentsCard: View {
                 Text("目录")
                     .font(.headline)
                 Spacer()
-                Text("\(outline.count) 项")
+                Text("\(outline.count) 项").rollingValue()
                     .font(.subheadline)
-                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             .padding(.bottom, 6)
@@ -532,9 +525,8 @@ private struct PlanTableCard: View {
                     .font(.body.weight(.semibold))
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
-                Text("\(model.rowCount) 行 × \(model.columnCount) 列")
+                Text("\(model.rowCount) 行 × \(model.columnCount) 列").rollingValue()
                     .font(.caption)
-                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)

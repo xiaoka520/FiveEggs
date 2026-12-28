@@ -110,10 +110,15 @@ final class LaundrySession {
     }
 
     func restore() {
-        if let state = try? ujingStore.read(),
-           state.modifiedAt != ujingModifiedAt || (state.credential == nil) != (ujingCredential == nil) {
-            ujingCredential = state.credential
-            ujingModifiedAt = state.modifiedAt
+        do {
+            if let state = try ujingStore.read(),
+               state.modifiedAt != ujingModifiedAt || (state.credential == nil) != (ujingCredential == nil) {
+                ujingCredential = state.credential
+                ujingModifiedAt = state.modifiedAt
+                LaundryDiagnostics.ujing(state.credential == nil ? "restore signedOut" : "restore signedIn")
+            }
+        } catch {
+            LaundryDiagnostics.ujingFailure("restore", error)
         }
         do {
             if let state = try pangguaiStore.read() {
@@ -133,13 +138,19 @@ final class LaundrySession {
     }
 
     private func storeUJing(_ value: UJingCredential?, modifiedAt: Date) throws {
-        try ujingStore.write(value, modifiedAt: modifiedAt)
+        do {
+            try ujingStore.write(value, modifiedAt: modifiedAt)
+        } catch {
+            LaundryDiagnostics.ujingFailure("credentialWrite", error)
+            throw error
+        }
         ujingCredential = value
         ujingModifiedAt = modifiedAt
     }
 
     func setUJingCredential(_ value: UJingCredential?) throws {
         try storeUJing(value, modifiedAt: max(.now, ujingModifiedAt.addingTimeInterval(0.001)))
+        LaundryDiagnostics.ujing(value == nil ? "signOut" : "credentialSaved")
         onCredentialChange()
     }
 
@@ -147,17 +158,22 @@ final class LaundrySession {
         guard modifiedAt > ujingModifiedAt ||
                 (modifiedAt == ujingModifiedAt && value == nil && ujingCredential != nil) else { return }
         try storeUJing(value, modifiedAt: modifiedAt)
+        LaundryDiagnostics.ujing(value == nil ? "cloud signedOut" : "cloud restored")
     }
 
-    func authorizedUJing<T>(_ operation: (UJingCredential) async throws -> T) async throws -> T {
-        guard let ujingCredential else { throw UJingError.loginRequired }
+    func authorizedUJing<T>(_ step: StaticString, _ operation: (UJingCredential) async throws -> T) async throws -> T {
+        guard let ujingCredential else {
+            LaundryDiagnostics.ujingFailure(step, UJingError.loginRequired)
+            throw UJingError.loginRequired
+        }
         let version = ujingModifiedAt
         do {
-            return try await operation(ujingCredential)
+            return try await LaundryDiagnostics.ujingRequest(step) { try await operation(ujingCredential) }
         } catch UJingError.loginRequired {
             // An expired session must not revoke a newer login on another device.
             if !Task.isCancelled, version == ujingModifiedAt, self.ujingCredential != nil {
                 try storeUJing(nil, modifiedAt: version)
+                LaundryDiagnostics.ujing("credentialExpired")
                 onCredentialChange()
             }
             throw UJingError.loginRequired
@@ -220,7 +236,7 @@ final class LaundrySession {
         ujingRequest = request
         defer { if ujingRequest == request { ujingRequest = nil } }
         do {
-            let orders = try await authorizedUJing { try await ujingOrders.fetchRunningOrders(credential: $0) }
+            let orders = try await authorizedUJing("runningOrders") { try await ujingOrders.fetchRunningOrders(credential: $0) }
             guard !Task.isCancelled, ujingRequest == request else { return }
             ujingRunning = orders
             ujingOrderError = false

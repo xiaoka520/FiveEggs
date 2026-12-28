@@ -129,9 +129,27 @@ struct AccessibleDetailLayout: ViewModifier {
     }
 }
 
-/// 用于根内容是单个 ScrollView、Form 或 List 的短表单弹窗。
+extension View {
+    /// 网页和相机没有固有内容高度，交给系统按当前窗口和键盘调整可用视口。
+    @ViewBuilder
+    func viewportSheet() -> some View {
+        #if os(iOS)
+        presentationSizing(.page)
+        #else
+        self
+        #endif
+    }
+}
+
+struct ViewportNavigationSheet<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        NavigationStack { content() }.viewportSheet()
+    }
+}
+
+/// 内容根节点为单个 ScrollView、Form 或 List 的底部弹窗。
 struct ContentSizedSheet<Content: View>: View {
-    var maximumHeight: CGFloat? = nil
     var resizeAnimation: Animation? = nil
     @ViewBuilder let content: () -> Content
     #if os(iOS)
@@ -145,8 +163,7 @@ struct ContentSizedSheet<Content: View>: View {
                 // 顶部包含导航栏，底部键盘和安全区由系统处理。
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     ceil(geometry.contentSize.height + geometry.contentInsets.top)
-                } action: { _, measured in
-                    let target = min(measured, maximumHeight ?? measured)
+                } action: { _, target in
                     guard target > 0, height != target else { return }
                     if let resizeAnimation, height != nil {
                         withAnimation(resizeAnimation) { height = target }

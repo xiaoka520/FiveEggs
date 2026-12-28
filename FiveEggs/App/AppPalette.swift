@@ -139,6 +139,11 @@ enum AppPalette: String, CaseIterable {
 
 extension EnvironmentValues {
     @Entry var appPalette: AppPalette = .single
+
+    var destructiveForeground: Color {
+        guard colorSchemeContrast == .increased else { return .red }
+        return colorScheme == .dark ? Color(red: 1, green: 0.52, blue: 0.5) : Color(red: 0.69, green: 0.08, blue: 0.09)
+    }
 }
 
 struct AppPaletteBackground: ShapeStyle {

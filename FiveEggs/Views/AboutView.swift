@@ -490,14 +490,21 @@ struct SpinningAppIcon: View {
     @GestureState private var isDragging = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let artwork: Image? = loadArtwork()
+    #if DEBUG
+    @State private var effect = IconSpinEffect.peek
+    @State private var pickingEffect = false
+    @State private var replay = 0
+    #else
+    private let effect = IconSpinEffect.peek
+    #endif
     private static let tapSpeed = 900.0   // 度/秒
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || !motion.isCoasting)) { timeline in
-            AppIcon3D(artwork: Self.artwork, size: size, yaw: motion.yaw, pitch: motion.pitch)
+        TimelineView(.animation(paused: reduceMotion || !motion.isAnimating)) { timeline in
+            AppIcon3D(size: size, yaw: motion.yaw, pitch: motion.pitch,
+                      effect: effect, burst: reduceMotion ? nil : motion.burst)
                 .onChange(of: timeline.date) { _, now in
-                    motion.step(to: now)
+                    motion.step(to: now, effect: effect)
                 }
         }
         .frame(width: size, height: size)
@@ -511,6 +518,25 @@ struct SpinningAppIcon: View {
             motion.spin(by: location.x < center ? -Self.tapSpeed : Self.tapSpeed)
         }
         .gesture(drag)
+        #if DEBUG
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.5, maximumDistance: 5)
+            .onEnded { _ in pickingEffect = true })
+        .confirmationDialog("试试旋转特效", isPresented: $pickingEffect, titleVisibility: .visible) {
+            ForEach(IconSpinEffect.allCases, id: \.self) { candidate in
+                Button(candidate.rawValue) {
+                    effect = candidate
+                    replay += 1
+                }
+            }
+        }
+        .task(id: replay) {
+            guard replay > 0 else { return }
+            // 等待菜单收起，避免遮住演示的前半段。
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, !reduceMotion, !isDragging else { return }
+            motion.previewEffect()
+        }
+        #endif
         .allowsHitTesting(!reduceMotion)
         .onChange(of: reduceMotion) { _, reduced in
             if reduced { motion = IconMotion() }
@@ -532,57 +558,27 @@ struct SpinningAppIcon: View {
             .onEnded { motion.dragEnded(velocity: $0.velocity) }
     }
 
-    /// 第一次出现时自己转一圈，提示它是能转的；开启“减弱动态效果”时不转
+    /// 第一次出现时轻轻偏转再回正，提示它是能转的；开启“减弱动态效果”时不转
     private func playIntro() async {
         guard !motion.hasPlayedIntro else { return }
         motion.hasPlayedIntro = true
         guard !reduceMotion else { return }
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled else { return }
-        motion.spin(by: 760)
+        guard !motion.isCoasting else { return }
+        motion.spin(by: 443)  // 按当前阻尼，峰值约 35°
     }
-
-    /// 优先用资源目录里名为 AppIconDisplay 的图（建议放一张 1024px 的图标，最清晰），
-    /// 没有的话退回系统打包进来的图标，再没有就用登录页的五颗蛋
-    private static func loadArtwork() -> Image? {
-        #if canImport(UIKit)
-        if let image = UIImage(named: "AppIconDisplay") ?? bundledIcon() {
-            return Image(uiImage: image)
-        }
-        return nil
-        #elseif canImport(AppKit)
-        if let image = NSImage(named: "AppIconDisplay") {
-            return Image(nsImage: image)
-        }
-        return nil
-        #else
-        return nil
-        #endif
-    }
-
-    #if canImport(UIKit)
-    private static func bundledIcon() -> UIImage? {
-        guard let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any],
-              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any]
-        else { return nil }
-
-        if let name = primary["CFBundleIconName"] as? String, let image = UIImage(named: name) {
-            return image
-        }
-        if let file = (primary["CFBundleIconFiles"] as? [String])?.last {
-            return UIImage(named: file)
-        }
-        return nil
-    }
-    #endif
 }
 
-/// 有厚度的图标：同一张图沿 Z 轴叠成一摞薄片，转到侧面时就能看到边
+/// 圆角切片连接正反面，垂直的侧板填补接近 90° 时切片之间的空隙。
 private struct AppIcon3D: View {
-    let artwork: Image?
+    @Environment(\.colorScheme) private var scheme
     let size: CGFloat
     let yaw: Double     // 度
     let pitch: Double   // 度
+
+    let effect: IconSpinEffect
+    let burst: IconSpinBurst?
 
     private static let perspective: CGFloat = 0.4
 
@@ -593,45 +589,56 @@ private struct AppIcon3D: View {
     }
 
     var body: some View {
+        ZStack {
+            groundShadow(spread: abs(cos(yaw * .pi / 180)))
+            rotatingIcon.modifier(IconSpinPresentation(effect: effect, burst: burst, size: size))
+        }
+        .frame(width: size, height: size)
+    }
+
+    private var rotatingIcon: some View {
         let yawRadians = yaw * .pi / 180
         let pitchRadians = pitch * .pi / 180
         let facing = cos(yawRadians) * cos(pitchRadians)   // > 0：正面朝着屏幕外
         let glare = sin(yawRadians)
         let rotation = Self.orientation(yaw: yawRadians, pitch: pitchRadians)
 
-        ZStack {
-            groundShadow(spread: abs(cos(yawRadians)))
-                .zIndex(-1_000)
+        return ZStack {
+            if abs(glare) > 0.8 {
+                let side = Self.orientation(
+                    yaw: yawRadians - (glare > 0 ? .pi / 2 : -.pi / 2),
+                    pitch: pitchRadians
+                )
+                RoundedRectangle(cornerRadius: thickness * 0.35)
+                    .fill(edgeMaterial)
+                    .frame(width: thickness, height: size * 0.99)
+                    .frame(width: size, height: size)
+                    .rotation3DEffect(side.angle, axis: side.axis, anchorZ: -size * 0.32,
+                                      perspective: Self.perspective)
+            }
 
             ForEach(0..<layerCount, id: \.self) { index in
                 let depth = thickness * (CGFloat(index) / CGFloat(layerCount - 1) - 0.5)
-                layer(index, facing: facing, glare: glare)
-                    .rotation3DEffect(
-                        rotation.angle,
-                        axis: rotation.axis,
-                        anchorZ: -depth,
-                        perspective: Self.perspective
-                    )
-                    // 画家算法：离屏幕更近的薄片画在上面
-                    .zIndex(Double(facing >= 0 ? depth : -depth))
+                shape.fill(edgeMaterial)
+                    .rotation3DEffect(rotation.angle, axis: rotation.axis, anchorZ: -depth,
+                                      perspective: Self.perspective)
             }
+
+            let back = facing < 0
+            face(mirrored: back, facing: facing, glare: back ? -glare : glare)
+                .rotation3DEffect(rotation.angle, axis: rotation.axis,
+                                  anchorZ: (back ? 1 : -1) * thickness / 2,
+                                  perspective: Self.perspective)
+                .opacity(min(1, max(0, (abs(facing) - 0.025) / 0.06)))
         }
         .frame(width: size, height: size)
     }
 
-    @ViewBuilder
-    private func layer(_ index: Int, facing: Double, glare: Double) -> some View {
-        if index == layerCount - 1 {
-            face(mirrored: false, facing: facing, glare: glare)
-        } else if index == 0 {
-            // 背面先镜像一次，转过去以后看起来才是正的
-            face(mirrored: true, facing: facing, glare: -glare)
-        } else {
-            // 中间的薄片拼成侧边，压暗一点显得有厚度
-            artworkView
-                .overlay { Color.black.opacity(0.32) }
-                .clipShape(shape)
-        }
+    private var edgeMaterial: LinearGradient {
+        let base = scheme == .dark ? Color(white: 0.19) : Color(red: 0.13, green: 0.4, blue: 0.68)
+        return LinearGradient(colors: [scheme == .dark ? Color(white: 0.42) : .cyan, base, base,
+                                       scheme == .dark ? Color(white: 0.12) : .blue],
+                              startPoint: .top, endPoint: .bottom)
     }
 
     private func face(mirrored: Bool, facing: Double, glare: Double) -> some View {
@@ -640,29 +647,38 @@ private struct AppIcon3D: View {
             .overlay { Color.black.opacity((1 - abs(facing)) * 0.35) }   // 越侧过去越暗
             .overlay { glareView(glare) }
             .clipShape(shape)
-            .overlay { shape.strokeBorder(.white.opacity(0.2), lineWidth: 0.5) }
+            .overlay {
+                if scheme == .dark {
+                    let rim = LinearGradient(
+                        colors: [.white.opacity(0.32), .white.opacity(0.04),
+                                 .white.opacity(0.03), .white.opacity(0.22)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    shape.strokeBorder(rim, lineWidth: size * 0.007)
+                    shape.strokeBorder(rim, lineWidth: size * 0.014)
+                        .blur(radius: size * 0.012)
+                        .opacity(0.45)
+                        .clipShape(shape)
+                } else {
+                    shape.strokeBorder(.white.opacity(0.2), lineWidth: 0.5)
+                }
+            }
     }
 
     private var artworkView: some View {
-        Group {
-            if let artwork {
-                artwork
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFill()
-            } else {
-                ZStack {
-                    Color.white
-                    Image(systemName: "oval.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .foregroundStyle(.blue)
-                        .frame(height: size * 0.3)
-                        .padding(.horizontal, size * 0.12)
+        Image(scheme == .dark ? "AppIconDisplayDark" : "AppIconDisplay")
+            .resizable()
+            .interpolation(.high)
+            .scaledToFill()
+            .frame(width: size, height: size)
+            .background {
+                if scheme == .dark {
+                    LinearGradient(
+                        colors: [Color(white: 0.135), Color(white: 0.09), Color(white: 0.05)],
+                        startPoint: .top, endPoint: .bottom
+                    )
                 }
             }
-        }
-        .frame(width: size, height: size)
     }
 
     /// 转动时斜着扫过的一道高光，正对屏幕时完全隐去
@@ -677,7 +693,7 @@ private struct AppIcon3D: View {
             startPoint: UnitPoint(x: x - 0.3, y: 0),
             endPoint: UnitPoint(x: x + 0.7, y: 1)
         )
-        .opacity(min(1, abs(tilt) * 1.4))
+        .opacity(min(1, abs(tilt) * (scheme == .dark ? 0.55 : 1.4)))
         .blendMode(.plusLighter)
     }
 
@@ -715,7 +731,7 @@ private struct AppIcon3D: View {
 /// 图标的转动状态，外加一个很小的物理模型：
 /// 转得快时只受摩擦力，自由滑行；慢下来后像被磁铁吸住一样回到最近的正面，并带一点回弹。
 @Observable
-private final class IconMotion {
+final class IconMotion {
     /// 绕 Y 轴的角度（度），0 / 360 / 720… 都是正面
     private(set) var yaw: Double = 0
     /// 绕 X 轴的角度（度），只在上下拖动时轻微倾斜
@@ -726,7 +742,9 @@ private final class IconMotion {
     private(set) var landings = 0
 
     @ObservationIgnored var hasPlayedIntro = false
-    @ObservationIgnored private var yawVelocity: Double = 0     // 度/秒
+    private(set) var burst: IconSpinBurst?
+    var isAnimating: Bool { isCoasting || burst != nil }
+    @ObservationIgnored private var spinSpeed: Double = 0     // 度/秒
     @ObservationIgnored private var pitchVelocity: Double = 0   // 度/秒
     @ObservationIgnored private var lastTick: Date?
     @ObservationIgnored private var grab: Grab?
@@ -760,7 +778,8 @@ private final class IconMotion {
             // 从当前角度开始跟手，正在转的也会被一把按停
             grab = Grab(yaw: yaw, pitch: pitch, translation: translation)
             isCoasting = false
-            yawVelocity = 0
+            burst = nil
+            spinSpeed = 0
             pitchVelocity = 0
         }
         guard let grab else { return }
@@ -772,7 +791,7 @@ private final class IconMotion {
 
     func dragEnded(velocity: CGSize) {
         grab = nil
-        yawVelocity = Self.clamp(Double(velocity.width) * Tuning.degreesPerPoint, to: Tuning.maxSpeed)
+        spinSpeed = Self.clamp(Double(velocity.width) * Tuning.degreesPerPoint, to: Tuning.maxSpeed)
         pitchVelocity = Self.clamp(-Double(velocity.height) * Tuning.pitchPerPoint, to: Tuning.maxPitchSpeed)
         resume()
     }
@@ -786,19 +805,29 @@ private final class IconMotion {
 
     func spin(by speed: Double) {
         guard grab == nil else { return }
-        yawVelocity += speed
+        spinSpeed += speed
         resume()
     }
 
+    #if DEBUG
+    func previewEffect() {
+        guard grab == nil else { return }
+        spinSpeed = 2_200
+        burst = nil
+        resume()
+    }
+    #endif
+
     private func resume() {
+        if burst == nil { burst = IconSpinBurst(speed: spinSpeed) }
         lastTick = nil
         isCoasting = true
     }
 
     // MARK: 逐帧推进
 
-    func step(to now: Date) {
-        guard isCoasting else { return }
+    func step(to now: Date, effect: IconSpinEffect) {
+        guard isAnimating else { return }
         guard let last = lastTick else {
             lastTick = now
             return
@@ -806,9 +835,15 @@ private final class IconMotion {
         lastTick = now
 
         // 切到后台再回来时 dt 会很大，截断一下避免一下子跳太远
-        var remaining = min(now.timeIntervalSince(last), 1.0 / 15)
+        var remaining = min(max(0, now.timeIntervalSince(last)), 1.0 / 15)
+        if var active = burst {
+            active.progress += remaining / effect.duration
+            burst = active.progress >= 1 ? nil : active
+        }
+        // 图标先停稳时，特效仍能自然收回，落地触感只触发一次。
+        guard isCoasting else { return }
         var y = yaw, p = pitch
-        var vy = yawVelocity, vp = pitchVelocity
+        var vy = spinSpeed, vp = pitchVelocity
 
         while remaining > 0 {
             let dt = min(remaining, Tuning.substep)
@@ -838,15 +873,14 @@ private final class IconMotion {
         if settled {
             yaw = 0
             pitch = 0
-            yawVelocity = 0
+            spinSpeed = 0
             pitchVelocity = 0
-            lastTick = nil
             isCoasting = false
             landings += 1
         } else {
             yaw = y
             pitch = p
-            yawVelocity = vy
+            spinSpeed = vy
             pitchVelocity = vp
         }
     }

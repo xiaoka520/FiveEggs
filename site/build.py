@@ -59,7 +59,7 @@ def build(output):
     links = []
     for route, (filename, chinese_title, english_title) in DOCUMENTS.items():
         links.append(
-            f'<li><a href="{route}/">{chinese_title}</a> · '
+            f'<li><a href="{route}/">{chinese_title}</a> '
             f'<a href="{route}/en/" lang="en">{english_title}</a></li>'
         )
         for english, title in ((False, chinese_title), (True, english_title)):
@@ -85,7 +85,7 @@ def build(output):
             (folder / "index.html").write_text(html, encoding="utf-8")
     home = page(
         "FiveEggs", "zh-Hans", "./", "",
-        '<h1>五颗蛋 · FiveEggs</h1><ul>' + "".join(links) + '</ul>',
+        '<h1>五颗蛋 FiveEggs</h1><ul>' + "".join(links) + '</ul>',
     )
     (output / "index.html").write_text(home, encoding="utf-8")
     (output / "license.txt").write_bytes((RESOURCES / "AGPL-3.0.txt").read_bytes())

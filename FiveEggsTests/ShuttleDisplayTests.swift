@@ -12,12 +12,12 @@ struct ShuttleDisplayTests {
             trip("6:47", route: "友谊大道"),
             trip("6:47", route: "临江大道"),
             trip("8:30", origin: "洪山校区"),
-        ], notes: [" 06：47 · 青山校区 → 黄家湖校区 ", "节假日停运", "节假日停运"]))
+        ], notes: [" 06：47 · 青山校区 → 黄家湖校区 ", "节假日停运", "节假日停运", "校车 · 临时调整"]))
 
         let qingshan = try #require(timetable.directions.first { $0.id.origin == "青山校区" })
         #expect(qingshan.departures.map(\.departureTime) == ["6:47", "6:47", "12:30"])
         #expect(timetable.directions.count == 2)
-        #expect(timetable.notes == ["节假日停运"])
+        #expect(timetable.notes == ["节假日停运", "校车 · 临时调整"])
         #expect(timetable.showsSemesterNotice)
     }
 

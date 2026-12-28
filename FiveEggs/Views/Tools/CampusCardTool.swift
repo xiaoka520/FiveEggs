@@ -24,7 +24,7 @@ struct CampusCardTool: View {
                     CampusCardSummary(result: session.summary, selection: session.selection,
                                       expired: session.expired || session.restoring,
                                       canEdit: session.canEditMeters, saving: session.savingDefault, meterNotice: session.meterNotice,
-                                      load: session.locations, select: session.select)
+                                      services: session, load: session.locations, select: session.select)
                 } else {
                     Spacer()
                 }
@@ -138,8 +138,15 @@ private struct CampusCardSignIn: View {
                     }
                     LoginInputRow(systemImage: "lock.fill", isFocused: focus == .password) {
                         Group {
-                            if revealPassword { TextField("校园卡密码", text: fields.$password) }
-                            else { SecureField("校园卡密码", text: fields.$password) }
+                            if revealPassword { TextField("6 位数字校园卡密码", text: fields.$password) }
+                            else { SecureField("6 位数字校园卡密码", text: fields.$password) }
+                        }
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                        .onChange(of: fields.password) { _, value in
+                            let digits = CampusCardLogin.passwordInput(value)
+                            if digits != value { fields.password = digits }
                         }
                         .focused($focus, equals: .password)
                         .submitLabel(.go)
@@ -228,6 +235,8 @@ struct CampusCardResult {
         var estimate: Decimal?
         var error: String?
         var loading = true
+        var history: MeterHistory?
+        var hasReading: Bool { quantity != nil || balance != nil || estimate != nil || price != nil }
     }
 
     var card: Decimal?
@@ -247,16 +256,18 @@ struct CampusCardSummary<Location: ElectricityChoice>: View {
     var saving = false
     var meterNotice: String?
     var isDemo = false
+    var services: CampusCardSession?
     let load: (Location?) async throws -> [Location]
     let select: (MeterSelection<Location>, Location?) -> Void
+    @Environment(\.appPalette) private var palette
     @State private var choosing = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var hasDefault: Bool { selection.primary != nil || result.meters.first?.address != nil }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
                 balanceCard
+                if let services { CardServiceLinks(session: services).disabled(expired).id(services.generation) }
                 HStack {
                     Text("宿舍电费").font(.title3.bold())
                     Spacer()
@@ -280,6 +291,7 @@ struct CampusCardSummary<Location: ElectricityChoice>: View {
                 }
                 ForEach(result.meters.indices, id: \.self) { index in
                     MeterCard(meter: result.meters[index], isDefault: index == 0 && hasDefault)
+                        .id(result.meters[index].address)
                 }
             }
             .padding(18)
@@ -297,24 +309,36 @@ struct CampusCardSummary<Location: ElectricityChoice>: View {
         .onChange(of: expired) { if expired { choosing = false } }
     }
 
+    private var balanceGradient: LinearGradient {
+        if palette == .single {
+            return LinearGradient(colors: [Color(red: 0.02, green: 0.46, blue: 0.48),
+                                           Color(red: 0.06, green: 0.29, blue: 0.53)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+        let colors = palette.swatch
+        // Keep the white balance on the contrast-adjusted side of the gradient.
+        return LinearGradient(stops: [
+            .init(color: palette.buttonFill, location: 0),
+            .init(color: palette.buttonFill, location: 0.4),
+            .init(color: colors.dark, location: 0.72),
+            .init(color: colors.light, location: 1)
+        ], startPoint: .leading, endPoint: .trailing)
+    }
+
     private var balanceCard: some View {
         VStack(alignment: .leading, spacing: 18) {
             Label("校园卡余额", systemImage: "creditcard.fill").font(.headline)
             if result.displayedCard == nil, let cardError = result.cardError {
                 Text(cardError)
             } else {
-                Text(result.displayedCard?.formatted(.currency(code: "CNY")) ?? "—")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
-                    .contentTransition(reduceMotion ? .identity : .numericText())
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: result.displayedCard)
+                Text(result.displayedCard?.formatted(.currency(code: "CNY")) ?? "—").rollingValue()
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
             }
         }
         .foregroundStyle(.white)
         .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LinearGradient(colors: [Color(red: 0.02, green: 0.46, blue: 0.48),
-                                            Color(red: 0.06, green: 0.29, blue: 0.53)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+        .background(balanceGradient)
         .clipShape(.rect(cornerRadius: 24))
     }
 }
@@ -340,7 +364,6 @@ struct MeterStyle {
 private struct MeterCard: View {
     let meter: CampusCardResult.Meter
     let isDefault: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -366,7 +389,11 @@ private struct MeterCard: View {
             }
             if let error = meter.error {
                 Text(error).foregroundStyle(.secondary).font(.subheadline)
-            } else {
+                if meter.hasReading {
+                    Text("下方为上次查询结果。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if meter.error == nil || meter.hasReading {
                 Divider()
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
                                                          : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
@@ -379,6 +406,7 @@ private struct MeterCard: View {
                     reading(meter.price) { Text("\($0, format: .number) 元/度") }
                 }
                 .font(.footnote).foregroundStyle(.secondary)
+                MeterStatistics(samples: meter.history?.samples ?? [], color: style.color)
             }
         }
         .padding(18)
@@ -388,9 +416,7 @@ private struct MeterCard: View {
 
     private func reading(_ number: Decimal?, format: (Decimal) -> Text) -> some View {
         (number.map(format) ?? (meter.loading ? Text("—") : Text("暂无数据")))
-            .monospacedDigit()
-            .contentTransition(reduceMotion ? .identity : .numericText())
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: number)
+            .rollingValue()
     }
 
     private func metric(_ title: LocalizedStringKey, number: Decimal?, format: (Decimal) -> Text) -> some View {

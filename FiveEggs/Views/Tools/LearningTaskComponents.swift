@@ -18,6 +18,19 @@ struct LearningRefreshButton: View {
     }
 }
 
+struct LearningTaskPlaceholder: View {
+    let title: LocalizedStringKey
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).font(.headline)
+            Text("—").foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue("正在刷新任务…")
+    }
+}
+
 struct LearningTaskSection<Rows: View>: View {
     let title: LocalizedStringKey
     let count: Int
@@ -28,7 +41,7 @@ struct LearningTaskSection<Rows: View>: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title).font(.headline).foregroundStyle(Color.primary)
-                    Text(count, format: .number).foregroundStyle(.secondary)
+                    Text(count, format: .number).rollingValue().foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)

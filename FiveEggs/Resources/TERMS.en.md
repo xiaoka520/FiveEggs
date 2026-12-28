@@ -1,6 +1,6 @@
 # FiveEggs Terms of Service
 
-**Last updated:** December 24, 2026
+**Last updated:** December 27, 2026
 **Effective date:** December 24, 2026
 
 **App version:** FiveEggs 0.2.3
@@ -53,6 +53,8 @@ Apple Watch, widgets, Live Activities, Siri and Shortcuts may display or read ou
 **Saving a teaching evaluation draft sends your scores and comments to the university.** A draft does not count as a final submission. Check the course, instructor, scores and comments before confirming. You may be unable to change or withdraw a submitted evaluation. If the result is unclear, check the status in the university’s academic system before trying again.
 
 **Campus Card can display up to two meters.** Only check rooms you are authorized to view. Confirming a new or replacement first meter changes the default meter in the university’s Campus Card system. Adding or removing the second meter leaves that default unchanged. Balances marked “Estimated” use the remaining electricity and the unit rate. Check university records for the actual balance and final charges.
+
+Usage trends and the estimated time until electricity runs out depend on recent readings. Top-ups, changes in usage and missing readings can affect these estimates. System scheduling, network conditions and permissions may delay or prevent background updates and notifications. Check the university’s balance regularly and top up in time.
 
 **Placing a UJing order, paying and starting the washer are separate actions.** Check the location, machine number, program and price before ordering. Confirming payment opens Alipay. Payment does not start the washer. Before starting it via Bluetooth, stand near the washer, match it to your order and check that it is safe to start. If the result is unclear, check your UJing order, Alipay transaction and machine status before trying again.
 

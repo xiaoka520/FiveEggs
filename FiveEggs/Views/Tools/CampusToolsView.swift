@@ -725,6 +725,7 @@ struct CachedToolQuery<Query: Hashable & Encodable & Sendable, Value: Codable & 
     var refreshID = 0
     @ViewBuilder let content: (Value) -> Content
     var versionedContent: ((Value, Int) -> Content)? = nil
+    var loadingContent: ((Value?, Bool) -> Content)? = nil
     @Environment(\.campusCache) private var cache
 
     var body: some View {
@@ -735,8 +736,18 @@ struct CachedToolQuery<Query: Hashable & Encodable & Sendable, Value: Codable & 
             cacheState: { await cache?.state() },
             refreshID: refreshID,
             content: content,
-            versionedContent: versionedContent
+            versionedContent: versionedContent,
+            loadingContent: loadingContent
         )
+    }
+}
+
+extension CachedToolQuery {
+    /// 在缓存和网络返回前用同一个视图展示空读数，避免先移除卡片再插入。
+    init(metricKey: String, query: Query, load: @escaping (Query) async throws -> Value,
+         @ViewBuilder readings: @escaping (Value?) -> Content) {
+        self.init(key: metricKey, query: query, load: load, content: { readings($0) },
+                  loadingContent: { value, _ in readings(value) })
     }
 }
 
@@ -848,7 +859,7 @@ enum ReviewSamples {
         """)
     }
 
-    static let trainingPlan = TrainingPlan(title: String(localized: "计算机科学与技术 · 示例培养方案"), blocks: [
+    static let trainingPlan = TrainingPlan(title: String(localized: "计算机科学与技术 示例培养方案"), blocks: [
         .paragraph(text: String(localized: "培养目标")),
         .paragraph(text: String(localized: "掌握计算机科学基础、程序设计和软件工程方法。")),
         .paragraph(text: String(localized: "主要课程")),

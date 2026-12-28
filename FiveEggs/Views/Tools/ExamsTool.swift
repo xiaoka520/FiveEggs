@@ -71,9 +71,9 @@ struct ExamsTool: View {
                     if customOnly || (term.isEmpty && !customEntries.isEmpty) {
                         ExamBoard(exams: customEntries)
                     } else if !term.isEmpty {
-                        CachedToolQuery(key: "exams.schedule", query: ExamQuery(termID: term, categoryID: category.isEmpty ? nil : category),
+                        CachedToolQuery(metricKey: "exams.schedule", query: ExamQuery(termID: term, categoryID: category.isEmpty ? nil : category),
                                         load: { query in try await campus?.request(replay: .readOnly) { try await $0.fetchExamSchedule(query: query) } ?? ReviewSamples.exams(query) }) { schedule in
-                            ExamBoard(exams: schedule.arrangements.map { ExamEntry($0) } + customEntries)
+                            ExamBoard(exams: (schedule?.arrangements.map { ExamEntry($0) } ?? []) + customEntries, loading: schedule == nil)
                         }
                     } else if hasNoTerms {
                         AcademicEmptyState(
@@ -280,9 +280,10 @@ private struct ExamTiming {
 
 private struct ExamBoard: View {
     let exams: [ExamEntry]
+    var loading = false
 
     var body: some View {
-        if exams.isEmpty {
+        if exams.isEmpty && !loading {
             AcademicEmptyState(
                 title: "这个学期没有考试安排",
                 message: "考试安排一般在考试周前两三周发布，可以换个类别或晚些再来看",
@@ -290,7 +291,7 @@ private struct ExamBoard: View {
             )
         } else {
             TimelineView(.everyMinute) { context in
-                ExamBoardContent(exams: exams, now: context.date)
+                ExamBoardContent(exams: exams, now: context.date, loading: loading)
             }
         }
     }
@@ -299,6 +300,7 @@ private struct ExamBoard: View {
 private struct ExamBoardContent: View {
     let exams: [ExamEntry]
     let now: Date
+    let loading: Bool
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var twoColumns = false
@@ -323,7 +325,7 @@ private struct ExamBoardContent: View {
         let undated = exams.filter { $0.timing == nil }
 
         LazyVStack(alignment: .leading, spacing: 14) {
-            ExamSeasonHeader(finished: finished.count, total: exams.count)
+            ExamSeasonHeader(finished: finished.count, total: exams.count, loading: loading)
 
             if !upcoming.isEmpty {
                 tickets(upcoming, highlightFirst: true)
@@ -350,6 +352,7 @@ private struct ExamSeasonHeader: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let finished: Int
     let total: Int
+    let loading: Bool
 
     var body: some View {
         let remaining = total - finished
@@ -359,14 +362,14 @@ private struct ExamSeasonHeader: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
             layout {
-                Text(headline)
+                Text(loading ? "—" : headline).rollingValue()
                     .font(.title2.weight(.bold))
-                Text("共 \(total) 场")
+                (loading ? Text("—") : Text("共 \(total) 场")).rollingValue()
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .monospacedDigit()
-            if total <= 24 {
+            if !loading && total <= 24 {
                 HStack(spacing: 4) {
                     ForEach(0..<total, id: \.self) { index in
                         Capsule()
@@ -493,13 +496,12 @@ private struct ExamTicketHead: View {
             if let timing = exam.timing, timing.phase(at: now) != .finished {
                 if typeSize.isAccessibilitySize {
                     let countdown = timing.countdown(at: now)
-                    Text("\(countdown.value) \(countdown.unit)").font(.headline).foregroundStyle(.tint)
+                    Text("\(countdown.value) \(countdown.unit)").rollingValue().font(.headline).foregroundStyle(.tint)
                 } else if prominent {
                     let countdown = timing.countdown(at: now)
                     VStack(alignment: .trailing, spacing: 0) {
-                        Text(countdown.value)
+                        Text(countdown.value).rollingValue()
                             .font(.system(size: countdownSize, weight: .heavy, design: .rounded))
-                            .monospacedDigit()
                             .foregroundStyle(.tint)
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)

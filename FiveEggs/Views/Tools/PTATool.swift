@@ -114,7 +114,7 @@ struct PTATool: View {
                     }
                     Text("仅显示武汉科技大学题目集，包含已提交的题目集。时间均为北京时间。")
                         .font(.footnote).foregroundStyle(.secondary)
-                } else if session.loading { ProgressView("正在刷新任务…") }
+                } else if session.loading { LearningTaskPlaceholder(title: "进行中") }
             }
             .frame(maxWidth: 720, alignment: .leading)
             .padding(16)

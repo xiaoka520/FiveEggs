@@ -81,8 +81,10 @@ struct CloudSyncTasks {
         let ujing = DeviceSnapshot(credential: laundry.ujingCredential, modifiedAt: laundry.ujingModifiedAt,
                                    preferences: LaundryPreferences.ujing.snapshot,
                                    preferencesDate: LaundryPreferences.ujing.modifiedAt)
-        try await syncLaundry(ujing, legacy: nil, owner: owner, recordName: recordName,
-                              applyPreferences: LaundryPreferences.ujing.applyCloud, applyCredential: laundry.applyCloudUJing)
+        try await LaundryDiagnostics.ujingRequest("cloudSync") {
+            try await syncLaundry(ujing, legacy: nil, owner: owner, recordName: recordName,
+                                  applyPreferences: LaundryPreferences.ujing.applyCloud, applyCredential: laundry.applyCloudUJing)
+        }
         if waitingForKey { throw CloudLaundryKeyStore.KeyUnavailable() }
     }
 

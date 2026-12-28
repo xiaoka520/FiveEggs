@@ -30,6 +30,7 @@ struct ChaoxingCourseTasksTool: View {
     private func taskContent(_ snapshot: Snapshot?, loading: Bool) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             if let snapshot { taskList(snapshot) }
+            else if loading { LearningTaskPlaceholder(title: "作业") }
         }
         .onChange(of: loading, initial: true) { _, value in self.loading = value }
     }
@@ -46,7 +47,7 @@ struct ChaoxingCourseTasksTool: View {
                             .fontWeight(.medium)
                         ForEach(snapshot.missing.indices, id: \.self) { i in
                             let list = snapshot.missing[i]
-                            Text("\(list.courseName) · \(Text(list.icon.label))")
+                            Text("\(list.courseName) \(Text(list.icon.label))")
                             Text(campusErrorMessage(list.reason)).foregroundStyle(.secondary)
                         }
                     }

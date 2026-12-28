@@ -3,12 +3,12 @@ import SwiftUI
 /// These identifiers are also the values pushed by the tools navigation stack.
 enum CampusTool: String, CaseIterable, Identifiable {
     case grades, exams, credits, training, secondClass, evaluation, chaoxing, zhihuishu, weLearn, educg, pta
-    case shuttle, library, laundry, campusCard, notices
+    case laundry, campusCard, notices, library, shuttle
 
     var id: Self { self }
 
     enum Category: CaseIterable {
-        case academics, services, life
+        case academics, life, services
 
         var title: LocalizedStringResource {
             switch self {

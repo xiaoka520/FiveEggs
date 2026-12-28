@@ -17,6 +17,7 @@ import UIKit
 struct TimetableWeekGrid: View {
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     @Environment(\.colorSchemeContrast) private var contrast
+    nonisolated static let showOtherWeeksKey = "timetableShowOtherWeeks"
     nonisolated static let currentCourseHDRKey = "timetableCurrentCourseHDR"
     static let currentCourseHDRDefault = true
 
@@ -28,6 +29,7 @@ struct TimetableWeekGrid: View {
     }
 
     let meetings: [CourseMeeting]
+    let termMeetings: [CourseMeeting]
     let days: [Day]
     /// 显示的是第几周：往后翻时表头日期往上滚，往前翻时往下滚
     let week: Int
@@ -94,7 +96,7 @@ struct TimetableWeekGrid: View {
             Self.sessionBreaks.contains($0.upperBound) ? Self.sessionSpacing : Self.rowSpacing
         }
         let labels = slots.map { slotLabel(for: $0) }
-        let columns = Self.columns(for: meetings, dayCount: days.count)
+        let columns = Self.columns(for: meetings, dayCount: days.count, prioritizing: week)
 
         VStack(spacing: 6) {
             dayHeader
@@ -244,7 +246,13 @@ struct TimetableWeekGrid: View {
     private func card(_ item: Placement, day: Day, compact: Bool) -> some View {
         let meeting = item.meeting
         let tint = CourseTint(name: meeting.name, order: courseOrder)
+        let active = meeting.weeks.contains(week)
         let location = Self.compactLocation(meeting.location)
+        // 同一时段换教室时预留各地点所需的最大高度，防止居中的课程名随行数上下移动。
+        let rooms = Set(termMeetings.lazy.filter {
+            $0.weekday == meeting.weekday && $0.name == meeting.name &&
+            $0.sections.contains { item.rows.contains(Self.slotIndex(of: $0)) }
+        }.compactMap { Self.compactLocation($0.location) })
 
         return Button {
             onSelect(meeting)
@@ -256,16 +264,24 @@ struct TimetableWeekGrid: View {
                     .lineLimit(compact ? 6 : 4)
                     .layoutPriority(compact ? 0 : 1)
 
-                if let location {
-                    Text(verbatim: location)
-                        .font(compact ? .system(size: scaledSmallText) : gridFont(.caption2, size: 11))
-                        .lineLimit(compact ? 4 : 3)
-                        .opacity(contrast == .increased ? 1 : 0.8)
+                if !rooms.isEmpty {
+                    ZStack(alignment: compact ? .center : .leading) {
+                        if rooms.count > 1 || location == nil {
+                            ForEach(rooms.sorted(), id: \.self) { room in
+                                Text(verbatim: room).hidden().accessibilityHidden(true)
+                            }
+                        }
+                        Text(verbatim: location ?? "")
+                            .contentTransition(.opacity)
+                    }
+                    .font(compact ? .system(size: scaledSmallText) : gridFont(.caption2, size: 11))
+                    .lineLimit(compact ? 4 : 3)
+                    .opacity(contrast == .increased ? 1 : 0.8)
                 }
             }
             .multilineTextAlignment(compact ? .center : .leading)
             .minimumScaleFactor(compact ? 0.75 : 0.85)
-            .foregroundStyle(contrast == .increased ? Color.primary : tint.text(colorScheme))
+            .foregroundStyle(contrast == .increased ? Color.primary : (active ? tint.text(colorScheme) : Color.primary.opacity(0.65)))
             .padding(.horizontal, compact ? 2.5 : 4 + 8 * (textScale - 1))
             .padding(.vertical, (compact ? 6 : 5) + 6 * (textScale - 1))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .center : .leading)
@@ -286,12 +302,21 @@ struct TimetableWeekGrid: View {
             Text("\(day.title)第\(item.sections.lowerBound)节\(meeting.name)")
         ])
         .accessibilityHint("查看课程详情")
+        .contextMenu {
+            if !active {
+                Button("添加课程", systemImage: "plus") {
+                    onSelectEmptySlot(meeting.weekday, item.sections)
+                }
+            }
+        }
     }
 
     @ViewBuilder
     private func cardBackground(_ tint: CourseTint, item: Placement, day: Day) -> some View {
-        let color = contrast == .increased ? Color.fiveEggsSecondarySystemGroupedBackground : tint.fill(colorScheme)
-        let ongoing = day.isToday && campus.classTime(sections: item.sections, location: item.meeting.location)?.contains(minuteOfDay) == true
+        let active = item.meeting.weeks.contains(week)
+        let color = active ? (contrast == .increased ? Color.fiveEggsSecondarySystemGroupedBackground : tint.fill(colorScheme))
+                           : Color.gray.opacity(colorScheme == .dark ? 0.28 : 0.16)
+        let ongoing = active && day.isToday && campus.classTime(sections: item.sections, location: item.meeting.location)?.contains(minuteOfDay) == true
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *),
            currentCourseHDR, ongoing, !differentiate, contrast != .increased {
@@ -334,8 +359,10 @@ struct TimetableWeekGrid: View {
         let time = interval.map(TimetableCampus.timeLabel)
             ?? String(localized: "第 \(item.sections.lowerBound)–\(item.sections.upperBound) 节")
 
-        let ongoing = day.isToday && interval?.contains(minuteOfDay) == true
-        return [day.title, time, meeting.name, meeting.location, ongoing ? String(localized: "正在上课") : nil]
+        let active = meeting.weeks.contains(week)
+        let ongoing = active && day.isToday && interval?.contains(minuteOfDay) == true
+        let status = active ? (ongoing ? String(localized: "正在上课") : nil) : String(localized: "所选周不上课")
+        return [day.title, time, meeting.name, meeting.location, status]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: "，")
@@ -407,11 +434,12 @@ extension TimetableWeekGrid {
 
         /// 同一门课排在同一位置，换周前后就算同一张卡片
         struct Key: Hashable {
-            let meeting: CourseMeeting
+            let weekday: Weekday
+            let name: String
             let rows: ClosedRange<Int>
         }
 
-        var key: Key { Key(meeting: meeting, rows: rows) }
+        var key: Key { Key(weekday: meeting.weekday, name: meeting.name, rows: rows) }
     }
 
     /// 一个格子，或跨段合并后的一整块。时间重叠的课放进同一块，上下平分
@@ -506,12 +534,23 @@ extension TimetableWeekGrid {
     }
 
     /// 把一周的课按天排进时间段。课表网格和每周缩略图共用
-    static func columns(for meetings: [CourseMeeting], dayCount: Int) -> [[Block]] {
+    static func columns(for meetings: [CourseMeeting], dayCount: Int, prioritizing week: Int? = nil) -> [[Block]] {
         var placements = Array(repeating: [Placement](), count: dayCount)
 
+        // 当前周优先占用整格。跨格的非本周课程只显示没有冲突的部分，详情仍使用原始课程。
+        var occupied = Array(repeating: Set<Int>(), count: dayCount)
+        if let week {
+            for meeting in meetings where meeting.weeks.contains(week) {
+                guard let day = column(of: meeting), day < dayCount else { continue }
+                for section in meeting.sections where section > 0 {
+                    occupied[day].insert(slotIndex(of: section))
+                }
+            }
+        }
         for meeting in meetings {
             guard let day = column(of: meeting), day < dayCount else { continue }
-            let sections = meeting.sections.filter { $0 > 0 }
+            let active = week.map { meeting.weeks.contains($0) } ?? true
+            let sections = meeting.sections.filter { $0 > 0 && (active || !occupied[day].contains(slotIndex(of: $0))) }
 
             for rows in runs(sections.map { slotIndex(of: $0) }) {
                 let inside = sections.filter { rows.contains(slotIndex(of: $0)) }

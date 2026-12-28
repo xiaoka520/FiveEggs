@@ -6,11 +6,13 @@ English · [简体中文](README.zh-CN.md)
 
 FiveEggs is an unofficial campus app for students at Wuhan University of Science and Technology (WUST). Sign in with your campus account to get started.
 
-- View your weekly timetable and add your own classes.
-- Check exam dates, grades, and progress toward your credit requirements.
-- Look up shuttle schedules, review library loans, and find available washing machines.
+- View your weekly timetable, add classes and exams, and export events or sync them with Calendar.
+- Check exam dates, grades, and progress toward your credit requirements. Complete teaching evaluations when the university opens them.
+- Review assignments from Chaoxing, Zhihuishu, WE Learn, Educg, and PTA.
+- Sign in to Campus Card separately to check your card and dorm electricity balances.
+- Look up shuttle schedules, review library loans, find available washing machines, and review UJing orders.
 
-You can also check your timetable on Apple Watch or add a widget to your Home Screen.
+Some services require separate sign-in or permission. Use Siri and Shortcuts to find your next class or exam. You can also check your timetable on Apple Watch or add a widget to your Home Screen.
 
 [Privacy Policy](FiveEggs/Resources/PRIVACY.en.md)
 

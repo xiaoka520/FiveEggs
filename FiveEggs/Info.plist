@@ -42,6 +42,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>top.listfx.FiveEggs.laundry.refresh</string>
+		<string>top.listfx.FiveEggs.meters.refresh</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

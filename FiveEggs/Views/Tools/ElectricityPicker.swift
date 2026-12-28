@@ -65,7 +65,9 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
     private var changesDefault: Bool { draft.primary?.id != original?.id }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
     @ScaledMetric private var maximumHeight: CGFloat = 490
+    #endif
     @State private var path: [Location]
     @State private var destination: [Location]
     @State private var choices: [Location] = []
@@ -89,7 +91,7 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
     }
 
     var body: some View {
-        ContentSizedSheet(maximumHeight: maximumHeight, resizeAnimation: reduceMotion ? nil : .smooth(duration: 0.26)) {
+        ContentSizedSheet(resizeAnimation: reduceMotion ? nil : .smooth(duration: 0.26)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let parent = path.last {
@@ -416,10 +418,10 @@ struct ReviewCampusCard: View {
         var address: String {
             switch self {
             case .campus: name
-            case .dorm: Choice.campus.name + " · " + name
+            case .dorm: Choice.campus.name + " " + name
             case .room: Choice.dorm.address + " " + name
             case .light(let number), .cooling(let number), .general(let number):
-                Choice.room(number).address + " · " + name
+                Choice.room(number).address + " " + name
             }
         }
         var kind: CampusElectricityLocation.Kind {

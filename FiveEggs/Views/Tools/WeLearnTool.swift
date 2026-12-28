@@ -34,6 +34,7 @@ struct WeLearnTool: View {
                 Button("重试") { session.refresh() }.buttonStyle(.bordered)
             }.academicCard()
         }
+        if session.loading && session.tasks == nil { LearningTaskPlaceholder(title: "未完成") }
         if let tasks = session.tasks {
             TimelineView(.explicit([Date.distantPast] + tasks.compactMap(\.deadline).sorted())) { context in
                 let now = max(context.date, Date.now)
@@ -130,7 +131,7 @@ struct WeLearnSignIn: View {
             }
         }
         .sheet(isPresented: Binding(get: { appleID != nil }, set: { if !$0 { appleID = nil } })) {
-            NavigationStack {
+            ViewportNavigationSheet {
                 Group {
                     if appleFailed {
                         ContentUnavailableView {

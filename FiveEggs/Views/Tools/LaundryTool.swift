@@ -61,12 +61,11 @@ struct LaundryTool: View {
                 }
                 if !LaundryPreferences.ujing.savedWashers.isEmpty {
                     UJingSavedDevices()
-                        .id(session.ujingModifiedAt)
                 }
                 if let selection = LaundryPreferences.ujing.shop {
                     UJingRooms(service: ujing, session: session, refresh: refreshCount, selection: selection,
                                changeBuilding: { showsPicker = true })
-                        .id(selection)
+                        .id(selection.id)
                         .id(session.ujingModifiedAt)
                 } else {
                     Section { LaundryChooseShopPrompt(isUJing: true) { showsPicker = true } }
@@ -113,11 +112,6 @@ struct LaundryTool: View {
             }
         } else {
             liveSections
-            #if DEBUG
-            Section {
-                NavigationLink("用机诊断日志") { LaundryDiagnosticsView() }
-            }
-            #endif
         }
     }
 
@@ -413,6 +407,46 @@ enum LaundryDiagnostics {
         #endif
     }
 
+    // Keep request values, credentials and third-party error descriptions out of both logs.
+    static func ujing(_ event: StaticString) {
+        ujingLine(event.description)
+    }
+
+    private static func ujingLine(_ event: String) {
+        AppDebug.log("ujing.\(event)")
+        record("ujing.\(event)")
+    }
+
+    static func ujingFailure(_ step: StaticString, _ error: Error) {
+        let reason: String
+        switch error {
+        case is CancellationError: reason = "cancelled"
+        case let error as URLError where error.code == .cancelled: reason = "cancelled"
+        case UJingError.http(let status): reason = "failed HTTP=\(status)"
+        case UJingError.rejected(let code): reason = "failed serviceCode=\(code)"
+        case UJingError.invalidInput: reason = "invalidInput"
+        case UJingError.loginRequired: reason = "loginRequired"
+        case UJingError.verificationRequired: reason = "verificationRequired"
+        case UJingError.invalidResponse: reason = "invalidResponse"
+        case let error as URLError: reason = "failed networkCode=\(error.errorCode)"
+        case let error as UJingCheckoutError: reason = "checkout.\(error)"
+        case let error as UJingBluetoothError: reason = "bluetooth.\(error)"
+        default: reason = "failed type=\(type(of: error))"
+        }
+        ujingLine("\(step) \(reason)")
+    }
+
+    static func ujingRequest<T>(_ step: StaticString, _ work: () async throws -> T) async rethrows -> T {
+        do {
+            let value = try await AppDebug.measure("ujing.\(step)", work)
+            record("ujing.\(step) success")
+            return value
+        } catch {
+            ujingFailure(step, error)
+            throw error
+        }
+    }
+
     static func failure(_ step: String, _ error: Error) {
         #if DEBUG
         switch error {
@@ -430,15 +464,6 @@ enum LaundryDiagnostics {
         #endif
     }
 }
-
-#if DEBUG
-private struct LaundryDiagnosticsView: View {
-    var body: some View {
-        DiagnosticsLogView(title: "用机诊断日志", empty: "还没有用机日志。扫码后可回到这里查看。",
-                           read: { LaundryDiagnostics.entries }, clear: LaundryDiagnostics.clear)
-    }
-}
-#endif
 
 // MARK: - 我的洗衣房
 
@@ -539,20 +564,19 @@ private struct LaundryRoomHero: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(idleCount.map(String.init) ?? "—")
+                Text(idleCount.map(String.init) ?? "—").rollingValue()
                     .font(.system(size: numberSize, weight: .bold, design: .rounded))
-                    .monospacedDigit()
                     .foregroundStyle((idleCount ?? 0) > 0 ? Color.teal : Color.secondary)
                 Text("台空闲")
                     .font(.title3.weight(.medium))
                 Spacer(minLength: 8)
                 if let totalCount, totalCount >= (idleCount ?? 0) {
-                    Text("共 \(totalCount) 台")
+                    Text("共 \(totalCount) 台").rollingValue()
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
-            if isLoading {
+            if isLoading && idleCount == nil {
                 LaundryLoadingStrip()
             } else if let idleCount, let totalCount, totalCount > 0, idleCount <= totalCount {
                 LaundryCapacityStrip(idle: idleCount, total: totalCount)
@@ -628,7 +652,7 @@ private struct LaundryFollowRow: View {
                 .frame(width: 9, height: 9)
             Text(name).foregroundStyle(idle ? .primary : .secondary)
             Spacer(minLength: 8)
-            status.font(.subheadline.weight(idle ? .semibold : .regular))
+            status.rollingValue().font(.subheadline.weight(idle ? .semibold : .regular))
                 .foregroundStyle(idle ? Color.teal : Color.secondary)
         }
         .accessibilityElement(children: .combine)
@@ -1099,7 +1123,7 @@ private struct LaundryBuildingHeader: View {
         HStack {
             Text(title)
             Spacer()
-            Text("\(idle) 台空闲")
+            Text("\(idle) 台空闲").rollingValue()
         }
     }
 }
@@ -1215,7 +1239,7 @@ private struct UJingRooms: View {
         var number = prefix?.last.nextPage ?? 1
         while true {
             let seen = Set(items.map(\.id))
-            let page = try await session.authorizedUJing { credential in
+            let page = try await session.authorizedUJing("stores") { credential in
                 if let coordinate = search.coordinate {
                     return try await service.fetchNearbyStorePage(
                         credential: credential, latitude: coordinate.latitude, longitude: coordinate.longitude,
@@ -1224,6 +1248,7 @@ private struct UJingRooms: View {
                 return try await service.fetchNearbyStorePage(credential: credential, page: number,
                                                               excludingStoreIDs: seen)
             }
+            LaundryDiagnostics.record("ujing.stores page=\(number) nearby=\(search.coordinate != nil) count=\(page.stores.count) more=\(page.nextPage != nil)")
             items.append(contentsOf: page.stores)
             guard let next = page.nextPage, next > number, next <= search.page else {
                 return Listing(coordinate: search.coordinate, refresh: refresh, stores: items, last: page)
@@ -1321,7 +1346,7 @@ private struct UJingFloorSection: View {
                             let name = info.isWasher && (info.name == nil || info.name == "洗")
                                 ? String(localized: "洗衣机") : info.name ?? String(localized: "其他设备")
                             LabeledContent(name) {
-                                Text("空闲 \(info.idle) 台，共 \(info.total) 台").monospacedDigit()
+                                Text("空闲 \(info.idle) 台，共 \(info.total) 台").rollingValue()
                             }
                             .font(.subheadline)
                         }
@@ -1375,13 +1400,13 @@ private struct UJingFloorLabel: View {
     private var counts: some View {
         let available = store.idleWashers > 0
         return HStack(spacing: 10) {
-            Text("\(store.idleWashers) 台空闲")
+            Text("\(store.idleWashers) 台空闲").rollingValue()
                 .fontWeight(.semibold)
                 .foregroundStyle(available ? Color.teal : Color.secondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background((available ? Color.teal : Color.secondary).opacity(0.1), in: Capsule())
-            Text("共 \(store.totalWashers) 台").foregroundStyle(.secondary)
+            Text("共 \(store.totalWashers) 台").rollingValue().foregroundStyle(.secondary)
         }
         .font(.subheadline)
         .monospacedDigit()
@@ -1467,15 +1492,14 @@ private struct LaundryFeaturedShop: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.primary)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(freeText)
+                Text(freeText).rollingValue()
                     .font(.system(.largeTitle, design: .rounded).weight(.bold))
-                    .monospacedDigit()
                     .foregroundStyle((free ?? 0) > 0 ? Color.teal : Color.secondary)
                 Text("台空闲")
                     .foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 if let total {
-                    Text("共 \(total) 台")
+                    Text("共 \(total) 台").rollingValue()
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -1504,10 +1528,10 @@ private struct LaundryShopRow: View {
                 Text(name)
                     .foregroundStyle(.primary)
                 HStack(spacing: 10) {
-                    Text("空闲 \(freeText) 台")
+                    Text("空闲 \(freeText) 台").rollingValue()
                         .foregroundStyle((free ?? 0) > 0 ? Color.teal : Color.secondary)
                     if let total {
-                        Text("共 \(total) 台")
+                        Text("共 \(total) 台").rollingValue()
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1602,9 +1626,8 @@ private struct LaundryRunningCard: View {
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                         : AnyLayout(HStackLayout(alignment: .lastTextBaseline))
                     layout {
-                        Text(Duration.seconds(remaining).formatted(.time(pattern: .minuteSecond)))
+                        Text(Duration.seconds(remaining).formatted(.time(pattern: .minuteSecond))).rollingValue()
                             .font(.system(size: countdownSize, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
                         if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                         if let end = timer.completion {
                             Text("预计 \(end.formatted(date: .omitted, time: .shortened)) 完成")
@@ -1821,7 +1844,8 @@ private struct LaundrySignInSheet: View {
             do {
                 switch target {
                 case .pangguai: try await LaundryAuthService().sendSMSCode(to: number)
-                case .ujing(let service, _): try await service.sendSMSCode(to: number)
+                case .ujing(let service, _):
+                    try await LaundryDiagnostics.ujingRequest("sms") { try await service.sendSMSCode(to: number) }
                 }
                 if number == trimmedPhone {
                     smsSentAt = .now
@@ -1849,7 +1873,10 @@ private struct LaundrySignInSheet: View {
                     let credential = try await LaundryAuthService().login(phone: number, smsCode: sms)
                     try session.signIn(credential)
                 case .ujing(let service, let complete):
-                    try complete(await service.login(mobile: number, code: sms))
+                    let credential = try await LaundryDiagnostics.ujingRequest("login") {
+                        try await service.login(mobile: number, code: sms)
+                    }
+                    try complete(credential)
                 }
                 code = ""
                 smsSentAt = nil
@@ -1874,7 +1901,7 @@ private struct LaundryWebSignIn: View {
     @State private var error = false
 
     var body: some View {
-        NavigationStack {
+        ViewportNavigationSheet {
             ToolLoginBrowser(webView: browser.webView, url: LaundryWebLogin.url, loadState: browser.loadState)
                 .id(browser.preparation)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1990,7 +2017,7 @@ private struct UJingOrders: View {
 
     private func history(_ page: Int) async throws -> History {
         let size = 10
-        return try await session.authorizedUJing { credential in
+        return try await session.authorizedUJing("history") { credential in
             let items = try await service.fetchHistoryOrders(credential: credential, page: page, size: size)
             var seen = Set<String>()
             let unique = items.filter { seen.insert($0.id).inserted }
@@ -2002,6 +2029,7 @@ private struct UJingOrders: View {
                 } catch UJingError.loginRequired {
                     throw UJingError.loginRequired
                 } catch {
+                    LaundryDiagnostics.ujingFailure("historyNextPage", error)
                     try Task.checkCancellation()
                     more = nil
                 }
@@ -2020,7 +2048,7 @@ private struct UJingOrders: View {
                             FiveEggsGroupedPage {
                                 if session.ujingCredential != nil, session.ujingModifiedAt == version {
                                     ToolQuery(query: order.id, load: { id in
-                                        try await session.authorizedUJing {
+                                        try await session.authorizedUJing("orderDetail") {
                                             try await service.fetchOrderDetail(orderID: id, credential: $0)
                                         }
                                     }) { detail in

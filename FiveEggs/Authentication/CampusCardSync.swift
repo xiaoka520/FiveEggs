@@ -8,6 +8,22 @@ struct CampusCardSync {
     var enabled: Bool { !studentID.isEmpty && UserDefaults.standard.bool(forKey: key) }
     var active: LearningItem { CampusCardCredential.item(for: studentID, cloud: enabled) }
 
+    // A missing credential can also mean the user declined automatic sign-in.
+    var explicitlySignedOut: Bool {
+        get { UserDefaults.standard.bool(forKey: key + ".signedOut") }
+        nonmutating set {
+            if newValue { UserDefaults.standard.set(true, forKey: key + ".signedOut") }
+            else { UserDefaults.standard.removeObject(forKey: key + ".signedOut") }
+        }
+    }
+
+    func clearMeters() throws {
+        try CampusMeterPreferences.item(for: studentID).remove()
+        MeterHistory.reconcile(studentID)
+        try MeterHistory.item(for: studentID).remove()
+        explicitlySignedOut = false
+    }
+
     func setEnabled(_ value: Bool) throws {
         guard !studentID.isEmpty, enabled != value else { return }
         let local = CampusCardCredential.item(for: studentID)
@@ -41,6 +57,7 @@ struct CampusCardSync {
 
     // Signing out of the school on one device must not delete another device's Keychain item.
     func clearDevice() throws {
+        try? CardMonthCache.item(for: studentID).remove()
         try CampusCardCredential.item(for: studentID).remove()
         UserDefaults.standard.removeObject(forKey: key)
     }

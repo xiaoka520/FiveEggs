@@ -132,6 +132,7 @@ private struct NoticeList: View {
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     @State private var feed: NoticeFeed
     @State private var requestedPage: URL?
+    @State private var visibleNotice: URL?
     let refreshID: Int
 
     init(reader: NoticeReader, source: NoticeSource, refreshID: Int) {
@@ -141,53 +142,51 @@ private struct NoticeList: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    Color.clear.frame(height: 1).id("top")
-                    if feed.showingCache && !feed.refreshing {
-                        Label("刷新失败，正在显示已保存的通知", systemImage: "wifi.exclamationmark")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if review != nil && feed.rows.isEmpty && (feed.failed || (feed.hasPage && feed.next == nil)) {
-                        offlineSample
-                    }
-                    ForEach(feed.rows) { entry in
-                        VStack(alignment: .leading, spacing: 12) {
-                            if entry.startsMonth, let date = entry.date {
-                                Text(date, format: NoticeEntry.format.year().month(.wide))
-                                    .font(.headline)
-                                    .padding(.leading, 4)
-                                    .padding(.top, 6)
-                            }
-                            NoticeCard(reader: reader, entry: entry)
-                        }
-                    }
-                    footer.frame(maxWidth: .infinity).padding(.vertical, 12)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if feed.showingCache && !feed.refreshing {
+                    Label("刷新失败，正在显示已保存的通知", systemImage: "wifi.exclamationmark")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: 720)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity)
+                if review != nil && feed.rows.isEmpty && (feed.failed || (feed.hasPage && feed.next == nil)) {
+                    offlineSample
+                }
+                ForEach(feed.rows, id: \.notice.url) { entry in
+                    VStack(alignment: .leading, spacing: 12) {
+                        if entry.startsMonth, let date = entry.date {
+                            Text(date, format: NoticeEntry.format.year().month(.wide))
+                                .font(.headline)
+                                .padding(.leading, 4)
+                                .padding(.top, 6)
+                        }
+                        NoticeCard(reader: reader, entry: entry)
+                    }
+                }
+                footer.frame(maxWidth: .infinity).padding(.vertical, 12)
             }
-            .task {
-                if !feed.hasPage && !feed.failed { await feed.load(nil, cache: cache) }
-            }
-            // The scroll view owns the request so moving the footer offscreen does not cancel it.
-            .task(id: requestedPage) {
-                guard let url = requestedPage else { return }
-                await feed.load(url, cache: cache)
-                if requestedPage == url && !Task.isCancelled { requestedPage = nil }
-            }
-            .refreshable {
-                requestedPage = nil
-                await feed.load(nil, cache: cache)
-            }
-            .onChange(of: refreshID) {
-                requestedPage = nil
-                proxy.scrollTo("top", anchor: .top)
-                Task { await feed.load(nil, cache: cache) }
-            }
+            .scrollTargetLayout()
+            .frame(maxWidth: 720)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollPosition(id: $visibleNotice)
+        .task {
+            if !feed.hasPage && !feed.failed { await feed.load(nil, cache: cache) }
+        }
+        // The scroll view owns the request so moving the footer offscreen does not cancel it.
+        .task(id: requestedPage) {
+            guard let url = requestedPage else { return }
+            await feed.load(url, cache: cache)
+            if requestedPage == url && !Task.isCancelled { requestedPage = nil }
+        }
+        .refreshable {
+            requestedPage = nil
+            await feed.load(nil, cache: cache)
+        }
+        .onChange(of: refreshID) {
+            requestedPage = nil
+            Task { await feed.load(nil, cache: cache) }
         }
     }
 
@@ -205,7 +204,7 @@ private struct NoticeList: View {
             Label("未获取到通知，以下为离线示例", systemImage: "wifi.slash").font(.footnote)
             NavigationLink {
                 List {
-                    Section("演示内容 · 非学校公告") {
+                    Section("演示内容，非学校公告") {
                         Text(sample.0).font(.headline)
                         Text(sample.1)
                     }

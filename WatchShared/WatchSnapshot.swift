@@ -72,6 +72,11 @@ nonisolated struct WatchSnapshot: Codable, Equatable, Sendable {
         var idleMachines: IdleMachines? = nil
     }
 
+    struct TicketColor: Codable, Equatable, Sendable {
+        let red, green, blue: Float
+    }
+
+    var ticketColor: TicketColor? = nil
     let sentAt: Date
     // A missing payload clears the paired watch after campus sign-out.
     let content: Content?

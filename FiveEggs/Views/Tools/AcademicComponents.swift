@@ -511,7 +511,7 @@ struct AcademicMetaRow: View {
     var body: some View {
         if !items.isEmpty {
             if typeSize.isAccessibilitySize {
-                Text(items.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                Text(items.joined(separator: "  ")).font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 10) {
                     ForEach(items.indices, id: \.self) { Text(items[$0]) }
@@ -629,7 +629,7 @@ struct AcademicProgressRow: View {
                 } else {
                     Text(title).font(.subheadline)
                 }
-                Text("\(credit(earned)) / \(credit(required))")
+                Text("\(credit(earned)) / \(credit(required))").rollingValue()
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(done && contrast != .increased ? Color.green : Color.primary)
             } else {
@@ -643,12 +643,10 @@ struct AcademicProgressRow: View {
                             .foregroundStyle(contrast == .increased ? Color.primary : Color.green)
                     }
                     Spacer(minLength: 8)
-                    Text(credit(earned))
+                    Text(credit(earned)).rollingValue()
                         .font(.system(compact ? .subheadline : .body, design: .rounded).weight(.semibold))
-                        .monospacedDigit()
-                    Text("/ \(credit(required))")
+                    Text("/ \(credit(required))").rollingValue()
                         .font(compact ? .caption : .subheadline)
-                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
             }

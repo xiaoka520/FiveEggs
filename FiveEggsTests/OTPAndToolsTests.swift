@@ -1,9 +1,62 @@
 import Foundation
+import Security
 import Testing
 import WUSTFoundation
 @testable import FiveEggs
 
 struct OTPAndToolsTests {
+    @Test func otpSyncInheritsLegacyPreferencePerAccount() throws {
+        let suite = "otp-test-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = UUID().uuidString, b = UUID().uuidString
+        #expect(CampusOTPSecretStore.syncEnabled(for: a, defaults: defaults))
+        defaults.set(false, forKey: "campusOTPICloudSync")
+        #expect(!CampusOTPSecretStore.syncEnabled(for: a, defaults: defaults))
+        defaults.set(true, forKey: CampusOTPSecretStore.syncKey(a))
+        let restored = try #require(UserDefaults(suiteName: suite))
+        #expect(CampusOTPSecretStore.syncEnabled(for: a, defaults: restored))
+        #expect(!CampusOTPSecretStore.syncEnabled(for: b, defaults: restored))
+        #expect(!restored.bool(forKey: "campusOTPICloudSync"))
+    }
+
+    #if targetEnvironment(simulator)
+    @Test func otpSyncMovesOnlySelectedAccount() throws {
+        let a = UUID().uuidString, b = UUID().uuidString
+        let store = CampusOTPSecretStore()
+        let host = WUSTLoginClient.otpHost
+        defer {
+            for id in [a, b] {
+                try? store.delete(account: id, host: host)
+                UserDefaults.standard.removeObject(forKey: CampusOTPSecretStore.syncKey(id))
+            }
+        }
+        func exists(_ id: String, synced: Bool) -> Bool {
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "WUSTFoundation.OTP." + host,
+                kSecAttrAccount as String: id, kSecAttrSynchronizable as String: synced]
+            return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        }
+        for id in [a, b] {
+            try CampusOTPSecretStore.setSynchronization(true, for: id)
+            try store.save(OTPSecret(seed: Data(id.utf8)), account: id, host: host)
+        }
+        try CampusOTPSecretStore.setSynchronization(false, for: b)
+        #expect(exists(a, synced: true))
+        #expect(exists(b, synced: false))
+        #expect(!exists(b, synced: true))
+        _ = try store.load(account: a, host: host)
+        _ = try store.load(account: b, host: host)
+        #expect(exists(a, synced: true))
+        #expect(exists(b, synced: false))
+        try CampusOTPSecretStore.setSynchronization(true, for: b)
+        #expect(exists(b, synced: true))
+        #expect(!exists(b, synced: false))
+        try store.delete(account: b, host: host)
+        #expect(exists(a, synced: true))
+    }
+    #endif
+
     @Test @MainActor func toolSwitchWaitsForBothReturnEvents() {
         for gridFirst in [true, false] {
             var selection = ToolSelection()
@@ -90,7 +143,16 @@ struct OTPAndToolsTests {
         let id = UUID().uuidString
         let item = CampusCardCredential.item(for: id)
         defer { try? item.remove() }
-        try item.write(JSONEncoder().encode(CampusCardCredential(account: "test", password: "fixture")))
+        try item.write(JSONEncoder().encode(CampusCardCredential(account: "test", password: "12a456")))
+        let invalid = CampusCardSession(studentID: id) { _, _ in
+            Issue.record("Invalid saved password submitted")
+            throw CampusCardError.loginFailed
+        }
+        invalid.open()
+        for _ in 0..<100 where invalid.restoring { await Task.yield() }
+        #expect(invalid.expired && !invalid.restoring)
+        invalid.close()
+        try item.write(JSONEncoder().encode(CampusCardCredential(account: "test", password: "012345")))
         var attempts = 0
         for _ in 0..<3 {
             let session = CampusCardSession(studentID: id) { _, _ in
@@ -162,6 +224,9 @@ struct OTPAndToolsTests {
     @Test @MainActor func toolOrderStaysInsideEachSection() {
         let all = CampusTool.allCases
         #expect(all.filter(\.usesMiniCard) == [.chaoxing, .zhihuishu, .weLearn, .educg, .pta])
+        #expect(CampusTool.Category.allCases == [.academics, .life, .services])
+        #expect(ToolOrder("").visible(all, in: .services) == [.library, .shuttle])
+        #expect(ToolOrder("shuttle,library").visible(all, in: .services) == [.shuttle, .library])
         var order = ToolOrder("unknown,grades,grades")
         let visible = order.visible(all.filter { $0 != .exams }, in: .academics)
         order.move([.training], before: .grades, in: visible)

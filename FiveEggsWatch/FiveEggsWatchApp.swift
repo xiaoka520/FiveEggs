@@ -25,7 +25,7 @@ struct FiveEggsWatchApp: App {
                     WatchTimetable(schedule: content?.schedule, campusStatus: content?.campusStatus,
                                    showsCourseColors: showsCourseColors)
                         .tag(WatchPage.timetable)
-                    WatchExams(exams: content?.exams)
+                    WatchExams(exams: content?.exams, color: sync.snapshot?.ticketColor)
                         .tag(WatchPage.exams)
                     WatchSettings(sync: sync, showsCourseColors: $showsCourseColors)
                         .tag(WatchPage.settings)
@@ -236,12 +236,12 @@ private struct WatchLaundry: View {
         if let idle {
             Section {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("\(idle.idleCount)")
+                    Text("\(idle.idleCount)").rollingValue()
                         .font(.system(.title, design: .rounded, weight: .bold).monospacedDigit())
                         .foregroundStyle(idle.idleCount > 0 ? Color.teal : Color.secondary)
                     Text("台空闲").font(.headline)
                     Spacer(minLength: 2)
-                    Text("共关注 \(idle.machines.count) 台").font(.caption2).foregroundStyle(.secondary)
+                    Text("共关注 \(idle.machines.count) 台").rollingValue().font(.caption2).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
                 ForEach(Array(idle.machines.enumerated()), id: \.offset) { _, machine in
@@ -271,6 +271,7 @@ private struct WatchLaundry: View {
 
 private struct WatchExams: View {
     let exams: [WatchSnapshot.Exam]?
+    let color: WatchSnapshot.TicketColor?
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -285,13 +286,13 @@ private struct WatchExams: View {
                     let finished = dated.filter { ($0.0.end ?? $0.1) < context.date }.reversed().map(\.0)
                     let undated = exams.filter { $0.start == nil }
                     if !upcoming.isEmpty {
-                        Section("接下来") { rows(upcoming) }
+                        rows(upcoming, now: context.date, highlightFirst: true)
                     }
                     if !undated.isEmpty {
-                        Section("时间待定") { rows(undated) }
+                        Section("时间待定") { rows(undated, now: context.date) }
                     }
                     if !finished.isEmpty {
-                        Section("已结束") { rows(finished) }
+                        Section("已结束") { rows(finished, now: context.date) }
                     }
                 } else {
                     ContentUnavailableView("考试安排待同步", systemImage: "list.bullet.clipboard")
@@ -301,26 +302,16 @@ private struct WatchExams: View {
         }
     }
 
-    private func rows(_ exams: [WatchSnapshot.Exam]) -> some View {
-        ForEach(Array(exams.enumerated()), id: \.offset) { _, exam in
-            VStack(alignment: .leading, spacing: 3) {
-                Text(exam.name).font(.headline)
-                Text(exam.time ?? exam.start?.formatted(campusDate(.dateTime.month().day().hour().minute())) ?? String(localized: "时间待定"))
-                    .font(.caption2).foregroundStyle(.orange)
-                if let location = exam.location {
-                    Label(location, systemImage: "mappin").font(.caption2).foregroundStyle(.secondary)
-                }
-                let details = [exam.campus, exam.seat.map { String(localized: "座位 \($0)") }].compactMap { $0 }
-                if !details.isEmpty {
-                    Text(details.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.vertical, 2)
+    private func rows(_ exams: [WatchSnapshot.Exam], now: Date, highlightFirst: Bool = false) -> some View {
+        ForEach(Array(exams.enumerated()), id: \.offset) { index, exam in
+            WatchExamTicket(exam: exam, now: now, color: color, prominent: highlightFirst && index == 0)
+                .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
+                .listRowBackground(Color.clear)
         }
     }
 }
 
-private func campusDate(_ format: Date.FormatStyle) -> Date.FormatStyle {
+func campusDate(_ format: Date.FormatStyle) -> Date.FormatStyle {
     var format = format
     format.timeZone = WatchSnapshot.calendar.timeZone
     return format

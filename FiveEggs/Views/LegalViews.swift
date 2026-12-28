@@ -11,7 +11,7 @@ import SwiftUI
 
 enum LegalDocument {
     // Change either revision to invalidate the pair, including legacy privacy-only approvals.
-    static let privacyVersion = "2026-12-24"
+    static let privacyVersion = "2026-12-28"
     static let termsVersion = "2026-12-24"
     static let acceptanceKey = "acceptedLegalRevisions"
     static var revisions: String { "privacy=\(privacyVersion)&terms=\(termsVersion)" }
@@ -114,7 +114,7 @@ struct TermsView: View {
                 return .handled
             })
             .sheet(item: $reference) { item in
-                NavigationStack {
+                ContentSizedSheet {
                     Group {
                         switch item {
                         case .privacy: PrivacyPolicyView()

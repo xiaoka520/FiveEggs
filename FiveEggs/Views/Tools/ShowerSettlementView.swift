@@ -7,9 +7,9 @@ struct LaundryCardPaymentRow: View {
 
     var body: some View {
         LabeledContent {
-            if let balance = card?.paymentBalance {
-                Text("余额 \(balance.formatted(.currency(code: "CNY")))")
-                    .monospacedDigit()
+            if let card {
+                let amount = card.paymentBalance?.formatted(.currency(code: "CNY")) ?? "—"
+                Text("余额 \(amount)").rollingValue()
             }
         } label: {
             Text("校园一卡通")
@@ -82,7 +82,7 @@ struct ShowerSettlementView: View {
                 Label("订单已付款", systemImage: "checkmark.circle")
                     .foregroundStyle(.teal)
                 if !isWasherOrder, let paidAmount {
-                    LabeledContent("本次实付", value: paidAmount.formatted(.currency(code: "CNY")))
+                    LabeledContent("本次实付") { Text(paidAmount, format: .currency(code: "CNY")).rollingValue() }
                 }
                 if isWasherOrder, status == 2 {
                     Button("刷新订单状态") { action = .verify }
@@ -273,7 +273,7 @@ private struct CashierSheet: View {
     @State private var browser = WebKitBrowserOwner()
 
     var body: some View {
-        NavigationStack {
+        ViewportNavigationSheet {
             ToolLoginBrowser(webView: browser.webView, url: payment.cashierURL, loadState: browser.loadState)
                 .id(browser.preparation)
                 .navigationTitle("一卡通收银台")

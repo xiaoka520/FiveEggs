@@ -2,19 +2,44 @@ import Foundation
 import WUSTFoundation
 
 struct EvaluationBatch: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let name, term, category, start, end: String
     let original: TeachingEvaluationBatch?
-    var available: Bool { original == nil || original?.listURL != nil }
+    var available: Bool {
+        guard let original else { return true }
+        return EvaluationWindow(original)?.isOpen(at: .now) ?? (original.listURL != nil)
+    }
 }
 
 struct EvaluationCourse: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let code, name, teacher, category: String
     var total: String
     var evaluated, submitted: Bool
     let original: TeachingEvaluationCourse?
     var editable: Bool { !submitted && (original == nil || original?.editURL != nil) }
+}
+
+// 仅复用视图身份。始终使用新返回的业务对象、会话与问卷链接。
+// 同名或同教师的多条记录按出现顺序分别匹配，避免复用同一个 ID。
+extension Array where Element: Identifiable, Element.ID == UUID {
+    func matchingRows(in previous: Self, by key: (Element) -> [String],
+                      id: WritableKeyPath<Element, UUID>) -> Self {
+        var ids = Dictionary(grouping: previous.reversed(), by: key).mapValues { $0.map(\.id) }
+        return map { item in
+            var row = item
+            if let existing = ids[key(item)]?.popLast() { row[keyPath: id] = existing }
+            return row
+        }
+    }
+}
+
+extension EvaluationBatch {
+    var rowKey: [String] { [term, name, category, start, end] }
+}
+
+extension EvaluationCourse {
+    var rowKey: [String] { [code, teacher, name, category] }
 }
 
 struct EvaluationQuestion: Identifiable {
@@ -67,16 +92,65 @@ enum EvaluationReceipt: Equatable {
     }
 }
 
-extension CampusSession {
-    var hasOpenEvaluation: Bool {
-        evaluationBatches?.contains(where: \.available) == true
+nonisolated struct EvaluationWindow: Codable, Sendable {
+    let start, end: Date
+    let linked: Bool
+
+    @MainActor init?(_ batch: TeachingEvaluationBatch) {
+        self.init(start: batch.startDate, end: batch.endDate, linked: batch.listURL != nil)
     }
 
+    @MainActor init?(start: String, end: String, linked: Bool) {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = AcademicCalendar.shanghai
+        formatter.timeZone = AcademicCalendar.timeZone
+        func parse(_ raw: String, closing: Bool) -> Date? {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "/", with: "-")
+            let parts = value.split(separator: ":").count
+            guard (1...3).contains(parts) else { return nil }
+            formatter.dateFormat = ["yyyy-MM-dd", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss"][parts - 1]
+            guard let date = formatter.date(from: value) else { return nil }
+            if closing && parts == 1 { return formatter.calendar.date(byAdding: .day, value: 1, to: date) }
+            return date
+        }
+        guard let from = parse(start, closing: false), let until = parse(end, closing: true),
+              from < until else { return nil }
+        self.start = from
+        self.end = until
+        self.linked = linked
+    }
+
+    func isOpen(at now: Date) -> Bool { linked && start <= now && now < end }
+
+    static func nextCheck(_ windows: [Self], count: Int, at now: Date) -> Date {
+        let boundary = windows.flatMap { [$0.start, $0.end] }.filter { $0 > now }.min()
+        let retry = now.addingTimeInterval(900)
+        guard windows.count == count, windows.contains(where: { $0.isOpen(at: now) }) else {
+            return min(boundary ?? retry, retry)
+        }
+        return boundary ?? retry
+    }
+}
+
+extension CampusSession {
+    static let evaluationCacheKey = "evaluation.windows.v1"
+
     func checkEvaluations() async {
-        guard !checkingEvaluations, evaluationCheckedAt.map({ Date.now.timeIntervalSince($0) >= 900 }) ?? true else { return }
+        guard !checkingEvaluations else { return }
         checkingEvaluations = true
         defer { checkingEvaluations = false }
-        // Only a successful response changes the last known availability.
+        if evaluationWindows == nil {
+            let saved = await cache.read([EvaluationWindow].self, key: Self.evaluationCacheKey, query: true)
+            guard !Task.isCancelled else { return }
+            if evaluationWindows == nil { evaluationWindows = saved ?? [] }
+        }
+        if let nextEvaluationCheck, nextEvaluationCheck > .now { return }
+        let now = Date.now
+        hasOpenEvaluation = evaluationWindows?.contains { $0.isOpen(at: now) } == true
+        evaluationBatches = nil
+        nextEvaluationCheck = nil
         _ = try? await EvaluationDiagnostics.trace(.batches, demo: false) {
             try await EvaluationSource.school(self).batches()
         }
@@ -94,16 +168,32 @@ enum EvaluationSource {
         switch self {
         case .demo(let demo): return [demo.batch]
         case .school(let campus):
-            let items = try await campus.request(replay: .readOnly) { client in
-                try await EvaluationDiagnostics.clientCall { try await client.fetchTeachingEvaluationBatches() }
+            if let request = campus.evaluationRequest { return try await request.value }
+            let request = Task { @MainActor in
+                try await Self.fetchBatches(campus)
             }
-            let batches = items.map { EvaluationBatch(name: $0.name, term: $0.term, category: $0.category,
-                                               start: $0.startDate, end: $0.endDate, original: $0) }
-            try Task.checkCancellation()
-            campus.evaluationBatches = batches
-            campus.evaluationCheckedAt = .now
-            return batches
+            campus.evaluationRequest = request
+            defer { campus.evaluationRequest = nil }
+            return try await request.value
         }
+    }
+
+    private static func fetchBatches(_ campus: CampusSession) async throws -> [EvaluationBatch] {
+        let token = await campus.cache.state()
+        let items = try await campus.request(replay: .readOnly) { client in
+            try await EvaluationDiagnostics.clientCall { try await client.fetchTeachingEvaluationBatches() }
+        }
+        let batches = items.map { EvaluationBatch(name: $0.name, term: $0.term, category: $0.category,
+                                           start: $0.startDate, end: $0.endDate, original: $0) }
+        try Task.checkCancellation()
+        campus.evaluationBatches = batches
+        let now = Date.now
+        let windows = items.compactMap { EvaluationWindow($0) }
+        campus.evaluationWindows = windows
+        campus.hasOpenEvaluation = batches.contains(where: \.available)
+        campus.nextEvaluationCheck = EvaluationWindow.nextCheck(windows, count: items.count, at: now)
+        await campus.cache.write(windows, key: CampusSession.evaluationCacheKey, query: true, expected: token)
+        return batches
     }
 
     func courses(_ batch: EvaluationBatch) async throws -> [EvaluationCourse] {

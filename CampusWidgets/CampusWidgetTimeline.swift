@@ -105,7 +105,11 @@ struct CampusWidgetProvider: TimelineProvider {
         case .exams:
             return (data?.exams ?? []).compactMap { exam in
                 guard let start = exam.start else { return nil }
-                let location = [exam.campus, exam.location].compactMap { $0 }.joined(separator: " · ")
+                #if os(watchOS)
+                let location = exam.location ?? ""
+                #else
+                let location = [exam.campus, exam.location].compactMap { $0 }.joined(separator: " ")
+                #endif
                 return CampusWidgetEvent(name: exam.name, location: location.isEmpty ? nil : location,
                                          start: start, end: exam.end ?? start)
             }
@@ -169,7 +173,7 @@ struct CampusWidgetProvider: TimelineProvider {
              .init(name: String(localized: "大学英语"), location: String(localized: "教二楼 408"), start: end.addingTimeInterval(1200), end: nil),
              .init(name: String(localized: "大学物理"), location: String(localized: "教一楼 204"), start: end.addingTimeInterval(8100), end: nil)]
         case .exams:
-            [.init(name: String(localized: "大学物理"), location: String(localized: "黄家湖 · 教一楼 204"), start: start, end: end)]
+            [.init(name: String(localized: "大学物理"), location: String(localized: "教一楼 204"), start: start, end: end)]
         case .laundry:
             [.init(name: String(localized: "07 号洗衣机"), location: String(localized: "北苑洗衣房"), start: nil, end: start)]
         }

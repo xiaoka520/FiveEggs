@@ -81,7 +81,7 @@ private struct ShuttlePortalSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        ViewportNavigationSheet {
             ToolLoginBrowser(webView: browser.webView, url: portal.scheduleURL, loadState: browser.loadState)
                 .id(browser.preparation)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -391,7 +391,7 @@ struct ShuttleDisplay {
 
         let rowLabels = Set(schedule.departures.flatMap { departure in
             [departure.departureTime, Self.clock(departure.departureTime)].map { time in
-                Self.normalized("\(time) · \(departure.origin) → \(departure.destination)")
+                Self.normalized("\(time) \(departure.origin) → \(departure.destination)")
             }
         })
         var seenNotes = Set<String>()

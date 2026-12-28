@@ -6,6 +6,39 @@ import AppKit
 import UIKit
 #endif
 
+struct DiagnosticsMenu: View {
+    var body: some View {
+        FiveEggsGroupedPage {
+            Section {
+                NavigationLink {
+                    DiagnosticsLogView.appLogs
+                } label: {
+                    Label("诊断日志", systemImage: "doc.text.magnifyingglass")
+                }
+            } footer: {
+                Text("仅保留本次运行最近 1,000 条日志。分享前请检查内容。")
+            }
+            #if DEBUG
+            Section {
+                NavigationLink {
+                    DiagnosticsLogView(title: "用机诊断日志", empty: "暂无日志",
+                                       read: { LaundryDiagnostics.entries }, clear: LaundryDiagnostics.clear)
+                } label: {
+                    Label("用机诊断日志", systemImage: "washer")
+                }
+                NavigationLink {
+                    EvaluationDiagnosticsView()
+                } label: {
+                    Label("评价诊断日志", systemImage: "checklist")
+                }
+            }
+            #endif
+        }
+        .navigationTitle("日志")
+        .fiveEggsInlineTitle()
+    }
+}
+
 struct DiagnosticsLogView: View {
     static var appLogs: Self {
         Self(title: "诊断日志", empty: "暂无日志", read: { AppDebug.entries }, clear: AppDebug.clear)

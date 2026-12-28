@@ -35,15 +35,6 @@ nonisolated enum CampusNetworkPreference {
             }
         }
     }
-    /// Whether the OTP secret syncs through iCloud Keychain (on by default). Off = device only.
-    static let otpICloudSyncKey = "campusOTPICloudSync"
-    static var otpICloudSync: Bool {
-        UserDefaults.standard.object(forKey: otpICloudSyncKey) as? Bool ?? true
-    }
-    /// Store used by every login client. Switching the setting migrates the saved secret.
-    nonisolated static func otpStore() -> KeychainOTPSecretStore {
-        KeychainOTPSecretStore(synchronised: otpICloudSync)
-    }
     static let silentLoginKey = "campusSilentLogin"
     static var silentLogin: SilentLogin {
         get { SilentLogin(rawValue: UserDefaults.standard.string(forKey: silentLoginKey) ?? "") ?? .automatic }
@@ -58,17 +49,48 @@ nonisolated enum CampusNetworkPreference {
 
 /// Resolve the setting at the time of access so an existing login client cannot
 /// move an OTP secret back to the previous keychain scope after a settings change.
-nonisolated private struct CampusOTPSecretStore: OTPSecretStore {
+nonisolated struct CampusOTPSecretStore: OTPSecretStore {
+    // Serialize preference changes with reads because WF can migrate a record on load.
+    private static let lock = NSLock()
+
+    static func syncKey(_ account: String) -> String { "campusOTPICloudSync.v1.\(account)" }
+
+    static func syncEnabled(for account: String, defaults: UserDefaults = .standard) -> Bool {
+        // The old global setting is a read-only fallback for accounts without an override.
+        defaults.object(forKey: syncKey(account)) as? Bool
+            ?? defaults.object(forKey: "campusOTPICloudSync") as? Bool
+            ?? true
+    }
+
+    static func setSynchronization(_ enabled: Bool, for account: String, defaults: UserDefaults = .standard) throws {
+        guard !account.isEmpty else { return }
+        try lock.withLock {
+            let current = syncEnabled(for: account, defaults: defaults)
+            let host = WUSTLoginClient.otpHost
+            if current != enabled,
+               let secret = try KeychainOTPSecretStore(synchronised: current).load(account: account, host: host) {
+                try KeychainOTPSecretStore(synchronised: enabled).save(secret, account: account, host: host)
+            }
+            defaults.set(enabled, forKey: syncKey(account))
+        }
+    }
+
     func load(account: String, host: String) throws -> OTPSecret? {
-        try CampusNetworkPreference.otpStore().load(account: account, host: host)
+        try Self.lock.withLock {
+            try KeychainOTPSecretStore(synchronised: Self.syncEnabled(for: account)).load(account: account, host: host)
+        }
     }
 
     func save(_ secret: OTPSecret, account: String, host: String) throws {
-        try CampusNetworkPreference.otpStore().save(secret, account: account, host: host)
+        try Self.lock.withLock {
+            try KeychainOTPSecretStore(synchronised: Self.syncEnabled(for: account)).save(secret, account: account, host: host)
+        }
     }
 
     func delete(account: String, host: String) throws {
-        try CampusNetworkPreference.otpStore().delete(account: account, host: host)
+        try Self.lock.withLock {
+            try KeychainOTPSecretStore(synchronised: Self.syncEnabled(for: account)).delete(account: account, host: host)
+        }
     }
 }
 
@@ -385,7 +407,10 @@ final class CampusSession {
 
     @ObservationIgnored let cache: CampusCache
     var evaluationBatches: [EvaluationBatch]?
-    @ObservationIgnored var evaluationCheckedAt: Date?
+    var hasOpenEvaluation = false
+    @ObservationIgnored var evaluationWindows: [EvaluationWindow]?
+    @ObservationIgnored var nextEvaluationCheck: Date?
+    @ObservationIgnored var evaluationRequest: Task<[EvaluationBatch], Error>?
     @ObservationIgnored var checkingEvaluations = false
     @ObservationIgnored let customExams: CustomExamStore
     @ObservationIgnored let zhihuishu: ZhihuishuSession

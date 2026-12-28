@@ -102,14 +102,14 @@ private let previewLaundry = LaundryActivityAttributes(
     shop: String(localized: "武汉科技大学黄家湖洗衣机")
 )
 
-#Preview("灵动岛 · 紧凑", as: .dynamicIsland(.compact), using: previewLaundry) {
+#Preview("灵动岛 紧凑", as: .dynamicIsland(.compact), using: previewLaundry) {
     LaundryLiveWidget()
 } contentStates: {
     LaundryActivityAttributes.ContentState(estimatedEnd: .now.addingTimeInterval(12 * 60), confirmedFinished: false)
     LaundryActivityAttributes.ContentState(estimatedEnd: .now, confirmedFinished: true)
 }
 
-#Preview("灵动岛 · 展开", as: .dynamicIsland(.expanded), using: previewLaundry) {
+#Preview("灵动岛 展开", as: .dynamicIsland(.expanded), using: previewLaundry) {
     LaundryLiveWidget()
 } contentStates: {
     LaundryActivityAttributes.ContentState(estimatedEnd: .now.addingTimeInterval(12 * 60), confirmedFinished: false)

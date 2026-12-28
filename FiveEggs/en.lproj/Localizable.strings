@@ -2,7 +2,7 @@
 " 周" = "";
 "\"上课中\"使用 HDR" = "Use HDR for classes in progress";
 "%@ %lld 门" = "%@: %lld";
-"%@ 第 %@ 节" = "%@ · Periods %@";
+"%@ 第 %@ 节" = "%@, Periods %@";
 "%@校区" = "%@ Campus";
 "%lld 台空闲" = "Available: %lld";
 "%lld 次课" = "Classes: %lld";
@@ -225,7 +225,7 @@
 "暂时无法获取课表" = "Timetable Unavailable";
 "暂时没有空闲设备，稍后下拉刷新看看。" = "No machines are available. Pull down to refresh later.";
 "更换洗衣房" = "Change Laundry Room";
-"更新失败 · 显示上次课表" = "Update failed · Showing the last timetable";
+"更新失败，显示上次课表" = "Update failed. Showing the last timetable";
 "服务" = "Services";
 "期中" = "Midterm";
 "期初" = "Beginning of Term";
@@ -294,7 +294,7 @@
 "登录图书馆" = "Sign In to the Library";
 "登录学校账号" = "Sign In to Your University Account";
 "登录已失效" = "Session Expired";
-"登录已失效 · 显示上次课表" = "Session expired · Showing the last timetable";
+"登录已失效，显示上次课表" = "Session expired. Showing the last timetable";
 "登录方式" = "Sign-In Method";
 "登录胖乖生活" = "Sign In to Pangguai Life";
 "目录" = "Contents";
@@ -444,7 +444,7 @@
 "默认使用 IPv4。开启后由系统选择 IPv4 或 IPv6，下次登录时生效。" = "IPv4 is used by default. When enabled, the system chooses IPv4 or IPv6 the next time you sign in.";
 "还剩 %lld 场" = "Exams remaining: %lld";
 "%lld 场" = "Exams: %lld";
-"%lld月%lld日 %@" = "%lld/%lld · %@";
+"%lld月%lld日 %@" = "%lld/%lld %@";
 "%lld 天后" = "In %lld days";
 "%@ 结束" = "Ends at %@";
 "开考" = "Exam starts";
@@ -791,6 +791,12 @@
 "请配置学校通行密钥" = "Set Up a University Passkey";
 "配置后可在校园会话过期时自动续登" = "Automatically sign in again when your campus session expires";
 "刷新校园身份码" = "Refresh Campus ID Code";
+"验证身份以从所有同步设备删除安全令牌" = "Verify your identity to remove the security token from all synced devices.";
+"验证身份以删除本机安全令牌" = "Verify your identity to remove the security token from this device.";
+"身份验证未通过，令牌未删除。" = "Authentication failed. The token was not removed.";
+"从所有设备删除" = "Remove from All Devices";
+"从所有设备删除令牌？" = "Remove this token from all devices?";
+"已开启 iCloud 钥匙串同步。此令牌会从所有同步设备上删除，学校绑定不受影响。" = "iCloud Keychain sync is on. This token will be removed from all synced devices. It will stay linked to your university account.";
 "仅删除本机令牌，学校绑定不受影响。" = "This removes the token from this device only. It stays linked to your university account.";
 "验证校园账号" = "Verify Campus Account";
 "登记本机设备密钥" = "Register This Device’s Key";
@@ -1122,7 +1128,6 @@
 "刷新洗衣状态" = "Refresh Laundry Status";
 "刷新洗衣房与正在运行的机器" = "Refresh laundry rooms and active washers";
 "导入设备二维码，查看价格与订单" = "Import a device QR code to view prices and orders";
-"还没有用机日志。扫码后可回到这里查看。" = "No activity yet. Scan a device, then return here to view the log.";
 "，暂不可用" = ", currently unavailable";
 "洗衣机" = "Washer";
 "当前设备未开启实时活动" = "Live Activities are off on this device.";
@@ -1160,7 +1165,7 @@
 "计算机科学与技术学院" = "School of Computer Science and Technology";
 "计算机科学与技术" = "Computer Science and Technology";
 "计算机 2601 班" = "Computer Science Class 2601";
-"示例 · 高等数学" = "Demo · Calculus";
+"示例 高等数学" = "Demo Calculus";
 "教三楼 302" = "Teaching Building 3, Room 302";
 "第 1、2 节" = "Periods 1 and 2";
 "2026–2027 第一学期" = "2026–2027 Term 1";
@@ -1170,7 +1175,7 @@
 "专业必修" = "Major Requirements";
 "通识选修" = "General Electives";
 "志愿服务" = "Volunteer Service";
-"计算机科学与技术 · 示例培养方案" = "Computer Science and Technology · Sample Study Plan";
+"计算机科学与技术 示例培养方案" = "Computer Science and Technology Sample Study Plan";
 "培养目标" = "Program Objectives";
 "掌握计算机科学基础、程序设计和软件工程方法。" = "Learn the fundamentals of computer science, programming, and software engineering.";
 "主要课程" = "Core Courses";
@@ -1316,7 +1321,7 @@
 "WE Learn 请求失败，请重试。" = "WE Learn request failed. Try again.";
 "请检查密码并输入新的图形验证码。" = "Check your password and enter the new image code.";
 "同步学习平台登录状态和账密" = "Sync Learning Platform Sessions and Passwords";
-"学习平台 · iCloud 钥匙串" = "Learning Platforms · iCloud Keychain";
+"学习平台的 iCloud 钥匙串" = "iCloud Keychain for Learning Platforms";
 "删除已同步的学习平台凭据" = "Delete Synced Learning Platform Credentials";
 "学习平台钥匙串操作失败，请重试。" = "Could not update learning platform credentials. Try again.";
 "我已阅读并同意以下协议和隐私政策" = "I have read and agree to the terms and privacy policy below.";
@@ -1475,8 +1480,7 @@
 "结束节次" = "End period";
 "时间，%@" = "Time, %@";
 "分类达标 %lld/%lld" = "Categories met: %lld/%lld";
-"%@ · %lld 门" = "%@ · Courses: %lld";
-"成绩 %@ · 绩点 %@" = "Grade: %@ · Grade points: %@";
+"成绩 %@  绩点 %@" = "Grade: %@, Grade points: %@";
 
 /* Siri and Shortcuts */
 "校园日程" = "Campus Event";
@@ -1586,7 +1590,7 @@
 /* System calendar */
 "系统日历" = "System Calendar";
 "五颗蛋课表" = "FiveEggs Timetable";
-"考试 · %@" = "Exam · %@";
+"考试 %@" = "Exam %@";
 "课程与自定义课程" = "Classes and Custom Classes";
 "课程" = "Classes";
 "正在更新日程" = "Updating events";
@@ -1601,7 +1605,7 @@
 "无需日历权限。文件包含所选日程的时间、地点和备注。导入后不会自动更新，重复导入可能产生重复日程。" = "No calendar access required. The file includes times, locations and notes. Imported events do not update automatically. Repeated imports may create duplicates.";
 "移除本机为当前校园账号同步的日程并关闭自动同步？" = "Remove events synced by this device for your current student account and turn off sync?";
 "日历文件导出失败" = "Calendar Export Failed";
-"%@ · %lld 项" = "%@ · %lld events";
+"%@ %lld 项" = "%@, %lld events";
 "已移除同步的日程" = "Synced events removed";
 "暂无可同步的日程，请先刷新课表或考试安排。" = "No events to sync. Refresh your timetable or exam schedule first.";
 "请在系统设置中允许五颗蛋完全访问日历。仍可导出 .ics 文件。" = "Allow full calendar access in system settings. You can still export an .ics file.";
@@ -1643,6 +1647,7 @@
 "删除当前学号在 iCloud 钥匙串中的所有学习平台会话、自动登录授权和已保存的账密？" = "Delete all synced learning platform sessions, automatic sign-in permissions and saved credentials for this student ID from iCloud Keychain?";
 
 /* Diagnostics */
+"日志" = "Logs";
 "诊断日志" = "Diagnostic Logs";
 "暂无日志" = "No logs yet";
 "仅保留本次运行最近 1,000 条日志。分享前请检查内容。" = "Only the latest 1,000 entries from this session are kept. Review them before sharing.";
@@ -1765,3 +1770,102 @@
 
 "余额 %@" = "Balance %@";
 "本次实付" = "Amount paid";
+
+/* Campus Card services */
+"支付设置" = "Payment Settings";
+"失物招领" = "Lost and Found";
+"余额明细" = "Balance History";
+"账户" = "Account";
+"交易类型" = "Transaction Type";
+"开始日期" = "From";
+"结束日期" = "To";
+"延时扣款" = "Delayed Charge";
+"第 %lld 页" = "Page %lld";
+"暂无可选账户或交易类型" = "No accounts or transaction types available";
+"交易时间" = "Transaction Time";
+"交易科目" = "Description";
+"创建时间" = "Created";
+"交易单号" = "Transaction ID";
+"是" = "Yes";
+"否" = "No";
+"交易后余额" = "Balance After Transaction";
+"交易详情" = "Transaction Details";
+"人脸支付" = "Face Payment";
+"已开启" = "On";
+"已关闭" = "Off";
+"关闭人脸支付" = "Disable Face Payment";
+"开启人脸支付" = "Enable Face Payment";
+"确认关闭人脸支付？" = "Disable face payment?";
+"确认开启人脸支付？" = "Enable face payment?";
+"请输入 6 位数字校园卡密码，仅用于本次验证。" = "Enter your six-digit campus card PIN for this verification only.";
+"6 位数字校园卡密码" = "Six-digit campus card PIN";
+"请使用 6 位数字校园卡密码重新登录。" = "Sign in again with your six-digit campus card PIN.";
+"未能核对修改结果，仍显示原设置。" = "Could not verify the change. Previous settings are shown.";
+"实体卡" = "Physical Card";
+"虚拟卡" = "Virtual Card";
+"暂无可用的支付设置" = "No payment settings available";
+"确认修改" = "Confirm Change";
+"单次限额 %@，每日限额 %@。" = "Per transaction %@, daily %@.";
+"单次限额（元）" = "Per Transaction (CNY)";
+"单次限额" = "Per Transaction";
+"每日限额（元）" = "Daily (CNY)";
+"每日限额" = "Daily Limit";
+"保存限额" = "Save Limits";
+"确认修改实体卡限额？" = "Change physical card limits?";
+"确认修改虚拟卡限额？" = "Change virtual card limits?";
+"请输入非负金额，最多两位小数。" = "Enter a nonnegative amount with up to two decimal places.";
+"校园卡密码验证未通过" = "Campus card password verification failed";
+"修改结果未确认，请核对学校当前设置。" = "Change unconfirmed. Check the current settings with the university.";
+"支付设置已更新" = "Payment settings updated";
+"丢卡查询" = "My Lost Card";
+"捡卡登记" = "Found a Card";
+"捡卡记录" = "My Reports";
+"失主信息" = "Cardholder";
+"失主姓名" = "Cardholder Name";
+"领卡地址" = "Pickup Location";
+"联系电话" = "Contact Number";
+"领卡信息" = "Pickup Details";
+"发布捡卡信息" = "Post Found Card";
+"暂无本人领卡通知" = "No pickup notices for your card";
+"联系人" = "Contact";
+"暂无捡卡记录" = "No reports yet";
+"确认向学校发布？" = "Post this report to the university?";
+"确认发布" = "Confirm Post";
+"失主：%@（%@）\n领卡地址：%@\n联系电话：%@" = "Owner: %@ (%@)\nPickup location: %@\nContact number: %@";
+"捡卡信息已发布" = "Found card posted";
+"发布结果未确认，请先核对捡卡记录，避免重复发布。" = "Submission unconfirmed. Check My Reports before submitting again.";
+"修改限额" = "Edit Limits";
+"餐饮" = "Dining";
+"购物" = "Shopping";
+"水电" = "Utilities";
+"洗衣饮水" = "Laundry and Drinking Water";
+"交通" = "Transport";
+"文印" = "Printing";
+"医疗" = "Healthcare";
+"扣款分类" = "Expense Category";
+"暂无余额明细" = "No balance activity";
+"失主可看到领卡地址和联系电话。" = "The cardholder can see the pickup location and contact number.";
+"月支出" = "Monthly spending";
+"月度统计" = "Monthly summary";
+"收支明细" = "Activity";
+"上个月" = "Previous month";
+"下个月" = "Next month";
+"本月暂无支出" = "No spending this month";
+"%lld 笔" = "%lld payments";
+"仅统计所选账户和交易类型的扣款，充值和退款入账不计入。" = "Only debits for the selected account and transaction type are counted. Top-ups and credited refunds are excluded.";
+"月充值" = "Monthly top-ups";
+"本月暂无充值" = "No top-ups this month";
+
+"灰显非本周课程" = "Show classes from other weeks in gray";
+"所选周不上课" = "No class in the selected week";
+"日均充值" = "Daily top-ups";
+"日均支出" = "Daily spend";
+"平均每笔" = "Average";
+"单笔最高" = "Largest";
+"该月数据未获取" = "Data unavailable for this month";
+"部分月份未更新，点按重试" = "Some months could not be updated. Tap to retry.";
+"重新获取缺失月份" = "Retry missing months";
+"每月充值" = "Monthly top-ups";
+"每月支出" = "Monthly spending";
+"较上月" = "vs. prior month";
+"本月统计截至今天，环比仅比较完整月份。点按月份查看月度统计。" = "This month includes today. Changes compare full months only. Tap a row for the monthly summary.";

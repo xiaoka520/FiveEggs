@@ -2,6 +2,55 @@ import LocalAuthentication
 import SwiftUI
 import WUSTFoundation
 
+struct OTPDeletionPrompt: DynamicProperty {
+    let account: String?
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
+
+    private var synced: Bool {
+        guard let account else { return review?.cloudOTP ?? true }
+        return CampusOTPSecretStore.syncEnabled(for: account)
+    }
+
+    @State private var context: LAContext?
+    static let failure: LocalizedStringKey = "身份验证未通过，令牌未删除。"
+
+    func cancel() {
+        context?.invalidate()
+        context = nil
+    }
+
+    func authorize() async throws -> Bool {
+        guard context == nil else { return false }
+        let request = LAContext()
+        context = request
+        defer {
+            request.invalidate()
+            if context === request { context = nil }
+        }
+        let reason = synced
+            ? String(localized: "验证身份以从所有同步设备删除安全令牌")
+            : String(localized: "验证身份以删除本机安全令牌")
+        do {
+            let approved = try await request.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            return approved && context === request && !Task.isCancelled
+        } catch {
+            guard context === request, !Task.isCancelled else { return false }
+            switch (error as? LAError)?.code {
+            case .userCancel, .systemCancel, .appCancel: return false
+            default: throw error
+            }
+        }
+    }
+
+    var action: LocalizedStringKey { synced ? "从所有设备删除" : "删除本机令牌" }
+    var title: LocalizedStringKey { synced ? "从所有设备删除令牌？" : "删除本机令牌？" }
+    var message: LocalizedStringKey {
+        synced
+            ? "已开启 iCloud 钥匙串同步。此令牌会从所有同步设备上删除，学校绑定不受影响。"
+            : "仅删除本机令牌，学校绑定不受影响。"
+    }
+}
+
 struct OTPViewer: View {
     enum Source {
         case school(String)
@@ -17,6 +66,16 @@ struct OTPViewer: View {
     @State private var reading: OTPReading?
     @State private var symbol = "person.badge.key"
     @State private var issue: LocalizedStringKey?
+    private var deletion: OTPDeletionPrompt
+
+    init(source: Source, delete: (() async throws -> Void)? = nil) {
+        self.source = source
+        self.delete = delete
+        switch source {
+        case .school(let account): deletion = OTPDeletionPrompt(account: account)
+        case .review: deletion = OTPDeletionPrompt(account: nil)
+        }
+    }
     @State private var confirmingDeletion = false
 
     private var active: Bool { phase == .active && authorized && authentication == nil }
@@ -50,13 +109,14 @@ struct OTPViewer: View {
             }
             .onChange(of: phase) { _, newPhase in
                 // The biometric prompt itself can temporarily deactivate the scene.
+                if newPhase == .background { deletion.cancel() }
                 if newPhase == .background || (newPhase == .inactive && authorized) { lock() }
             }
-            .onDisappear(perform: lock)
+            .onDisappear { lock(); deletion.cancel() }
             .toolbar {
                 if delete != nil {
                     Menu {
-                        Button("删除本机令牌", systemImage: "trash", role: .destructive) {
+                        Button(deletion.action, systemImage: "trash", role: .destructive) {
                             lock()
                             confirmingDeletion = true
                         }
@@ -65,16 +125,22 @@ struct OTPViewer: View {
                     }
                 }
             }
-            .confirmationDialog("删除本机令牌？", isPresented: $confirmingDeletion, titleVisibility: .visible) {
-                Button("删除本机令牌", role: .destructive) {
+            .alert(deletion.title, isPresented: $confirmingDeletion) {
+                Button("删除", role: .destructive) {
                     Task {
+                        do {
+                            guard try await deletion.authorize() else { return }
+                        } catch {
+                            issue = OTPDeletionPrompt.failure
+                            return
+                        }
                         do { try await delete?() }
                         catch { issue = "暂时无法删除安全令牌，请重试。" }
                     }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("仅删除本机令牌，学校绑定不受影响。")
+                Text(deletion.message)
             }
             .alert("安全令牌暂不可用", isPresented: Binding(
                 get: { issue != nil }, set: { if !$0 { issue = nil } }
@@ -183,7 +249,7 @@ struct OTPViewer: View {
 
 private extension OTPReading {
     @concurrent static func current(for id: String) async throws -> Self {
-        guard let secret = try CampusNetworkPreference.otpStore().load(
+        guard let secret = try CampusOTPSecretStore().load(
             account: id, host: WUSTLoginClient.otpHost
         ) else { throw WUSTLoginClient.OTPNotConfiguredError() }
         return try Self(secret: secret, at: Date())

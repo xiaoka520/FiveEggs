@@ -27,6 +27,7 @@ struct MeView: View {
     @Environment(\.colorScheme) private var colorScheme
     #endif
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showsLogs = AppDebug.enabled
     @State private var showsReviewGuide = false
     @State private var showsStudentInfo = false
     @State private var needsPasskeySetup = false
@@ -42,7 +43,7 @@ struct MeView: View {
                 needsPasskeySetup = false
                 return
             }
-            needsPasskeySetup = try CampusNetworkPreference.otpStore()
+            needsPasskeySetup = try CampusOTPSecretStore()
                 .load(account: student.studentID, host: WUSTLoginClient.otpHost) == nil
         } catch {
             // An inaccessible keychain doesn't tell us that setup is missing.
@@ -112,7 +113,7 @@ struct MeView: View {
         SettingView(theme: $theme, studentID: "fiveeggs-review")
     }
 
-    private enum ProfilePane { case settings, about }
+    private enum ProfilePane { case settings, logs, about }
     @State private var pane: ProfilePane = .settings
 
     #if os(iOS)
@@ -275,6 +276,7 @@ struct MeView: View {
             if needsPasskeySetup { passkeySetupLink }
             Divider().padding(.vertical, 8)
             paneButton(.settings) { Label("设置", systemImage: "gearshape") }
+            if showsLogs { paneButton(.logs) { Label("日志", systemImage: "doc.text") } }
             paneButton(.about) {
                 Label { Text("关于五颗蛋") } icon: { appIcon(size: 22) }
             }
@@ -318,13 +320,13 @@ struct MeView: View {
 
     private var signOutButton: some View {
         TwoTapConfirmationButton("退出登录", confirmation: "再次点击退出登录",
-                                 systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                                 systemImage: "rectangle.portrait.and.arrow.right", role: .destructive,
+                                 usesActionSheet: true) {
             onSignOut()
         }
         .frame(maxWidth: .infinity, alignment: .center)
         .buttonStyle(.bordered)
         .controlSize(.large)
-        .tint(.red)
     }
 
     @ViewBuilder
@@ -345,6 +347,7 @@ struct MeView: View {
             ZStack {
                 switch pane {
                 case .settings: settingsPage
+                case .logs: DiagnosticsMenu()
                 case .about: AboutView()
                 }
             }
@@ -367,6 +370,10 @@ struct MeView: View {
     private func profileNavigation(wide: Bool = false) -> some View {
         NavigationStack {
             profileRoot(wide: wide)
+                .task {
+                    await AppDebug.waitForVerification()
+                    showsLogs = AppDebug.enabled
+                }
                 .onAppear(perform: refreshPasskeySetup)
                 .onChange(of: student.studentID) { _, _ in refreshPasskeySetup() }
                 .onChange(of: scenePhase) { _, phase in
@@ -495,6 +502,16 @@ struct MeView: View {
                 }
             }
 
+            if showsLogs {
+                Section {
+                    NavigationLink {
+                        DiagnosticsMenu()
+                    } label: {
+                        Label("日志", systemImage: "doc.text")
+                    }
+                }
+            }
+
             Section {
                 NavigationLink {
                     AboutView().fiveEggsInlineTitle()
@@ -571,7 +588,7 @@ struct MeView: View {
 
                 if needsPasskeySetup { passkeySetupLink }
 
-                VStack(spacing: 0) {
+                desktopMenuCard {
                     if isDemo {
                         NavigationLink {
                             demoSettings.fiveEggsInlineTitle()
@@ -583,18 +600,22 @@ struct MeView: View {
                             desktopRow("设置", symbol: "gearshape", trailingSymbol: "arrow.up.right")
                         }
                     }
-                    Divider().padding(.leading, 54)
+                }
+                if showsLogs {
+                    desktopMenuCard {
+                        NavigationLink {
+                            DiagnosticsMenu()
+                        } label: {
+                            desktopRow("日志", symbol: "doc.text", trailingSymbol: "chevron.right")
+                        }
+                    }
+                }
+                desktopMenuCard {
                     NavigationLink {
                         AboutView().fiveEggsInlineTitle()
                     } label: {
                         desktopRow("关于五颗蛋", symbol: nil, trailingSymbol: "chevron.right")
                     }
-                }
-                .buttonStyle(.plain)
-                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 16))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.09))
-                        .allowsHitTesting(false)
                 }
             }
             .padding(.horizontal, 24)
@@ -602,6 +623,16 @@ struct MeView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(AppPaletteBackground())
+    }
+
+    private func desktopMenuCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .buttonStyle(.plain)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.09))
+                    .allowsHitTesting(false)
+            }
     }
 
     private func desktopRow(_ title: LocalizedStringKey, symbol: String?, trailingSymbol: String) -> some View {
@@ -715,12 +746,13 @@ private struct CampusIdentityCodeView: View {
 
     var body: some View {
         IdentityPassSheet {
-            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            let expiration = code?.expiresAt ?? campus.cachedIdentityCode?.expiresAt ?? .now
+            TimelineView(.explicit([Date.now, expiration].sorted())) { context in
                 let now = max(context.date, .now)
                 // The next code may already be cached when a timeline tick beats the swap task.
                 let visible = code.flatMap { $0.expiresAt > now ? $0 : nil } ?? campus.cachedIdentityCode
                 let valid = scenePhase == .active ? visible : nil
-                IdentityPassCard(student: student, avatar: avatar, code: valid, now: now,
+                IdentityPassCard(student: student, avatar: avatar, code: valid,
                                  failure: scenePhase == .active ? failure : nil,
                                  isLoading: campus.pendingVerification == nil) {
                     requestManualRefresh()
@@ -922,7 +954,6 @@ private struct IdentityPassCard: View {
     let student: StudentProfile
     let avatar: StudentAvatar?
     let code: CampusIdentityCode?
-    let now: Date
     let failure: IdentityCodeFailure?
     var isLoading = true
     let retry: () -> Void
@@ -1063,16 +1094,18 @@ private struct IdentityPassCard: View {
     }
 
     private func countdownLabel(for code: CampusIdentityCode) -> some View {
-        let remaining = max(0, code.expiresAt.timeIntervalSince(now))
-        let seconds = Int(ceil(remaining))
+        TimelineView(.periodic(from: code.fetchedAt, by: 1)) { context in
+            let remaining = max(0, code.expiresAt.timeIntervalSince(context.date))
+            let seconds = Int(ceil(remaining))
 
-        return Text("\(seconds) 秒")
-            .font(.footnote.weight(.medium).monospacedDigit())
-            .foregroundStyle(countdownTint(remaining: remaining))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .background(Color(red: 0.16, green: 0.15, blue: 0.36), in: Capsule())
-            .accessibilityLabel("剩余 \(seconds) 秒")
+            Text("\(seconds) 秒").rollingValue()
+                .font(.footnote.weight(.medium).monospacedDigit())
+                .foregroundStyle(countdownTint(remaining: remaining))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(Color(red: 0.16, green: 0.15, blue: 0.36), in: Capsule())
+                .accessibilityLabel("剩余 \(seconds) 秒")
+        }
     }
 
     private func countdownTint(remaining: TimeInterval) -> Color {
@@ -1095,9 +1128,9 @@ private struct CampusIdentityCodePreview: View {
 
     var body: some View {
         IdentityPassSheet {
-            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            TimelineView(.explicit([sample.fetchedAt, sample.expiresAt])) { context in
                 let code = sample.expiresAt > context.date ? sample : nil
-                IdentityPassCard(student: .demo, avatar: nil, code: code, now: context.date,
+                IdentityPassCard(student: .demo, avatar: nil, code: code,
                                  failure: nil, retry: {}, signIn: {})
             }
         } close: { dismiss() }

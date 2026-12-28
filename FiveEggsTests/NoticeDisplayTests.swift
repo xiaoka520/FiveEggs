@@ -77,6 +77,22 @@ extension NoticeDisplayTests {
         #expect(!feed.failed && feed.rows.count == 2 && feed.next == nil)
     }
 
+    @Test func refreshingFirstPagePreservesLoadedPagesAndCursor() async throws {
+        let second = try #require(URL(string: "https://www.wust.edu.cn/index/tzgg/2.htm"))
+        let third = try #require(URL(string: "https://www.wust.edu.cn/index/tzgg/1.htm"))
+        var refreshed = false
+        let feed = NoticeFeed(source: .campus) { _, url in
+            if url == second { return try page([3, 4], at: second, next: third) }
+            return try page(refreshed ? [5, 1] : [1, 2], next: second)
+        }
+        await feed.load(nil, cache: nil)
+        await feed.load(second, cache: nil)
+        refreshed = true
+        await feed.load(nil, cache: nil)
+        #expect(feed.rows.map(\.notice.title) == ["通知 5", "通知 1", "通知 2", "通知 3", "通知 4"])
+        #expect(feed.next == third)
+    }
+
     @Test func refreshDiscardsLatePage() async throws {
         let second = try #require(URL(string: "https://www.wust.edu.cn/index/tzgg/2.htm"))
         let (started, signal) = AsyncStream<Void>.makeStream()

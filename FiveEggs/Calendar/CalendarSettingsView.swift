@@ -83,7 +83,7 @@ struct CalendarSettingsView: View {
     private func count(_ title: LocalizedStringKey, term: String?, kind: AcademicEvent.Kind) -> some View {
         LabeledContent {
             if let term {
-                Text("\(term) · \(sync.preview.ordered.count { $0.kind == kind }) 项")
+                Text("\(term) \(sync.preview.ordered.count { $0.kind == kind }) 项")
             } else {
                 Text("暂无缓存")
             }

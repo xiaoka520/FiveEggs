@@ -5,6 +5,7 @@
 //  Created by 曹恩铭 on 2026/11/27.
 //
 
+import UserNotifications
 import CloudKit
 import CoreSpotlight
 import Combine
@@ -30,6 +31,7 @@ struct FiveEggsApp: App {
 
     init() {
         AppDebug.start()
+        UNUserNotificationCenter.current().delegate = MeterNotificationDelegate.shared
         CloudSync.ensureDefaultEnabled()
         #if os(iOS)
         // Install the delegate on process launch, including a Watch Connectivity wake.
@@ -49,6 +51,9 @@ struct FiveEggsApp: App {
     var body: some Scene {
         mainWindow
         #if os(iOS)
+            .backgroundTask(.appRefresh(MeterHistory.refreshID)) {
+                await FiveEggsRuntime.shared.refreshMetersInBackground()
+            }
             .backgroundTask(.appRefresh(LaundryLiveActivities.refreshID)) {
                 await FiveEggsRuntime.shared.refreshLaundryInBackground()
             }
@@ -97,6 +102,14 @@ struct FiveEggsApp: App {
                         }
                     }
                     .task(id: scenePhase == .active ? ObjectIdentifier(session.campus) : nil) {
+                        guard scenePhase == .active else { return }
+                        repeat {
+                            await session.campus.campusCard.collectDailyReadings()
+                            let next = MeterSample.start(daysAgo: -1)
+                            try? await Task.sleep(for: .seconds(max(1, next.timeIntervalSinceNow)))
+                        } while !Task.isCancelled
+                    }
+                    .task(id: scenePhase == .active ? ObjectIdentifier(session.campus) : nil) {
                         if scenePhase == .active { await session.campus.awaitChaoxingSync() }
                     }
                     .onChange(of: scenePhase, initial: true) { _, phase in
@@ -135,6 +148,9 @@ struct FiveEggsApp: App {
             .environment(accountRuntime.cloudSync)
             .fiveEggsPalette(palette)
             .preferredColorScheme(theme.colorScheme)
+            #if os(iOS)
+            .onChange(of: palette) { accountRuntime.watch.republish() }
+            #endif
             .task { accountRuntime.loadSavedAccount() }
             .task(id: scenePhase) {
                 AppDebug.log("app.phase=\(scenePhase)")
@@ -361,6 +377,15 @@ final class FiveEggsRuntime {
     }()
 
     #if os(iOS)
+    func refreshMetersInBackground() async {
+        loadSavedAccount()
+        if let session {
+            await session.campus.campusCard.collectDailyReadings()
+        } else if !didLoadAccount {
+            MeterHistory.schedule()
+        }
+    }
+
     func refreshLaundryInBackground() async {
         guard !LaundryLiveActivities.trackedOrderIDs.isEmpty else { return }
         defer { LaundryLiveActivities.scheduleRefresh(afterCheck: true) }
@@ -379,7 +404,7 @@ final class FiveEggsRuntime {
             UserDefaults.standard.set(LegalDocument.revisions, forKey: LegalDocument.acceptanceKey)
         } else {
             do {
-                try WUSTAccount.clearSignIn(studentID: id, in: accountContainer.mainContext)
+                try WUSTAccount.clearSignIn(studentID: id, in: accountContainer.mainContext, explicitLogout: false)
                 UserDefaults.standard.set(false, forKey: Self.restoreKey)
             } catch {
                 signOutFailed = true
@@ -678,6 +703,14 @@ struct StudentTabs: View {
 
     var body: some View {
         navigation
+        #if DEBUG
+        .onAppear {
+            if ProcessInfo.processInfo.arguments.contains("-previewCampusCard") {
+                selection = .tools
+                toolRoute = .tool(.campusCard)
+            }
+        }
+        #endif
         .sheet(item: $verification) { model in
             SecondaryVerificationView(model: model)
         }

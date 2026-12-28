@@ -12,8 +12,8 @@ struct CreditsTool: View {
 
     var body: some View {
         ScrollView {
-            CachedToolQuery(key: "credits.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchCreditProgress() } ?? ReviewSamples.credits() }) { progress in
-                let stats: CreditStats? = progress.pastSemesterStatistics.map { stats in
+            CachedToolQuery(metricKey: "credits.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchCreditProgress() } ?? ReviewSamples.credits() }) { progress in
+                let stats: CreditStats? = progress?.pastSemesterStatistics.map { stats in
                     CreditStats(
                         completedCredits: credit(stats.completedCredits),
                         completedCourses: stats.completedCourseCount.map { String($0) },
@@ -21,7 +21,7 @@ struct CreditsTool: View {
                         hasFailures: (stats.failedCourseCount ?? 0) > 0
                     )
                 }
-                let courses: [CreditCourse] = progress.courses.map { course in
+                let courses: [CreditCourse] = progress?.courses.map { course in
                     let status = academicText(course.status)
                     return CreditCourse(
                         name: course.courseName,
@@ -31,11 +31,12 @@ struct CreditsTool: View {
                         tone: status.map { AcademicTone(status: $0) } ?? .muted,
                         credits: course.credits
                     )
-                }
+                } ?? []
                 CreditsBoard(
-                    stats: stats,
-                    categories: progress.courseCategories.map { CreditGoal($0) },
-                    electives: progress.generalElectives.map { CreditGoal($0) },
+                    stats: progress == nil ? CreditStats(completedCredits: "—", completedCourses: nil,
+                                                         failedCourses: nil, hasFailures: false) : stats,
+                    categories: progress?.courseCategories.map { CreditGoal($0) } ?? [],
+                    electives: progress?.generalElectives.map { CreditGoal($0) } ?? [],
                     courses: courses
                 )
             }
@@ -174,7 +175,7 @@ private struct CreditsOverview: View {
                 : AnyLayout(HStackLayout(alignment: .center, spacing: 20))
             layout {
                 if typeSize.isAccessibilitySize && !measurable.isEmpty {
-                    Text("分类达标 \(done)/\(measurable.count)").font(.headline)
+                    Text("分类达标 \(done)/\(measurable.count)").rollingValue().font(.headline)
                 } else if !measurable.isEmpty {
                     AcademicRing(
                         progress: Double(done) / Double(measurable.count),
@@ -183,9 +184,8 @@ private struct CreditsOverview: View {
                         animated: true
                     ) {
                         VStack(spacing: 1) {
-                            Text("\(done)/\(measurable.count)")
+                            Text("\(done)/\(measurable.count)").rollingValue()
                                 .font(.system(.title3, design: .rounded).weight(.bold))
-                                .monospacedDigit()
                             Text("分类达标")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -200,9 +200,8 @@ private struct CreditsOverview: View {
                             Text("已获得学分")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            Text(stats.completedCredits)
+                            Text(stats.completedCredits).rollingValue()
                                 .font(.system(size: figureSize, weight: .bold, design: .rounded))
-                                .monospacedDigit()
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.6)
                         }
@@ -214,7 +213,7 @@ private struct CreditsOverview: View {
                             )
                         }
                     } else {
-                        Text(pendingText)
+                        Text(pendingText).rollingValue()
                             .font(.headline)
                     }
                 }
@@ -232,9 +231,8 @@ private struct CreditsFact: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(value)
+            Text(value).rollingValue()
                 .font(.system(.subheadline, design: .rounded).weight(.bold))
-                .monospacedDigit()
                 .foregroundStyle(tint)
             Text(label)
                 .font(.caption)
@@ -256,9 +254,8 @@ private struct CreditGoalTile: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.green)
                 } else {
-                    Text(goal.percentText)
+                    Text(goal.percentText).rollingValue()
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
@@ -274,16 +271,14 @@ private struct CreditGoalTile: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(credit(goal.earned))
+                    Text(credit(goal.earned)).rollingValue()
                         .font(.system(.title3, design: .rounded).weight(.bold))
-                        .monospacedDigit()
-                    Text("/ \(credit(goal.required))")
+                    Text("/ \(credit(goal.required))").rollingValue()
                         .font(.caption)
-                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 if let remaining = goal.remainingText {
-                    Text(remaining)
+                    Text(remaining).rollingValue()
                         .font(.caption2)
                         .foregroundStyle(goal.isDone ? Color.green : Color.secondary)
                 }
@@ -357,7 +352,7 @@ private struct CreditCourseRow: View {
             : AnyLayout(HStackLayout(spacing: 12))
         layout {
             if typeSize.isAccessibilitySize {
-                Text("\(credit(course.credits)) 学分").font(.caption)
+                Text("\(credit(course.credits)) 学分").rollingValue().font(.caption)
             } else {
                 CreditCoin(value: credit(course.credits))
             }
@@ -384,9 +379,8 @@ private struct CreditCoin: View {
 
     var body: some View {
         VStack(spacing: -1) {
-            Text(value)
+            Text(value).rollingValue()
                 .font(.system(.callout, design: .rounded).weight(.bold))
-                .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Text("学分")

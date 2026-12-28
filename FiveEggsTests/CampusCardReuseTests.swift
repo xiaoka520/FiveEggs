@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import Synchronization
 import Testing
 @testable import FiveEggs
@@ -39,6 +40,104 @@ struct CampusCardReuseTests {
         #expect(try cloud.read() == nil)
     }
 
+    @Test func schoolLogoutKeepsCardUntilExplicitExitOrAccountSwitch() async throws {
+        let config = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: WUSTAccount.self, configurations: config)
+        let context = container.mainContext
+        let id = UUID().uuidString
+        let profile = StudentProfile(studentID: id)
+        let other = StudentProfile(studentID: UUID().uuidString)
+        let login = CampusCardCredential.item(for: id)
+        let meters = CampusMeterPreferences.item(for: id)
+        let history = MeterHistory.item(for: id)
+        let sync = CampusCardSync(studentID: id)
+        defer { sync.explicitlySignedOut = false }
+        let reminderID = "meter." + UUID().uuidString
+        defer {
+            try? login.remove()
+            try? meters.remove()
+            try? history.remove()
+            UserDefaults.standard.removeObject(forKey: reminderID)
+            UserDefaults.standard.removeObject(forKey: reminderID + ".fireDate")
+        }
+        func bookmark(_ room: String) throws -> CampusElectricityLocation.Bookmark {
+            try JSONDecoder().decode(CampusElectricityLocation.Bookmark.self, from:
+                Data(#"{"address":"\#(room)","fields":{"room":"\#(room)"}}"#.utf8))
+        }
+        let saved = try CampusMeterPreferences(account: id, primary: bookmark("default"),
+                                               additional: bookmark("manual"), additionalModifiedAt: .now)
+        let credentials = CampusCardCredential(account: id, password: "012345",
+                                               snapshot: .init(accessToken: "valid", refreshToken: "refresh"))
+        func seed() throws {
+            try login.write(JSONEncoder().encode(credentials))
+            try meters.write(JSONEncoder().encode(saved))
+            let samples = [MeterSample(date: .now, quantity: 33, balance: 17)]
+            let readings = [MeterHistory(account: id, meter: saved.primary, samples: samples, reminderID: reminderID),
+                            MeterHistory(account: id, meter: try bookmark("manual"), samples: samples)]
+            try history.write(PropertyListEncoder().encode(readings))
+            UserDefaults.standard.set(true, forKey: reminderID)
+            UserDefaults.standard.set(Date.distantFuture, forKey: reminderID + ".fireDate")
+        }
+        _ = try WUSTAccount.recordLogin(profile: profile, password: nil, allowPasswordless: true, in: context)
+        try seed()
+        try WUSTAccount.clearSignIn(studentID: id, in: context)
+        CampusSession(studentID: id, context: context).close()
+        _ = try WUSTAccount.recordLogin(profile: profile, password: nil, allowPasswordless: true, in: context)
+        let transportConfig = URLSessionConfiguration.ephemeral
+        transportConfig.protocolClasses = [CardReuseProtocol.self]
+        let transport = URLSession(configuration: transportConfig)
+        defer { transport.invalidateAndCancel() }
+        let restored = CampusCardSession(studentID: id, resume: { CampusCardClient(snapshot: $0, session: transport) }) { _, _ in
+            Issue.record("Unexpected password login")
+            throw CampusCardError.loginFailed
+        }
+        restored.open()
+        #expect(restored.signedIn)
+        #expect(restored.summary.meters.map(\.address) == ["default", "manual"])
+        let histories = try MeterHistory.read(id)
+        #expect(histories.map(\.meter.address) == ["default", "manual"])
+        #expect(histories.first?.samples.first?.quantity == 33)
+        #expect(histories.last?.samples.first?.balance == 17)
+        #expect(histories.first?.reminder?.enabled == true)
+        #expect(UserDefaults.standard.object(forKey: reminderID + ".fireDate") == nil)
+        restored.signOut()
+        #expect(try login.read() == nil)
+        #expect(try meters.read() != nil)
+        #expect(try MeterHistory.read(id).first?.reminder?.enabled == true)
+        #expect(try MeterHistory.read(id).last?.samples.first?.balance == 17)
+        let client = CampusCardClient(snapshot: try #require(credentials.snapshot), session: transport)
+        restored.signIn(client, account: id, password: credentials.password, save: false)
+        #expect(restored.summary.meters.map(\.address) == ["default", "manual"])
+        restored.close()
+        try WUSTAccount.clearSignIn(studentID: id, in: context)
+        #expect(try meters.read() != nil)
+        #expect(try history.read() != nil)
+        _ = try WUSTAccount.recordLogin(profile: profile, password: nil, allowPasswordless: true, in: context)
+        try seed()
+        let next = CampusCardSession(studentID: id, resume: { CampusCardClient(snapshot: $0, session: transport) })
+        next.open()
+        next.signOut()
+        next.close()
+        #expect(UserDefaults.standard.object(forKey: reminderID + ".fireDate") == nil)
+        try WUSTAccount.clearSignIn(studentID: id, in: context)
+        #expect(!sync.explicitlySignedOut)
+        #expect(try login.read() == nil)
+        #expect(try meters.read() == nil)
+        #expect(try history.read() == nil)
+        #expect(!UserDefaults.standard.bool(forKey: reminderID))
+        try seed()
+        #expect(throws: WUSTAccount.LoginError.passwordRequired) {
+            _ = try WUSTAccount.recordLogin(profile: other, password: nil, in: context)
+        }
+        #expect(try login.read() != nil)
+        #expect(try meters.read() != nil)
+        _ = try WUSTAccount.recordLogin(profile: other, password: nil, allowPasswordless: true, in: context)
+        #expect(try login.read() == nil)
+        #expect(try meters.read() == nil)
+        #expect(try history.read() == nil)
+        #expect(!UserDefaults.standard.bool(forKey: reminderID))
+    }
+
     @Test func reuseAcrossLaunchAndRotateOnDemand() async throws {
         let id = UUID().uuidString
         let item = CampusCardCredential.item(for: id)
@@ -63,7 +162,7 @@ struct CampusCardReuseTests {
         }
         func seed(_ token: String) throws {
             let snapshot = CampusCardSessionSnapshot(accessToken: token, refreshToken: "refresh")
-            let record = CampusCardCredential(account: "demo", password: "fixture", snapshot: snapshot)
+            let record = CampusCardCredential(account: "demo", password: "012345", snapshot: snapshot)
             try item.write(JSONEncoder().encode(record))
         }
         CardReuseProtocol.exchanges.withLock { $0 = 0 }
@@ -121,6 +220,7 @@ struct CampusCardReuseTests {
         #expect(CardReuseProtocol.exchanges.withLock { $0 } == 3)
         #expect(logins == 1)
         #expect(retry.summary.card == 12)
+        defer { CampusCardSync(studentID: id).explicitlySignedOut = false }
         retry.signOut()
         #expect(retry.paymentBalance == nil)
         #expect(try item.read() == nil)

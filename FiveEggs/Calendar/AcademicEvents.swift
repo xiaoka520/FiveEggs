@@ -15,7 +15,12 @@ nonisolated struct AcademicEvent: Hashable, Sendable {
     var scope: String { kind.rawValue + "-" + Self.digest(term) }
 
     var id: String {
-        Self.digest([kind.rawValue, title, String(start.timeIntervalSince1970)].joined(separator: "\n"))
+        // 保留已同步考试和已导出 ICS 的旧标识，避免改标题后生成重复事件。
+        var identityTitle = title
+        if kind == .exam, let space = title.firstIndex(of: " "), ["考试", "Exam"].contains(String(title[..<space])) {
+            identityTitle.insert(contentsOf: " ·", at: space)
+        }
+        return Self.digest([kind.rawValue, identityTitle, String(start.timeIntervalSince1970)].joined(separator: "\n"))
     }
 
     static func digest(_ value: String) -> String {
@@ -51,7 +56,7 @@ struct AcademicEvents {
                       let day = calendar.date(byAdding: .day, value: (week - 1) * 7 + course.weekday - 1,
                                               to: schedule.firstMonday) else { skipped += 1; incomplete.insert(.course); continue }
                 let notes = [String(localized: "第 \(week) 周"), course.sections, meeting.teacher]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
                 events.append(.init(kind: .course, term: term, title: course.name,
                                     start: day.addingTimeInterval(Double(first * 60)),
                                     end: day.addingTimeInterval(Double(last * 60)),
@@ -76,8 +81,8 @@ struct AcademicEvents {
         for exam in exams {
             guard let time = exam.timeRange, time.start < time.end, !exam.courseName.isEmpty
             else { skipped += 1; incomplete.insert(.exam); continue }
-            let room = [academicText(exam.campus), academicText(exam.location)].compactMap { $0 }.joined(separator: " · ")
-            events.append(.init(kind: .exam, term: term, title: String(localized: "考试 · \(exam.courseName)"),
+            let room = [academicText(exam.campus), academicText(exam.location)].compactMap { $0 }.joined(separator: " ")
+            events.append(.init(kind: .exam, term: term, title: String(localized: "考试 \(exam.courseName)"),
                                 start: time.start, end: time.end, location: room.isEmpty ? nil : room,
                                 notes: academicText(exam.examSession)))
         }

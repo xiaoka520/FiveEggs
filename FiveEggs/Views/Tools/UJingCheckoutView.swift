@@ -13,6 +13,7 @@ enum UJingAlipay {
     static let returned = Notification.Name("FiveEggs.UJingAlipayReturned")
 
     static func launch(_ order: String) {
+        LaundryDiagnostics.ujing("alipay.launch")
         AlipaySDK.defaultService().payOrder(order, fromScheme: scheme) { _ in
             Task { @MainActor in NotificationCenter.default.post(name: returned, object: nil) }
         }
@@ -20,6 +21,7 @@ enum UJingAlipay {
 
     static func handle(_ url: URL) -> Bool {
         guard url.scheme == scheme, url.host == "safepay" else { return false }
+        LaundryDiagnostics.ujing("alipay.return")
         AlipaySDK.defaultService().processOrder(withPaymentResult: url) { _ in
             Task { @MainActor in NotificationCenter.default.post(name: returned, object: nil) }
         }
@@ -113,7 +115,7 @@ struct UJingCheckoutView: View {
                 guard let washer, let selected, !submitting, orderID == nil else { return }
                 run {
                     submitting = true
-                    let id = try await session.authorizedUJing {
+                    let id = try await session.authorizedUJing("createOrder") {
                         try await service.createWasherOrder(washer: washer, program: selected, credential: $0)
                     }
                     orderID = id
@@ -128,7 +130,7 @@ struct UJingCheckoutView: View {
                 guard let bill, !paying, !paid else { return }
                 run {
                     paying = true
-                    let action = try await session.authorizedUJing { try await service.prepareAlipay(bill: bill, credential: $0) }
+                    let action = try await session.authorizedUJing("prepareAlipay") { try await service.prepareAlipay(bill: bill, credential: $0) }
                     guard session.ujingModifiedAt == version else { return }
                     switch action {
                     case .openCashier(let value): UJingAlipay.launch(value)
@@ -167,7 +169,9 @@ struct UJingCheckoutView: View {
                 if let mode = device.programs.first(where: { $0.id == bill.programID }) ?? selected {
                     LabeledContent("洗衣模式", value: mode.name)
                 }
-                LabeledContent("应付金额", value: price(bill.amountFen))
+            }
+            LabeledContent("应付金额") {
+                Text(bill.map { price($0.amountFen) } ?? "—").rollingValue()
             }
             if paying {
                 Button("查询付款结果") { run { try await verify(id) } }
@@ -185,8 +189,8 @@ struct UJingCheckoutView: View {
     private var summary: String {
         guard let washer else { return "" }
         let mode = washer.programs.first { $0.id == bill?.programID } ?? selected
-        let amount = bill?.amountFen ?? mode?.priceFen ?? 0
-        return "\(washer.storeName) \(washer.deviceNo) 号\n\(mode?.name ?? "") \(price(amount))\n付款后请在机器旁确认启动。"
+        let amount = (bill?.amountFen ?? mode?.priceFen).map(price) ?? "—"
+        return "\(washer.storeName) \(washer.deviceNo) 号\n\(mode?.name ?? "") \(amount)\n付款后请在机器旁确认启动。"
     }
 
     private func price(_ fen: Int) -> String { String(format: "¥%.2f", Double(fen) / 100) }
@@ -199,6 +203,7 @@ struct UJingCheckoutView: View {
             defer { busy = false }
             do { try await work() }
             catch {
+                LaundryDiagnostics.ujingFailure("checkout", error)
                 if submitting { issue = "下单结果未确认，请返回查看本人订单，勿重复下单。" }
                 else if paying { issue = "付款结果未确认，请查询订单，勿重复支付。" }
                 else if error is UJingError || error is UJingCheckoutError { issue = error.localizedDescription }
@@ -210,6 +215,7 @@ struct UJingCheckoutView: View {
     private func openCamera() async {
         guard DataScannerViewController.isSupported, await AVCaptureDevice.requestAccess(for: .video),
               DataScannerViewController.isAvailable else {
+            LaundryDiagnostics.ujing("camera.unavailable")
             issue = "相机不可用，请检查权限或从相册识别。"
             return
         }
@@ -229,7 +235,7 @@ struct UJingCheckoutView: View {
 
     func scanAndRecord(_ code: String, preferences: LaundryPreferences) async throws -> UJingWasher {
         guard session.ujingModifiedAt == version else { throw CancellationError() }
-        let device = try await session.authorizedUJing { try await service.scanWasher(qrCode: code, credential: $0) }
+        let device = try await session.authorizedUJing("scanWasher") { try await service.scanWasher(qrCode: code, credential: $0) }
         guard session.ujingModifiedAt == version else { throw CancellationError() }
         preferences.recordWasher(id: device.deviceID, storeName: device.storeName, deviceNo: device.deviceNo)
         return device
@@ -240,6 +246,7 @@ struct UJingCheckoutView: View {
         selected = nil
         let device = try await scanAndRecord(code, preferences: .ujing)
         washer = device
+        LaundryDiagnostics.ujing("washer.saved")
         if let id = device.existingOrderID {
             orderID = id
             try await loadBill(id, device)
@@ -248,7 +255,7 @@ struct UJingCheckoutView: View {
 
     private func loadBill(_ id: String, _ device: UJingWasher) async throws {
         guard session.ujingModifiedAt == version else { return }
-        let current = try await session.authorizedUJing { try await service.fetchBill(orderID: id, washer: device, credential: $0) }
+        let current = try await session.authorizedUJing("bill") { try await service.fetchBill(orderID: id, washer: device, credential: $0) }
         if let selected, let mode = current.programID, mode != selected.id { throw UJingCheckoutError.mismatch }
         bill = current
         paid = current.paid
@@ -263,12 +270,14 @@ struct UJingCheckoutView: View {
         for attempt in 0..<3 {
             if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
             guard version == session.ujingModifiedAt else { return }
-            if try await session.authorizedUJing({ try await service.isPaymentConfirmed(orderID: id, credential: $0) }) {
+            if try await session.authorizedUJing("paymentStatus", { try await service.isPaymentConfirmed(orderID: id, credential: $0) }) {
+                LaundryDiagnostics.ujing("payment.confirmed")
                 paid = true
                 await session.refreshUJingRunning()
                 return
             }
         }
+        LaundryDiagnostics.ujing("payment.unconfirmed")
         issue = "尚未确认付款。如已取消，请在 U 净中核对订单。"
     }
 }
@@ -336,7 +345,7 @@ private struct UJingStartSection: View {
         checking = true
         defer { checking = false }
         do {
-            let detail = try await session.authorizedUJing {
+            let detail = try await session.authorizedUJing("orderDetail") {
                 try await service.fetchOrderDetail(orderID: orderID, credential: $0)
             }
             guard detail.deviceID == washer.deviceID else { throw UJingBluetoothError.notReady }
@@ -360,7 +369,7 @@ private struct UJingStartSection: View {
         do {
             try Task.checkCancellation()
             guard version == session.ujingModifiedAt else { return }
-            let detail = try await session.authorizedUJing {
+            let detail = try await session.authorizedUJing("bluetoothStart") {
                 try await service.startBluetoothWasher(washer, orderID: orderID, credential: $0)
             }
             sent = true

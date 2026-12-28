@@ -96,7 +96,7 @@ final class SecondaryVerificationModel: Identifiable {
     var automaticRecoveryFailure: AutomaticReAuthFailure?
     /// Login account (student ID), used so the Passwords app suggests the credential that
     /// belongs to this user rather than any entry for the school's site.
-    private let account: String?
+    let account: String?
     private(set) var challenge: AuthServerReAuthChallenge
     /// Whether a confirmed OTP secret exists in this device's Keychain for this account.
     private(set) var hasLocalToken = false

@@ -962,6 +962,7 @@ struct LaundryCameraSheet: View {
         }
         .background(.black)
         .presentationBackground(.black)
+        .viewportSheet()
     }
 }
 

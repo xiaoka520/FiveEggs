@@ -112,7 +112,16 @@ final class NoticeFeed {
 
     private func accept(_ page: NoticePage, at url: URL?) {
         if url == nil {
-            rows.removeAll()
+            // 已经翻页时，首屏更新不能丢掉后续页面。以 URL 去重并保留分页游标。
+            if let second = page.nextPageURL, pages.contains(second), second != page.url {
+                var seen = Set<URL>()
+                let fresh = page.items.filter { seen.insert($0.url).inserted }
+                let tail = rows.map(\.notice).filter { seen.insert($0.url).inserted }
+                let merged = fresh + tail
+                if merged != rows.map(\.notice) { rows = NoticeEntry.rows(merged) }
+                articles = seen
+                return
+            }
             pages.removeAll()
             articles.removeAll()
         }
@@ -120,7 +129,11 @@ final class NoticeFeed {
         pages.insert(url ?? source.listURL)
         pages.insert(page.url)
         let additions = page.items.filter { articles.insert($0.url).inserted }
-        rows.append(contentsOf: NoticeEntry.rows(additions, offset: rows.count, after: rows.last?.notice.publishedDate))
+        if url == nil {
+            if additions != rows.map(\.notice) { rows = NoticeEntry.rows(additions) }
+        } else {
+            rows.append(contentsOf: NoticeEntry.rows(additions, offset: rows.count, after: rows.last?.notice.publishedDate))
+        }
         next = page.nextPageURL.flatMap { pages.contains($0) ? nil : $0 }
     }
 }

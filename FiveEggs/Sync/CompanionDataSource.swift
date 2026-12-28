@@ -63,13 +63,13 @@ final class CompanionDataSource {
         let weekday = (calendar.component(.weekday, from: today) + 5) % 7
         let monday = calendar.date(byAdding: .day, value: -weekday, to: today) ?? today
         let courses = (1...7).map { day in
-            WatchSnapshot.Course(name: String(localized: "示例 · 高等数学"), location: String(localized: "教三楼 302"), weekday: day,
+            WatchSnapshot.Course(name: String(localized: "示例 高等数学"), location: String(localized: "教三楼 302"), weekday: day,
                                  weeks: Array(1...4), sections: String(localized: "第 1、2 节"),
                                  startMinute: 480, time: "08:00–09:35", endMinute: 575)
         }
         let examDate = calendar.date(byAdding: .day, value: 3, to: today) ?? today
         let examStart = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: examDate) ?? examDate
-        let exams = [WatchSnapshot.Exam(name: String(localized: "示例 · 高等数学"), time: nil, start: examStart,
+        let exams = [WatchSnapshot.Exam(name: String(localized: "示例 高等数学"), time: nil, start: examStart,
                                         end: examStart.addingTimeInterval(7_200), location: String(localized: "教三楼 302"),
                                         campus: String(localized: "黄家湖"), seat: "16")]
         return WatchSnapshot.Content(

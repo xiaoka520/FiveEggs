@@ -5,6 +5,34 @@ import WUSTFoundation
 
 @MainActor
 struct TermSelectionTests {
+    @Test func changingRoomPreservesCourseBlock() throws {
+        let first = CourseMeeting(name: "C语言程序设计", weekday: .tuesday, weeks: [17], sections: [7, 8], location: "在线课程")
+        let next = CourseMeeting(name: first.name, weekday: .tuesday, weeks: [18], sections: [7, 8], location: "教一楼 201")
+        let other = CourseMeeting(name: "英语", weekday: .tuesday, weeks: [19], sections: [7, 8])
+        for showOthers in [false, true] {
+            func block(_ week: Int) throws -> TimetableWeekGrid.Block {
+                let meetings = [first, next, other].filter { showOthers || $0.weeks.contains(week) }
+                return try #require(TimetableWeekGrid.columns(for: meetings, dayCount: 7, prioritizing: week)[1].first)
+            }
+            let before = try block(17)
+            let after = try block(18)
+            let different = try block(19)
+            #expect(before.id == after.id)
+            #expect(after.id != different.id)
+            #expect(after.items.first?.meeting == next)
+        }
+    }
+
+    @Test func otherWeeksOnlyFillUnoccupiedRows() {
+        let odd = CourseMeeting(name: "单周", weekday: .monday, weeks: [1], sections: [1, 2])
+        let even = CourseMeeting(name: "双周", weekday: .monday, weeks: [2], sections: [1, 2, 3, 4])
+        let first = TimetableWeekGrid.columns(for: [even, odd], dayCount: 7, prioritizing: 1)[0]
+        #expect(first.flatMap(\.items).map(\.meeting) == [odd, even])
+        #expect(first.flatMap(\.items).map(\.sections) == [1...2, 3...4])
+        let second = TimetableWeekGrid.columns(for: [odd, even], dayCount: 7, prioritizing: 2)[0]
+        #expect(second.flatMap(\.items).map(\.meeting) == [even])
+    }
+
     let a = AcademicTerm(id: "A", name: "A")
     let b = AcademicTerm(id: "B", name: "B")
 

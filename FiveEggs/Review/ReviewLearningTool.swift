@@ -52,9 +52,9 @@ struct ReviewLearningTool: View {
         } else if tool == .weLearn {
             LearningTaskSection(title: "未完成", count: 2) {
                 LearningTaskCard(course: String(localized: "大学英语"), symbol: "book.pages",
-                                 title: "Unit 3 · Listening", kind: Text("听力练习"), deadline: due)
+                                 title: "Unit 3 Listening", kind: Text("听力练习"), deadline: due)
                 LearningTaskCard(course: String(localized: "大学英语"), symbol: "book.pages",
-                                 title: "Unit 4 · Reading", kind: Text("阅读练习"), deadline: nil)
+                                 title: "Unit 4 Reading", kind: Text("阅读练习"), deadline: nil)
             }
         } else {
             let shared = tool == .zhihuishu

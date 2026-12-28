@@ -176,7 +176,7 @@ private struct CampusWidgetView: View {
             Text("\(campusTime(end)) 结束")
         } else if let start = event.start, calendar.isDate(start, inSameDayAs: entry.date) {
             ViewThatFits(in: .horizontal) {
-                Text("\(eventTime(event, includeDay: false)) · 还有\(Text(start, style: .relative))")
+                Text("\(eventTime(event, includeDay: false)) 还有\(Text(start, style: .relative))")
                     .font(.system(size: 13, weight: .semibold))
                     .fixedSize()
                 eventTime(event, includeDay: false)
@@ -200,7 +200,7 @@ private struct CampusWidgetView: View {
                 .monospacedDigit()
                 .minimumScaleFactor(0.55)
         }
-        Text([event.location, event.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+        Text([event.location, event.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  "))
             .foregroundStyle(.secondary)
             .truncationMode(.middle)
         if let created = event.orderCreatedAt, created <= entry.date, entry.date < end {

@@ -42,11 +42,11 @@ struct GradesTool: View {
             }
             .desktopToolWidth(1040)
             ScrollView {
-                CachedToolQuery(key: "grades.results", query: GradeQuery(
+                CachedToolQuery(metricKey: "grades.results", query: GradeQuery(
                     termID: term.isEmpty ? nil : term, courseNatureID: nature.isEmpty ? nil : nature,
                     courseName: submittedName, displayMode: bestOnly ? .best : .all, includesRetakes: includesRetakes
                 ), load: { query in try await campus?.request(replay: .readOnly) { try await $0.fetchGrades(query: query) } ?? ReviewSamples.grades(query) }) { report in
-                    let entries: [GradeEntry] = report.records.map { record in
+                    let entries: [GradeEntry] = report?.records.map { record in
                         GradeEntry(
                             course: record.courseName,
                             score: academicText("\(record.score)") ?? "—",
@@ -54,8 +54,8 @@ struct GradesTool: View {
                             term: academicText(record.termID),
                             fields: record.fields.map { (name: $0.name, value: $0.value) }
                         )
-                    }
-                    GradeBoard(entries: entries, isDemo: campus == nil)
+                    } ?? []
+                    GradeBoard(entries: entries, isDemo: campus == nil, loading: report == nil)
                 }
                 .padding(16)
                 .desktopToolWidth(1040)
@@ -307,9 +307,10 @@ private struct GradeBoard: View {
     @State private var twoColumns = false
     let entries: [GradeEntry]
     let isDemo: Bool
+    var loading = false
 
     var body: some View {
-        if entries.isEmpty {
+        if entries.isEmpty && !loading {
             AcademicEmptyState(
                 title: "没有符合条件的成绩",
                 message: "换个学期或课程性质，或清空搜索后再试",
@@ -317,7 +318,7 @@ private struct GradeBoard: View {
             )
         } else {
             LazyVStack(alignment: .leading, spacing: 24) {
-                GradeOverview(entries: entries, isDemo: isDemo)
+                GradeOverview(entries: entries, isDemo: isDemo, loading: loading)
                 ForEach(GradeTermGroup.make(from: entries)) { group in
                     GradeTermSection(group: group, twoColumns: twoColumns && typeSize <= .xLarge)
                 }
@@ -331,6 +332,7 @@ private struct GradeOverview: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let entries: [GradeEntry]
     let isDemo: Bool
+    let loading: Bool
     @ScaledMetric(relativeTo: .largeTitle) private var figureSize: CGFloat = 52
 
     var body: some View {
@@ -345,9 +347,8 @@ private struct GradeOverview: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(gradePointText(summary.gpa))
+                        Text(gradePointText(summary.gpa)).rollingValue()
                             .font(.system(size: figureSize, weight: .bold, design: .rounded))
-                            .monospacedDigit()
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
                         Text("/ 4.0")
@@ -358,7 +359,7 @@ private struct GradeOverview: View {
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 6) {
-                    GradeOverviewFact(value: "\(entries.count)", label: "门课程")
+                    GradeOverviewFact(value: loading ? "—" : "\(entries.count)", label: "门课程")
                     if let earned = summary.earnedCredits {
                         GradeOverviewFact(value: gradeNumber(earned, digits: 1), label: "学分")
                     }
@@ -368,11 +369,13 @@ private struct GradeOverview: View {
                 }
                 .padding(.top, 4)
             }
-            if typeSize.isAccessibilitySize {
+            if loading {
+                EmptyView()
+            } else if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(ScoreBand.allCases) { band in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(band.title) · \(summary.bandCounts[band] ?? 0) 门").font(.subheadline)
+                            Text("\(band.title) \(summary.bandCounts[band] ?? 0) 门").rollingValue().font(.subheadline)
                             Text("绩点 \(band.range)").font(.caption).foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .combine)
@@ -399,9 +402,8 @@ private struct GradeOverviewFact: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(value)
+            Text(value).rollingValue()
                 .font(.system(.headline, design: .rounded))
-                .monospacedDigit()
                 .foregroundStyle(tint)
             Text(label)
                 .font(.caption)
@@ -426,9 +428,8 @@ private struct GradeHistogram: View {
             ForEach(ScoreBand.allCases) { band in
                 let count = counts[band] ?? 0
                 VStack(spacing: 6) {
-                    Text("\(count)")
+                    Text("\(count)").rollingValue()
                         .font(.caption.weight(.semibold))
-                        .monospacedDigit()
                         .foregroundStyle(count > 0 ? Color.primary : Color.secondary)
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(band.color.gradient)
@@ -473,9 +474,9 @@ private struct GradeTermSection: View {
                     .font(.title3.weight(.bold))
                     .foregroundStyle(Color.primary)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                Text("\(group.entries.count) 门")
+                Text("\(group.entries.count) 门").rollingValue()
                 if let average = group.average {
-                    Text("绩点 \(gradeNumber(average))")
+                    Text("绩点 \(gradeNumber(average))").rollingValue()
                 }
             }
             .font(.subheadline)
@@ -530,9 +531,9 @@ private struct GradeRow: View {
                         Text(band.title).font(.caption.bold()).foregroundStyle(.primary)
                     }
                     if typeSize.isAccessibilitySize {
-                        Text("成绩 \(entry.score) · 绩点 \(gradePointText(entry.point))").font(.subheadline)
+                        Text("成绩 \(entry.score)  绩点 \(gradePointText(entry.point))").rollingValue().font(.subheadline)
                         if !entry.metaItems.isEmpty {
-                            Text(entry.metaItems.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            Text(entry.metaItems.joined(separator: "  ")).font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
                         AcademicMetaRow(items: entry.metaItems)
@@ -571,9 +572,8 @@ private struct GradeDial: View {
             tint: entry.band?.color ?? .secondary,
             animated: animated
         ) {
-            Text(entry.point.map { gradeNumber($0) } ?? "—")
+            Text(entry.point.map { gradeNumber($0) } ?? "—").rollingValue()
                 .font(.system(size: diameter * 0.3, weight: .bold, design: .rounded))
-                .monospacedDigit()
                 .foregroundStyle(AcademicInk(tint: entry.tone.color))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)

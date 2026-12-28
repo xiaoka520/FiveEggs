@@ -99,6 +99,25 @@ struct UJingSessionTests {
         #expect(changes == 3)
     }
 
+    #if DEBUG
+    @Test func diagnosticCodesWithoutPayloads() async throws {
+        let secret = UUID().uuidString
+        let failure = NSError(domain: secret, code: 42, userInfo: [NSLocalizedDescriptionKey: secret])
+        for error in [UJingError.rejected(1614), UJingError.http(500), failure, CancellationError()] as [Error] {
+            do {
+                try await LaundryDiagnostics.ujingRequest("testQuery") { throw error }
+            } catch {}
+        }
+        for log in [LaundryDiagnostics.entries, AppDebug.entries] {
+            let lines = log.filter { $0.contains("ujing.testQuery") }.joined(separator: "\n")
+            #expect(lines.contains("serviceCode=1614"))
+            #expect(lines.contains("HTTP=500"))
+            #expect(lines.contains("cancelled"))
+            #expect(!lines.contains(secret))
+        }
+    }
+    #endif
+
     @Test func staleRequestsAndCloudSignOut() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -111,7 +130,7 @@ struct UJingSessionTests {
         session.rememberUJingRooms([], isNearby: true, version: old)
         #expect(session.lastUJingRooms?.isNearby == true)
         do {
-            try await session.authorizedUJing { _ in
+            try await session.authorizedUJing("runningOrders") { _ in
                 try session.setUJingCredential(credential)
                 throw UJingError.loginRequired
             }
@@ -130,7 +149,7 @@ struct UJingSessionTests {
         #expect(session.ujingCredential != nil)
         #expect(changes == 2)
         do {
-            try await session.authorizedUJing { _ in throw UJingError.loginRequired }
+            try await session.authorizedUJing("runningOrders") { _ in throw UJingError.loginRequired }
         } catch UJingError.loginRequired {}
         #expect(session.ujingCredential == nil)
         #expect(changes == 3)

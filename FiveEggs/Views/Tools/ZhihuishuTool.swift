@@ -18,6 +18,7 @@ struct ZhihuishuTool: View {
                         Button("重试") { session.refresh() }.buttonStyle(.bordered)
                     }.academicCard()
                 }
+                if session.loading && session.tasks == nil { LearningTaskPlaceholder(title: "作业") }
                 if let tasks = session.tasks {
                     if session.failed {
                         Text("下方为上次读取的结果。").font(.footnote).foregroundStyle(.secondary)
@@ -49,9 +50,9 @@ struct ZhihuishuTool: View {
                         ForEach(session.issues.indices, id: \.self) { i in
                             switch session.issues[i].list {
                             case .directory(let kind):
-                                Text("\(Text(kind.label)) · \(Text("课程目录"))")
+                                Text("\(Text(kind.label)) \(Text("课程目录"))")
                             case .tasks(let course, let kind):
-                                Text("\(Text(course.kind.label)) · \(course.name) · \(Text(kind == .exam ? "考试" : "作业"))")
+                                Text("\(Text(course.kind.label)) \(course.name) \(Text(kind == .exam ? "考试" : "作业"))")
                             }
                             Text(campusErrorMessage(session.issues[i].reason)).foregroundStyle(.secondary)
                         }

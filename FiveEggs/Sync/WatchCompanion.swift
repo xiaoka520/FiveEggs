@@ -2,6 +2,7 @@
 import Observation
 import OSLog
 import UIKit
+import SwiftUI
 import WatchConnectivity
 
 @MainActor
@@ -61,10 +62,16 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
               connection.isPaired, connection.isWatchAppInstalled else { return }
         let previous = (connection.applicationContext[WatchSnapshot.contextKey] as? Data)
             .flatMap { try? JSONDecoder().decode(WatchSnapshot.self, from: $0) }
-        if !force, let previous, previous.content == content { return }
+        let palette = UserDefaults.standard.string(forKey: AppPalette.storageKey)
+            .flatMap(AppPalette.init(rawValue:)) ?? .single
+        var environment = EnvironmentValues()
+        environment.colorScheme = .dark
+        let fill = palette.buttonFill.resolve(in: environment)
+        let color = WatchSnapshot.TicketColor(red: fill.red, green: fill.green, blue: fill.blue)
+        if !force, let previous, previous.content == content, previous.ticketColor == color { return }
         let sentAt = max(.now, max(lastSentAt, previous?.sentAt ?? .distantPast).addingTimeInterval(0.001))
         do {
-            let data = try JSONEncoder().encode(WatchSnapshot(sentAt: sentAt, content: content))
+            let data = try JSONEncoder().encode(WatchSnapshot(ticketColor: color, sentAt: sentAt, content: content))
             try connection.updateApplicationContext([WatchSnapshot.contextKey: data])
             lastSentAt = sentAt
             AppDebug.log("watch.published force=\(force)")

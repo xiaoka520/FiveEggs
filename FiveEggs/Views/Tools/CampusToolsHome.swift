@@ -48,7 +48,8 @@ struct CampusToolsHome: View {
                 guard scenePhase == .active, let campus else { return }
                 while !Task.isCancelled {
                     await campus.checkEvaluations()
-                    try? await Task.sleep(for: .seconds(900))
+                    let delay = campus.nextEvaluationCheck?.timeIntervalSinceNow ?? 900
+                    try? await Task.sleep(for: .seconds(max(1, min(delay, 900))))
                 }
             }
             .task(id: tools.contains(.chaoxing) ? campus.map { ObjectIdentifier($0) } : nil) {
@@ -156,8 +157,8 @@ struct CampusToolsHome: View {
                         category(.academics, order: order, columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: academicCount))
                         let pair = Array(repeating: GridItem(.flexible(), spacing: 14), count: 2)
                         HStack(alignment: .top, spacing: 14) {
-                            category(.services, order: order, columns: pair)
                             category(.life, order: order, columns: pair)
+                            category(.services, order: order, columns: pair)
                         }
                     } else {
                         categories(order: order, columns: columns)

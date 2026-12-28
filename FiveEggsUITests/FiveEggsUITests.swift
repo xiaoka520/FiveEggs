@@ -9,6 +9,22 @@ import XCTest
 
 final class FiveEggsUITests: XCTestCase {
 
+    private let reviewAccount = "0000000000"
+
+    @MainActor
+    private func enterReviewAccount(_ account: XCUIElement) -> Bool {
+        if let text = account.value as? String, text != account.placeholderValue, !text.isEmpty {
+            account.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+            account.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
+        }
+        account.typeText(reviewAccount)
+        guard account.value as? String == reviewAccount else {
+            XCTFail("Demo account was not entered exactly. Skipping login.")
+            return false
+        }
+        return true
+    }
+
     override func setUpWithError() throws {
         // Put setup code here. This method is called before the invocation of each test method in the class.
 
@@ -41,13 +57,18 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         let password = app.secureTextFields["login.password"]
         password.tap()
         password.typeText("incorrect-demo-password")
         let agreement = app.buttons["同意用户服务协议及隐私政策"]
         if agreement.exists && agreement.value as? String != "已勾选" { agreement.tap() }
-        app.buttons["login.submit"].tap()
+        let submit = app.buttons["login.submit"]
+        guard submit.wait(for: \.isEnabled, toEqual: true, timeout: 3) else {
+            XCTFail("The login button did not enable after entering the demo credentials.")
+            return
+        }
+        submit.tap()
         let error = app.descendants(matching: .any)["login.error"]
         XCTAssertTrue(error.waitForExistence(timeout: 5))
         XCTAssertEqual(error.label, "演示账户密码有误。")
@@ -131,7 +152,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         app.swipeDown()
         app.buttons["忘记密码"].tap()
         XCTAssertTrue(app.staticTexts["演示模式"].waitForExistence(timeout: 5))
@@ -165,7 +186,7 @@ final class FiveEggsUITests: XCTestCase {
         add(screenshot)
 
         app.buttons["返回登录"].tap()
-        XCTAssertEqual(account.value as? String, "fiveeggs-review")
+        XCTAssertEqual(account.value as? String, reviewAccount)
         enterReviewPassword(in: app)
     }
 
@@ -177,7 +198,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         enterReviewPassword(in: app)
         XCTAssertFalse(app.staticTexts["演示模式"].exists)
         XCTAssertFalse(app.buttons["退出演示"].exists)
@@ -240,6 +261,117 @@ final class FiveEggsUITests: XCTestCase {
 
     #if os(iOS)
     @MainActor
+    func testLargeTextSignOutCancellation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO",
+                               "-AppleLanguages", "(zh-Hans)", "-UIPreferredContentSizeCategoryName",
+                               "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        account.tap()
+        guard enterReviewAccount(account) else { return }
+        enterReviewPassword(in: app, submitWithKeyboard: true)
+        app.tabBars.buttons["我"].tap()
+        let signOut = app.buttons["退出登录"]
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        signOut.tap()
+        let cancel = app.buttons["取消"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.8)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(signOut.isHittable)
+    }
+
+    @MainActor
+    private func openDemoTimetable() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        guard enterReviewAccount(account) else { return app }
+        enterReviewPassword(in: app, submitWithKeyboard: true)
+        XCTAssertTrue(app.buttons["下一周"].waitForExistence(timeout: 8))
+        return app
+    }
+
+    @MainActor
+    func testCampusGroupOrder() {
+        let app = openDemoTimetable()
+        app.buttons["工具"].tap()
+        let life = app.staticTexts["校园生活"]
+        let services = app.staticTexts["校园服务"]
+        let library = app.buttons["tools.library"]
+        let shuttle = app.buttons["tools.shuttle"]
+        XCTAssertTrue(life.waitForExistence(timeout: 5))
+        if !shuttle.isHittable { app.swipeUp() }
+        XCTAssertTrue(shuttle.waitForExistence(timeout: 4))
+        XCTAssertTrue(library.exists && services.exists)
+        XCTAssertTrue(life.frame.minY < services.frame.minY || life.frame.minX < services.frame.minX)
+        XCTAssertTrue(library.frame.minY < shuttle.frame.minY || library.frame.minX < shuttle.frame.minX)
+        captureStoreScreenshot(app, name: "campus-group-order")
+    }
+
+    @MainActor
+    func testSectionRulerSelection() {
+        let app = openDemoTimetable()
+        let slot = app.descendants(matching: .any)["周六，第 7 至 8 节"].firstMatch
+        XCTAssertTrue(slot.waitForExistence(timeout: 5))
+        slot.press(forDuration: 0.8)
+        let ruler = app.descendants(matching: .any)["节次"].firstMatch
+        XCTAssertTrue(ruler.waitForExistence(timeout: 5))
+        let frame = ruler.frame
+        func select(_ section: Int, _ text: String) {
+            ruler.coordinate(withNormalizedOffset: CGVector(dx: (CGFloat(section) - 0.5) / 12, dy: 0.3)).tap()
+            XCTAssertTrue((ruler.value as? String)?.contains(text) == true)
+            XCTAssertEqual(ruler.frame, frame)
+        }
+        select(5, "5–6")
+        select(7, "7–8")
+        select(5, "5–6")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "section-ruler"
+        shot.lifetime = .keepAlways
+        add(shot)
+        select(5, "第 5 节")
+    }
+
+    @MainActor
+    func testOtherWeekTimetable() {
+        let app = openDemoTimetable()
+        let course = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "形势与政策")).firstMatch
+        XCTAssertFalse(course.exists)
+        app.buttons["我"].tap()
+        app.buttons["设置"].tap()
+        let toggle = app.switches["timetable.showOtherWeeks"].firstMatch
+        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.isHittable)
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        captureStoreScreenshot(app, name: "other-week-setting")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["课表"].tap()
+        XCTAssertTrue(course.waitForExistence(timeout: 5))
+        XCTAssertTrue(course.label.contains("教三楼 106"))
+        XCTAssertTrue(course.label.contains("所选周不上课"))
+        let programming = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "周三", "程序设计基础")).firstMatch
+        XCTAssertTrue(programming.label.contains("实验中心 405"))
+        let frame = programming.frame
+        captureStoreScreenshot(app, name: "other-week-gray")
+        app.buttons["下一周"].tap()
+        captureStoreScreenshot(app, name: "other-week-active")
+        XCTAssertTrue(course.exists)
+        XCTAssertFalse(course.label.contains("所选周不上课"))
+        XCTAssertTrue(programming.label.contains("教三楼 201"))
+        XCTAssertEqual(programming.frame, frame)
+    }
+
+    @MainActor
     func testDemoEvaluation() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
@@ -248,8 +380,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
         account.tap()
-        account.typeText("fiveeggs-review")
-        guard account.value as? String == "fiveeggs-review" else { throw XCTSkip("Requires a clean demo simulator") }
+        guard enterReviewAccount(account) else { return }
         enterReviewPassword(in: app)
         app.buttons["我"].tap()
         guard app.buttons["演示账号"].waitForExistence(timeout: 5) else { XCTFail("Not in demo"); return }
@@ -317,7 +448,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         enterReviewPassword(in: app)
         app.buttons["工具"].tap()
 
@@ -359,7 +490,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         enterReviewPassword(in: app)
         app.buttons["工具"].tap()
 
@@ -405,7 +536,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         enterReviewPassword(in: app)
         app.buttons["工具"].tap()
         for (id, title) in [("chaoxing", "超星任务"), ("zhihuishu", "智慧树"), ("weLearn", "WE Learn")] {
@@ -416,7 +547,7 @@ final class FiveEggsUITests: XCTestCase {
             let bar = app.navigationBars[title]
             XCTAssertTrue(bar.waitForExistence(timeout: 5))
             XCTAssertFalse(app.secureTextFields.allElementsBoundByIndex.contains { $0.isHittable })
-            XCTAssertTrue(app.staticTexts[id == "weLearn" ? "Unit 3 · Listening" : "期中测验"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts[id == "weLearn" ? "Unit 3 Listening" : "期中测验"].waitForExistence(timeout: 5))
             app.buttons["刷新任务"].tap()
             XCTAssertTrue(app.staticTexts["示例任务已刷新"].waitForExistence(timeout: 5))
             let shot = XCTAttachment(screenshot: app.screenshot())
@@ -467,15 +598,8 @@ final class FiveEggsUITests: XCTestCase {
         app.launch()
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
-        account.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        if let current = account.value as? String, current != account.placeholderValue, !current.isEmpty {
-            account.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
-        }
-        account.typeText("fiveeggs-review")
-        guard account.value as? String == "fiveeggs-review" else {
-            return XCTFail("未能切换到演示账号")
-        }
-        account.typeText("\n")
+        account.tap()
+        guard enterReviewAccount(account) else { return }
         enterReviewPassword(in: app, submitWithKeyboard: true)
         app.buttons["工具"].tap()
         let card = app.buttons["tools.campusCard"]
@@ -550,7 +674,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         enterReviewPassword(in: app)
         app.buttons["工具"].tap()
 
@@ -624,7 +748,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         let password = app.secureTextFields["login.password"]
         password.tap()
         password.typeText("FiveEggsReview2026")
@@ -683,7 +807,7 @@ final class FiveEggsUITests: XCTestCase {
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 15))
         account.tap()
-        account.typeText("fiveeggs-review")
+        guard enterReviewAccount(account) else { return }
         let password = app.secureTextFields["login.password"]
         password.tap()
         password.typeText("FiveEggsReview2026")

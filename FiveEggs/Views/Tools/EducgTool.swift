@@ -31,7 +31,7 @@ struct EducgTool: View {
                         Text("时间均为北京时间。希冀首页不显示提交状态。")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else if session.loading {
-                        ProgressView("正在刷新任务…")
+                        LearningTaskPlaceholder(title: "首页任务")
                     }
                 }
             }

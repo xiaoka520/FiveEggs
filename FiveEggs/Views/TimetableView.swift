@@ -16,6 +16,7 @@ struct TimetableView: View {
     @State private var hidesAgenda = false
     private var showsInspector: Bool { fitsInspector && !hidesAgenda }
 
+    @AppStorage(TimetableWeekGrid.showOtherWeeksKey) private var showOtherWeeks = false
     @AppStorage(TimetableCampus.storageKey) private var campus = TimetableCampus.huangjiahu
     @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
@@ -152,6 +153,12 @@ struct TimetableView: View {
         let trigger: UUID
     }
 
+    // 仅改变课表的展示范围，今日安排、日历与提醒仍使用实际教学周。
+    private var displayedMeetings: [CourseMeeting] {
+        guard showOtherWeeks else { return model.weeklyMeetings }
+        return model.visibleTimetable?.meetings.filter { !$0.weeks.isEmpty } ?? []
+    }
+
     #if os(iOS) || os(macOS)
     private var adaptiveTimetable: some View {
         HStack(spacing: 0) {
@@ -178,8 +185,8 @@ struct TimetableView: View {
         } action: { wide in
             fitsInspector = wide
         }
-        .onChange(of: model.weeklyMeetings) {
-            if fitsInspector, let selectedMeeting, !model.weeklyMeetings.contains(selectedMeeting) {
+        .onChange(of: displayedMeetings) { _, meetings in
+            if fitsInspector, let selectedMeeting, !meetings.contains(selectedMeeting) {
                 self.selectedMeeting = nil
             }
         }
@@ -870,7 +877,8 @@ struct TimetableView: View {
                     .frame(maxWidth: .infinity, alignment: .top)
             } else {
                 TimetableWeekGrid(
-                    meetings: model.weeklyMeetings,
+                    meetings: displayedMeetings,
+                    termMeetings: model.visibleTimetable?.meetings ?? [],
                     days: weekDays(today: today),
                     week: model.week,
                     campus: campus,
@@ -888,7 +896,7 @@ struct TimetableView: View {
                 .contentShape(Rectangle())
                 .simultaneousGesture(timetableDragGesture(allowsWeekSwipe: true))
                 .overlay {
-                    if model.weeklyMeetings.isEmpty {
+                    if displayedMeetings.isEmpty {
                         Text(model.visibleTimetable?.meetings.isEmpty == true ? "这个学期没有课程安排" : "本周没有课程安排")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -944,7 +952,7 @@ struct TimetableView: View {
 
     private func agenda(now: Date, today: Int?) -> some View {
         let day = chosenDay ?? Weekday(rawValue: (today ?? 0) + 1) ?? .monday
-        let meetings = model.weeklyMeetings.filter { $0.weekday == day }
+        let meetings = displayedMeetings.filter { $0.weekday == day }
         let entries = meetings.flatMap { meeting in
             TimetableWeekGrid.runs(meeting.sections).map { (meeting: meeting, sections: $0) }
         }.sorted { $0.sections.lowerBound < $1.sections.lowerBound }
@@ -977,7 +985,7 @@ struct TimetableView: View {
 
             Button {
                 guard let term = model.selectedTerm else { return }
-                let occupied = Set(meetings.flatMap(\.sections))
+                let occupied = Set(meetings.filter { $0.weeks.contains(model.week) }.flatMap(\.sections))
                 let slot = TimetableWeekGrid.slots(for: meetings).first { occupied.isDisjoint(with: $0) }
                 courseFormSlot = CourseFormSlot(termID: term.id, week: model.week, weekday: day, sections: slot ?? 1...2)
             } label: {
@@ -1015,17 +1023,18 @@ struct TimetableView: View {
         let clock = TimetableCampus.calendar.dateComponents([.hour, .minute], from: now)
         let minute = (clock.hour ?? 0) * 60 + (clock.minute ?? 0)
         let tint = CourseTint(name: meeting.name, order: courseOrder)
+        let active = meeting.weeks.contains(model.week)
         return Button {
             selectedMeeting = meeting
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Capsule().fill(tint.dot(colorScheme)).frame(width: 6, height: 22)
+                    Capsule().fill(active ? tint.dot(colorScheme) : Color.gray).frame(width: 6, height: 22)
                         .accessibilityHidden(true)
                     Text(interval.map(TimetableCampus.timeLabel) ?? String(localized: "第 \(ranges(Array(sections))) 节"))
                         .font(.subheadline.weight(.semibold)).monospacedDigit()
                 }
-                if isToday, interval?.contains(minute) == true {
+                if active, isToday, interval?.contains(minute) == true {
                     Text("正在上课").font(.subheadline.weight(.medium))
                 }
                 Text(meeting.name).font(.title3.bold())
@@ -1034,15 +1043,16 @@ struct TimetableView: View {
                 }
             }
             .multilineTextAlignment(.leading)
+            .foregroundStyle(active || contrast == .increased ? Color.primary : Color.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(surface, in: RoundedRectangle(cornerRadius: 20))
+            .background(active ? surface : Color.gray.opacity(0.14), in: RoundedRectangle(cornerRadius: 20))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityInputLabels([Text(verbatim: meeting.name), Text("第\(sections.lowerBound)节\(meeting.name)")])
-        .accessibilityHint("查看课程详情")
+        .accessibilityHint(active ? "查看课程详情" : "所选周不上课")
     }
 
     /// `today`：今天是周几（周一 = 0）；显示的不是本周时为 nil
@@ -1135,7 +1145,7 @@ struct TimetableView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Circle()
-                    .fill(tint.dot(colorScheme))
+                    .fill(meeting.weeks.contains(model.week) ? tint.dot(colorScheme) : Color.gray)
                     .frame(width: 12, height: 12)
                     .accessibilityHidden(true)
                 Text(meeting.name)
@@ -1340,8 +1350,10 @@ extension TimetableModel {
             CourseMeeting(name: String(localized: "线性代数"), weekday: .tuesday, weeks: weeks, sections: [3, 4], location: String(localized: "教四楼 206")),
             CourseMeeting(name: String(localized: "高等数学"), weekday: .wednesday, weeks: weeks, sections: [1, 2],
                           teacher: String(localized: "李老师"), location: String(localized: "教三楼 302")),
-            CourseMeeting(name: String(localized: "程序设计基础"), weekday: .wednesday, weeks: weeks, sections: [5, 6],
+            CourseMeeting(name: String(localized: "程序设计基础"), weekday: .wednesday, weeks: weeks.filter { $0 != 14 }, sections: [5, 6],
                           teacher: String(localized: "王老师"), location: String(localized: "实验中心 405")),
+            CourseMeeting(name: String(localized: "程序设计基础"), weekday: .wednesday, weeks: [14], sections: [5, 6],
+                          teacher: String(localized: "王老师"), location: String(localized: "教三楼 201")),
             CourseMeeting(name: String(localized: "线性代数"), weekday: .wednesday, weeks: weeks, sections: [9, 10], location: String(localized: "教四楼 206")),
             CourseMeeting(name: String(localized: "高等数学"), weekday: .thursday, weeks: weeks, sections: [3, 4], location: String(localized: "教三楼 302")),
             CourseMeeting(name: String(localized: "大学英语"), weekday: .thursday, weeks: weeks, sections: [7, 8], location: String(localized: "教四楼 204")),
@@ -1369,7 +1381,7 @@ extension TimetableModel {
     TimetableView(model: model, onSignOut: {})
 }
 
-#Preview("课表 · 辅助功能大字号") {
+#Preview("课表 辅助功能大字号") {
     @Previewable @State var model = TimetableModel.demo
     TimetableView(model: model, onSignOut: {})
         .dynamicTypeSize(.accessibility3)

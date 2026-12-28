@@ -46,7 +46,7 @@ nonisolated struct CloudPreferences: Codable, Equatable, Sendable {
     private static let fieldDatesKey = "cloudPreferenceFieldDates.v1"
 
     enum Field: String, CaseIterable {
-        case theme, palette, campus, currentCourseHDR, autoStartLiveActivity
+        case theme, palette, campus, currentCourseHDR, showOtherWeeks, autoStartLiveActivity
 
         var defaultsKey: String? {
             switch self {
@@ -54,6 +54,7 @@ nonisolated struct CloudPreferences: Codable, Equatable, Sendable {
             case .palette: AppPalette.storageKey
             case .campus: TimetableCampus.storageKey
             case .currentCourseHDR: TimetableWeekGrid.currentCourseHDRKey
+            case .showOtherWeeks: TimetableWeekGrid.showOtherWeeksKey
             case .autoStartLiveActivity:
                 #if os(iOS)
                 LaundryLiveActivities.autoStartKey
@@ -63,7 +64,7 @@ nonisolated struct CloudPreferences: Codable, Equatable, Sendable {
             }
         }
 
-        var isBoolean: Bool { self == .currentCourseHDR || self == .autoStartLiveActivity }
+        var isBoolean: Bool { self == .currentCourseHDR || self == .showOtherWeeks || self == .autoStartLiveActivity }
     }
 
     struct Fields: Codable, Equatable, Sendable {

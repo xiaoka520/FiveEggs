@@ -5,6 +5,20 @@ import WUSTFoundation
 
 @MainActor
 struct EvaluationTests {
+    @Test func evaluationDates() throws {
+        let window = try #require(EvaluationWindow(start: "2026-12-28", end: "2026-12-28", linked: true))
+        let midnight = try #require(ISO8601DateFormatter().date(from: "2026-12-27T16:00:00Z"))
+        #expect(!window.isOpen(at: midnight.addingTimeInterval(-1)))
+        #expect(window.isOpen(at: midnight))
+        #expect(window.isOpen(at: midnight.addingTimeInterval(86399)))
+        #expect(!window.isOpen(at: midnight.addingTimeInterval(86400)))
+        let next = try #require(EvaluationWindow(start: "2026/12/28 09:00", end: "2026-12-28 10:20:30", linked: false))
+        #expect(!next.isOpen(at: next.start))
+        #expect(EvaluationWindow.nextCheck([window, next], count: 2, at: midnight) == next.start)
+        #expect(EvaluationWindow.nextCheck([window], count: 2, at: midnight) == midnight.addingTimeInterval(900))
+        #expect(EvaluationWindow(start: "", end: "未知", linked: true) == nil)
+    }
+
     #if DEBUG
     @Test func redactedDiagnostics() async {
         let privateURL = URL(string: "https://example.org/?private-test-marker")!
@@ -24,6 +38,17 @@ struct EvaluationTests {
         #expect(EvaluationDiagnostics.reason(TeachingEvaluationError.writeUnconfirmed) == "writeUnconfirmed")
     }
     #endif
+
+    @Test func refreshedCoursesKeepDistinctIdentitiesAndNewScores() {
+        func course(_ total: String) -> EvaluationCourse {
+            EvaluationCourse(code: "A", name: "数学", teacher: "陈老师", category: "理论",
+                             total: total, evaluated: true, submitted: false, original: nil)
+        }
+        let previous = [course("80"), course("90")]
+        let updated = [course("85"), course("95")].matchingRows(in: previous, by: \.rowKey, id: \.id)
+        #expect(updated.map(\.id) == previous.map(\.id))
+        #expect(updated.map(\.total) == ["85", "95"])
+    }
 
     @Test func numericLimits() {
         let item = EvaluationQuestion(id: "x", prompt: "", maximum: 10, score: nil)

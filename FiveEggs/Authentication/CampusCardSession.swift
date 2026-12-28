@@ -59,6 +59,7 @@ struct CampusMeterPreferences: Codable, Equatable {
 final class CampusCardSession {
     typealias Login = (String, String) async throws -> CampusCardClient
     private let sync: CampusCardSync
+    var studentID: String { sync.studentID }
     var syncEnabled: Bool { sync.enabled }
     private var item: LearningItem { sync.active }
     private var activeRevision: UUID?
@@ -66,7 +67,8 @@ final class CampusCardSession {
     private let resume: (CampusCardSessionSnapshot) -> CampusCardClient
     private var client: CampusCardClient?
     private var renewalDeferred = false
-    private var generation = UUID()
+    private(set) var generation = UUID()
+    private(set) var submittingCardChange = false
     private var recovery: Task<Void, Never>?
     private var cardRequest: Task<Void, Never>?
     private var meterRequest: Task<Void, Never>?
@@ -125,6 +127,40 @@ final class CampusCardSession {
         else { restore() }
     }
 
+    func collectDailyReadings() async {
+        guard !closed, !Task.isCancelled, !item.studentID.isEmpty,
+              let data = try? CampusMeterPreferences.item(for: item.studentID).read(),
+              let saved = try? JSONDecoder().decode(CampusMeterPreferences.self, from: data) else { return }
+        MeterHistory.schedule()
+        guard !loading, !restoring, !savingDefault,
+              let histories = try? MeterHistory.read(item.studentID) else { return }
+        let meters = [saved.primary, saved.additional].compactMap { $0 }
+        // Replace legacy 08:00 requests even if today's readings are already cached.
+        for history in histories where history.account == saved.account && meters.contains(history.meter) {
+            if let reminder = history.reminder, reminder.enabled,
+               history.samples.last?.date ?? .distantPast >= MeterSample.start(daysAgo: 0) {
+                reminder.update(history.samples)
+            }
+        }
+        guard meters.contains(where: { meter in
+                  !histories.contains { $0.account == saved.account && $0.meter == meter &&
+                      ($0.samples.last?.date ?? .distantPast) >= MeterSample.start(daysAgo: 0) }
+              }) else { return }
+        balanceOnly = false
+        if signedIn && !expired {
+            guard account == saved.account else { return }
+            refresh()
+        } else {
+            guard let data = try? item.read(),
+                  let credential = try? JSONDecoder().decode(CampusCardCredential.self, from: data),
+                  credential.account == saved.account else { return }
+            restore()
+        }
+        await cardRequest?.value
+        await meterRequest?.value
+        await recovery?.value
+    }
+
     func open() {
         balanceOnly = false
         visible = true
@@ -139,11 +175,13 @@ final class CampusCardSession {
         balanceOnly = false
         notice = nil
         if account != self.account {
+            MeterHistory.reconcile(item.studentID)
             preferences = nil
             selection = .init()
             summary = .init()
         }
         self.account = account
+        sync.explicitlySignedOut = false
         renewalDeferred = false
         do {
             if save {
@@ -172,8 +210,12 @@ final class CampusCardSession {
     func signOut() {
         guard !closed else { return }
         do {
-            try CampusMeterPreferences.item(for: item.studentID).remove()
+            try? CardMonthCache.item(for: item.studentID).remove()
             try item.remove()
+            sync.explicitlySignedOut = true
+            for history in (try? MeterHistory.read(item.studentID)) ?? [] {
+                history.reminder?.cancel()
+            }
             hasSavedLogin = false
             notice = nil
             clearSession()
@@ -245,6 +287,7 @@ final class CampusCardSession {
                 return
             }
             let saved = try JSONDecoder().decode(CampusCardCredential.self, from: data)
+            sync.explicitlySignedOut = false
             let changed = activeRevision != saved.revision
             activeRevision = saved.revision
             hasSavedLogin = true
@@ -319,6 +362,11 @@ final class CampusCardSession {
     }
 
     private func recoverWithPassword(_ credential: CampusCardCredential) async {
+        guard CampusCardLogin.isValidPassword(credential.password) else {
+            expired = true
+            notice = String(localized: "请使用 6 位数字校园卡密码重新登录。")
+            return
+        }
         var saved = credential
         for _ in 0..<2 {
             guard !Task.isCancelled else { return }
@@ -413,19 +461,31 @@ final class CampusCardSession {
     }
 
     func locations(under parent: CampusElectricityLocation?) async throws -> [CampusElectricityLocation] {
-        guard let client, !expired else { throw CampusCardError.loginRequired }
+        try await cardRequestValue { try await $0.electricityLocations(under: parent) }
+    }
+
+    func cardRequestValue<Value: Sendable>(_ operation: (CampusCardClient) async throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        guard let client, !expired, !closed else { throw CampusCardError.loginRequired }
         let current = generation
         do {
-            let items = try await client.electricityLocations(under: parent)
+            let value = try await operation(client)
             try Task.checkCancellation()
             guard current == generation else { throw CancellationError() }
-            return items
+            return value
         } catch {
-            try Task.checkCancellation()
             guard current == generation else { throw CancellationError() }
             if error as? CampusCardError == .loginRequired { handleExpiry() }
             throw error
         }
+    }
+
+    // Called only by a confirmation action. Recovery never receives the operation.
+    func submitCardChange(_ operation: (CampusCardClient) async throws -> Void) async throws {
+        guard !submittingCardChange, !restoring else { throw CancellationError() }
+        submittingCardChange = true
+        defer { submittingCardChange = false }
+        try await cardRequestValue(operation)
     }
 
     /// The picker supplies the confirmed target only after an explicit confirmation.
@@ -485,6 +545,7 @@ final class CampusCardSession {
 
     func receivedMeters(_ saved: CampusMeterPreferences) {
         guard !closed, saved.account == account else { return }
+        MeterHistory.reconcile(item.studentID, keeping: saved)
         preferences = saved
         needsNewLocations = true
         if visible && signedIn && !expired && !loading && !restoring { refresh() }
@@ -504,7 +565,9 @@ final class CampusCardSession {
             let store = CampusMeterPreferences.item(for: item.studentID)
             if let next { try store.write(JSONEncoder().encode(next)) }
             else { try store.remove() }
+            MeterHistory.reconcile(item.studentID, keeping: next)
             preferences = next
+            if next != nil { MeterHistory.schedule() }
             if syncEnabled && next != nil && (changed || firstRead) { onMeterChange?() }
         } catch {
             meterNotice = String(localized: "未能保存电表选择，下次打开时可能需要重新选择。")
@@ -586,11 +649,21 @@ final class CampusCardSession {
             guard !Task.isCancelled else { return }
             summary.meters[index] = .init(address: reading.address, quantity: reading.quantity, price: reading.price,
                                           balance: reading.balance, estimate: reading.estimatedBalance, loading: false)
+            if let meter = location.bookmark, let preferences, preferences.account == account {
+                do {
+                    summary.meters[index].history = try MeterHistory.record(reading, meter: meter, saved: preferences,
+                                                                            studentID: item.studentID)
+                } catch {
+                    meterNotice = String(localized: "未能保存用电记录")
+                }
+            }
             if let value = reading.cardBalance { summary.fallback = value }
         } catch {
             guard !Task.isCancelled else { return }
             if error as? CampusCardError == .loginRequired { handleExpiry(); return }
-            summary.meters[index] = .init(address: location.address, error: message(for: error), loading: false)
+            // 读数已按电表 bookmark 匹配，失败时只更新当前表的状态。
+            summary.meters[index].loading = false
+            summary.meters[index].error = message(for: error)
         }
     }
 

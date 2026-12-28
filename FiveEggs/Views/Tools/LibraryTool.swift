@@ -16,15 +16,8 @@ struct LibraryTool: View {
                 await campus?.cache.read(LibraryStatistics.self, key: "library.statistics", query: true)
             }, store: { _, stats, token in
                 await campus?.cache.write(stats, key: "library.statistics", query: true, expected: token)
-            }, cacheState: { await campus?.cache.state() }, refreshID: attempt) { stats in
-                Section {
-                    LibraryOverview(loanCount: stats.loanCount, expireCount: stats.expireCount, fineSum: stats.fineSum)
-                }
-                if (stats.loanCount ?? 0) > 0 {
-                    LibraryLoanPreview(campus: campus, totalCount: stats.loanCount, refresh: attempt)
-                }
-                services(stats)
-            }
+            }, cacheState: { await campus?.cache.state() }, refreshID: attempt,
+               content: { overview($0) }, loadingContent: { stats, _ in overview(stats) })
         }
         .navigationTitle("图书馆")
         .refreshable { attempt += 1 }
@@ -35,6 +28,18 @@ struct LibraryTool: View {
                 .help("刷新借阅和到期信息")
         }
         #endif
+    }
+
+    @ViewBuilder private func overview(_ stats: LibraryStatistics?) -> some View {
+        Section {
+            LibraryOverview(loanCount: stats?.loanCount, expireCount: stats?.expireCount, fineSum: stats?.fineSum)
+        }
+        if let stats {
+            if (stats.loanCount ?? 0) > 0 {
+                LibraryLoanPreview(campus: campus, totalCount: stats.loanCount, refresh: attempt)
+            }
+            services(stats)
+        }
     }
 
     private func services(_ stats: LibraryStatistics) -> some View {
@@ -84,22 +89,21 @@ private struct LibraryOverview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(libraryCount(loanCount))
+                Text(libraryCount(loanCount)).rollingValue()
                     .font(.system(size: numberSize, weight: .bold, design: .rounded))
-                    .monospacedDigit()
                 Text("本在借")
                     .font(.title3.weight(.medium))
             }
             VStack(alignment: .leading, spacing: 6) {
                 if let expireCount, expireCount > 0 {
-                    Label("\(expireCount) 本即将到期", systemImage: "clock.badge.exclamationmark")
+                    Label { Text("\(expireCount) 本即将到期").rollingValue() } icon: { Image(systemName: "clock.badge.exclamationmark") }
                         .foregroundStyle(.orange)
                 } else if expireCount != nil {
                     Label("近期没有要还的书", systemImage: "checkmark.circle")
                         .foregroundStyle(.secondary)
                 }
                 if let fineSum, fineSum > 0 {
-                    Label("欠费 \(libraryMoney(fineSum))", systemImage: "yensign.circle")
+                    Label { Text("欠费 \(libraryMoney(fineSum))").rollingValue() } icon: { Image(systemName: "yensign.circle") }
                         .foregroundStyle(.red)
                 }
             }
@@ -118,13 +122,13 @@ private struct LibraryLoanPreview: View {
 
     var body: some View {
         Section {
-            ToolQuery(query: refresh, load: { _ in
+            ToolQuery(query: true, load: { _ in
                 try await campus?.libraryRequest { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
             }, restore: { _ in
                 await campus?.cache.read(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
             }, store: { _, page, token in
                 await campus?.cache.write(page, key: "library.loans", query: LibraryPageQuery(page: 1), expected: token)
-            }, cacheState: { await campus?.cache.state() }) { page in
+            }, cacheState: { await campus?.cache.state() }, refreshID: refresh) { page in
                 let loans = page.items.enumerated()
                     .map { LibraryLoanInfo(id: $0.offset, title: $0.element.title, author: $0.element.author,
                                            location: $0.element.location, due: $0.element.dueDate.map { "\($0)" }) }
@@ -141,7 +145,7 @@ private struct LibraryLoanPreview: View {
                         NavigationLink {
                             LibraryLoansPage(campus: campus, kind: .current)
                         } label: {
-                            Text("查看全部 \(total) 本")
+                            Text("查看全部 \(total) 本").rollingValue()
                         }
                     }
                 }
@@ -168,8 +172,7 @@ private struct LibraryServiceRow: View {
                 .background(palette.buttonFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             Text(title)
             Spacer(minLength: 8)
-            Text(value)
-                .monospacedDigit()
+            Text(value).rollingValue()
                 .foregroundStyle(valueTone)
         }
     }
@@ -305,11 +308,11 @@ private struct LibraryPages<Item: Codable & Hashable & Sendable, Row: View, Head
                         ToolRows(items: data.items, row: row)
                     } header: {
                         if let total = libraryOptional(data.totalItems) {
-                            Text("共 \(total) 条")
+                            Text("共 \(total) 条").rollingValue()
                         }
                     } footer: {
                         if data.totalPages > 1 {
-                            Text("第 \(page) / \(data.totalPages) 页")
+                            Text("第 \(page) / \(data.totalPages) 页").rollingValue()
                         }
                     }
                     ToolPageLinks(previous: page > 1 ? { page -= 1 } : nil,
@@ -802,7 +805,7 @@ struct LibraryLoginSheet: View {
     @State private var failure: LocalizedStringKey?
 
     var body: some View {
-        NavigationStack {
+        ViewportNavigationSheet {
             VStack(spacing: 0) {
                 if let failure = failure ?? navigation.failure {
                     ContentUnavailableView("图书馆验证未完成", systemImage: "books.vertical",

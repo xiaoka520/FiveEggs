@@ -13,8 +13,8 @@ struct SecondClassTool: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                CachedToolQuery(key: "second-class", query: true, load: { _ in try await campus?.fetchSecondClassTranscript() ?? ReviewSamples.secondClass() }) { transcript in
-                    let categories: [SecondClassCategory] = transcript.categories.map { category in
+                CachedToolQuery(metricKey: "second-class", query: true, load: { _ in try await campus?.fetchSecondClassTranscript() ?? ReviewSamples.secondClass() }) { transcript in
+                    let categories: [SecondClassCategory] = transcript?.categories.map { category in
                         SecondClassCategory(
                             name: category.name,
                             earned: category.earnedCredits,
@@ -27,10 +27,11 @@ struct SecondClassTool: View {
                                 )
                             }
                         )
-                    }
+                    } ?? []
                     SecondClassBoard(
-                        earned: credit(transcript.earnedCredits),
-                        evaluation: academicText(transcript.evaluation),
+                        loading: transcript == nil,
+                        earned: credit(transcript?.earnedCredits),
+                        evaluation: academicText(transcript?.evaluation),
                         categories: categories,
                         onSelect: { index in
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
@@ -93,6 +94,7 @@ private struct SecondClassCategory {
 // MARK: - 页面
 
 private struct SecondClassBoard: View {
+    let loading: Bool
     let earned: String
     let evaluation: String?
     let categories: [SecondClassCategory]
@@ -105,14 +107,14 @@ private struct SecondClassBoard: View {
         LazyVStack(alignment: .leading, spacing: 20) {
             SecondClassHeadline(earned: earned, evaluation: evaluation, lit: lit, total: categories.count)
 
-            if categories.isEmpty {
+            if categories.isEmpty && !loading {
                 AcademicEmptyState(
                     title: "还没有第二课堂分类",
                     message: "参加活动并通过审核后，学分会出现在这里",
                     systemImage: "rosette"
                 )
                 .academicCard(padding: 0)
-            } else {
+            } else if !categories.isEmpty {
                 SecondClassBadgeWall(categories: categories, onSelect: onSelect)
 
                 AcademicSectionHeader(title: "分类明细")
@@ -137,9 +139,8 @@ private struct SecondClassHeadline: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(earned)
+                Text(earned).rollingValue()
                     .font(.system(size: figureSize, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 Text("学分")
@@ -151,9 +152,8 @@ private struct SecondClassHeadline: View {
                 }
             }
             if total > 0 {
-                Text("已点亮 \(lit) / \(total) 枚徽章")
+                Text("已点亮 \(lit) / \(total) 枚徽章").rollingValue()
                     .font(.subheadline)
-                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
         }
@@ -215,9 +215,8 @@ private struct SecondClassBadge: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("\(credit(category.earned)) / \(credit(category.required))")
+            Text("\(credit(category.earned)) / \(credit(category.required))").rollingValue()
                 .font(.caption2)
-                .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
@@ -254,12 +253,10 @@ private struct SecondClassCategoryCard: View {
                 }
                 Spacer(minLength: 8)
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(credit(category.earned))
+                    Text(credit(category.earned)).rollingValue()
                         .font(.system(.title3, design: .rounded).weight(.bold))
-                        .monospacedDigit()
-                    Text("/ \(credit(category.required))")
+                    Text("/ \(credit(category.required))").rollingValue()
                         .font(.caption)
-                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
             }

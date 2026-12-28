@@ -35,7 +35,6 @@ enum AppTheme: String, CaseIterable {
 }
 
 struct SettingView: View {
-    @State private var showsDiagnostics = AppDebug.enabled
     @Binding var theme: AppTheme
     var cache: CampusCache? = nil
     var studentID: String? = nil
@@ -45,6 +44,7 @@ struct SettingView: View {
     @Environment(CloudSync.self) private var cloudSync: CloudSync?
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppPalette.storageKey) private var palette: AppPalette = .single
+    @AppStorage(TimetableWeekGrid.showOtherWeeksKey) private var showOtherWeeks = false
     @AppStorage(TimetableCampus.storageKey) private var campus = TimetableCampus.huangjiahu
     @AppStorage(TimetableWeekGrid.currentCourseHDRKey) private var currentCourseHDR = TimetableWeekGrid.currentCourseHDRDefault
     @AppStorage(CampusNetworkPreference.silentLoginKey) private var silentLogin = CampusNetworkPreference.SilentLogin.automatic
@@ -145,6 +145,11 @@ struct SettingView: View {
                 }
             }
 
+            if review == nil, let studentID, let learningCampus {
+                MeterReminderSettings(studentID: studentID, session: learningCampus.campusCard)
+                    .id(studentID)
+            }
+
             if review != nil || learningCampus != nil {
                 LearningAccountSection(
                     campus: learningCampus, review: review, login: $learningLogin,
@@ -221,6 +226,8 @@ struct SettingView: View {
                 }
                 .pickerStyle(.menu)
 
+                Toggle("灰显非本周课程", isOn: syncedPreference($showOtherWeeks, field: .showOtherWeeks))
+                    .accessibilityIdentifier("timetable.showOtherWeeks")
                 if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, *) {
                     Toggle("\"上课中\"使用 HDR", isOn: syncedPreference($currentCourseHDR, field: .currentCourseHDR))
                 }
@@ -307,22 +314,6 @@ struct SettingView: View {
                     }
                 }
             }
-
-            if showsDiagnostics {
-                Section {
-                    NavigationLink {
-                        DiagnosticsLogView.appLogs
-                    } label: {
-                        Label("诊断日志", systemImage: "doc.text.magnifyingglass")
-                    }
-                } footer: {
-                    Text("仅保留本次运行最近 1,000 条日志。分享前请检查内容。")
-                }
-            }
-        }
-        .task {
-            await AppDebug.waitForVerification()
-            showsDiagnostics = AppDebug.enabled
         }
         .task(id: CredentialRefresh(studentID: studentID, revision: credentialRevision, phase: scenePhase)) {
             if scenePhase == .active { await refreshCredentialAvailability() }

@@ -5,6 +5,8 @@ struct EvaluationTool: View {
     let source: EvaluationSource
     @State private var batches: [EvaluationBatch]?
     @State private var coursesByBatch: [UUID: [EvaluationCourse]] = [:]
+    @State private var revision = 0
+    @State private var pendingRefresh: Set<UUID> = []
     @State private var loading = false
     @State private var issue: Error?
     @Environment(\.toolReauthenticate) private var reauthenticate
@@ -51,16 +53,19 @@ struct EvaluationTool: View {
                     .buttonStyle(.plain)
                     .disabled(!batch.available)
                     .accessibilityIdentifier("evaluation.batch")
-                    .task(id: batch.id) {
-                        guard batch.available, coursesByBatch[batch.id] == nil else { return }
-                        let courses = try? await source.loadCourses(batch)
-                        guard !Task.isCancelled, coursesByBatch[batch.id] == nil else { return }
-                        coursesByBatch[batch.id] = courses
+                    .task(id: revision) {
+                        guard batch.available else { return }
+                        let previous = coursesByBatch[batch.id]
+                        guard previous == nil || pendingRefresh.contains(batch.id) else { return }
+                        guard let courses = try? await source.loadCourses(batch), !Task.isCancelled,
+                              coursesByBatch[batch.id]?.map(\.id) == previous?.map(\.id) else { return }
+                        pendingRefresh.remove(batch.id)
+                        coursesByBatch[batch.id] = courses.matchingRows(in: previous ?? [], by: \.rowKey, id: \.id)
                     }
                 }
                 if loading && batches == nil { ProgressView().frame(maxWidth: .infinity) }
                 else if let issue {
-                    ToolIssueView(error: issue, compact: false, reauthenticate: { reauthenticate() }) {
+                    ToolIssueView(error: issue, compact: batches != nil, reauthenticate: { reauthenticate() }) {
                         Task { await load(manual: true) }
                     }
                 } else if batches?.isEmpty == true {
@@ -74,15 +79,6 @@ struct EvaluationTool: View {
         }
         .academicPage()
         .navigationTitle("学生评价")
-        #if DEBUG
-        .toolbar {
-            NavigationLink {
-                EvaluationDiagnosticsView()
-            } label: {
-                Label("评价诊断日志", systemImage: "doc.text.magnifyingglass")
-            }
-        }
-        #endif
         .task { if batches == nil { await load() } }
         .refreshable { await load(manual: true) }
     }
@@ -101,11 +97,15 @@ struct EvaluationTool: View {
                     try await source.batches()
                 }
             }
-            coursesByBatch.removeAll()
-            batches = refreshed
+            guard !Task.isCancelled else { return }
+            let updated = refreshed.matchingRows(in: batches ?? [], by: \.rowKey, id: \.id)
+            let available = Set(updated.filter(\.available).map(\.id))
+            coursesByBatch = coursesByBatch.filter { available.contains($0.key) }
+            batches = updated
+            pendingRefresh = Set(coursesByBatch.keys)
+            revision += 1
             issue = nil
         } catch {
-            batches = nil
             issue = error
         }
     }
@@ -140,33 +140,33 @@ private struct EvaluationCourses: View {
                     Text(message).font(.callout).accessibilityAddTraits(.isHeader)
                         .academicCard(padding: 14)
                 }
-                if busy && courses == nil { ProgressView().frame(maxWidth: .infinity) }
                 if let issue {
-                    ToolIssueView(error: issue, compact: false, reauthenticate: { reauthenticate() }) {
+                    ToolIssueView(error: issue, compact: courses != nil, reauthenticate: { reauthenticate() }) {
                         Task { await reload(manual: true) }
                     }
                 }
-                if let courses, !courses.isEmpty {
-                    let count = courses.filter(\.submitted).count
+                if courses?.isEmpty == false || (courses == nil && issue == nil) {
+                    let entries = courses ?? []
+                    let count = entries.filter(\.submitted).count
                     HStack(spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(batch.name).font(.title3.bold())
-                            Text("本页已提交 \(count) / \(courses.count)")
+                            (courses == nil ? Text("—") : Text("本页已提交 \(count) / \(entries.count)")).rollingValue()
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
-                        AcademicRing(progress: Double(count) / Double(courses.count), lineWidth: 5) {
+                        AcademicRing(progress: Double(count) / Double(max(1, entries.count)), lineWidth: 5) {
                             Image(systemName: "checklist").foregroundStyle(.tint).font(.system(size: 21))
                         }
                         .frame(width: 54, height: 54).accessibilityHidden(true)
                     }
                     .academicCard(glow: .accentColor)
-                    ForEach(courses) { course in
+                    ForEach(entries) { course in
                         Button { Task { await open(course) } } label: {
                             EvaluationCourseCard(course: course, loading: spinner == course.id)
                         }
                         .buttonStyle(EvaluationButtonStyle())
-                        .disabled(!course.editable)
+                        .disabled(!course.editable || issue != nil || busy)
                         .accessibilityValue(spinner == course.id ? Text("正在获取") : Text(""))
                         .accessibilityInputLabels([Text("\(course.name) \(course.teacher)"), Text(course.teacher)])
                         .accessibilityIdentifier(source.simulated ? "evaluation.course." + course.teacher : "evaluation.course")
@@ -195,16 +195,17 @@ private struct EvaluationCourses: View {
         issue = nil
         defer { busy = false }
         do {
-            courses = try await source.loadCourses(batch, manual: manual, step: step, id: id)
+            let updated = try await source.loadCourses(batch, manual: manual, step: step, id: id)
+            guard !Task.isCancelled else { return }
+            courses = updated.matchingRows(in: courses ?? [], by: \.rowKey, id: \.id)
             issue = nil
         } catch {
-            courses = nil
             issue = error
         }
     }
 
     private func open(_ course: EvaluationCourse) async {
-        guard !busy, sheet == nil, courses?.contains(where: { $0.id == course.id }) == true else { return }
+        guard !busy, issue == nil, sheet == nil, courses?.contains(where: { $0.id == course.id }) == true else { return }
         busy = true
         // Keep the list geometry unchanged while the questionnaire is in flight.
         let indicator = Task { @MainActor in
@@ -231,7 +232,6 @@ private struct EvaluationCourses: View {
                 message = "无法读取问卷，请刷新或在教务系统查看题型和开放时间。"
             } else {
                 issue = error
-                courses = nil
             }
             return
         }
@@ -317,7 +317,7 @@ private struct EvaluationCourseCard: View {
                       systemImage: course.submitted ? "checkmark.circle.fill" : "circle.dashed")
                     .foregroundStyle(AcademicInk(tint: course.submitted ? .green : .orange))
                 if !size.isAccessibilitySize { Spacer(minLength: 0) }
-                if !course.total.isEmpty { Text("总评分 \(course.total)").monospacedDigit() }
+                if !course.total.isEmpty { Text("总评分 \(course.total)").rollingValue() }
                 if !course.editable && !course.submitted { Text("暂不可编辑") }
             }
             .font(.footnote.weight(.medium))
@@ -420,7 +420,7 @@ private struct EvaluationEditor: View {
                         Text("逐项评分（必填）").font(.headline)
                         Spacer()
                         let completed = sheet.questions.filter { $0.parse(input[$0.id] ?? "") != nil }.count
-                        Text("\(completed) / \(sheet.questions.count)")
+                        Text("\(completed) / \(sheet.questions.count)").rollingValue()
                             .font(.subheadline.monospacedDigit()).foregroundStyle(.tint)
                     }
                     .padding(.bottom, 14)

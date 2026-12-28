@@ -45,7 +45,7 @@ struct ReviewCloudSettingsView: View {
             Section {
                 Toggle("同步学习平台登录状态和账密", isOn: $review.cloudLearning)
                     .accessibilityIdentifier("review.learningSync")
-            } header: { Text("学习平台 · iCloud 钥匙串") }
+            } header: { Text("学习平台的 iCloud 钥匙串") }
               footer: { Text("此处模拟同步状态，不访问 CloudKit 或 iCloud 钥匙串。") }
         }
         .fiveEggsSettingsForm()

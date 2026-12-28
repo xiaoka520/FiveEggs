@@ -590,7 +590,6 @@ private extension CustomCourseForm {
         var body: some View {
             let height = chipHeight + 4 + labelHeight
             let fill = TimetableWeekGrid.emptyCellFill(colorScheme)
-            let onAccent = Chip.onAccent(colorScheme)
 
             GeometryReader { proxy in
                 let frames = Self.frames(count: limit, width: proxy.size.width)
@@ -605,31 +604,28 @@ private extension CustomCourseForm {
                             .placed(at: CGPoint(x: frames[index].minX, y: 0))
                     }
 
-                    // 选中的几节连成一整条，跨过中间的缝，和课表里跨节的课程卡一样
-                    Chip.shape
-                        .fill(accent)
-                        .frame(width: last.maxX - first.minX, height: chipHeight)
-                        .placed(at: CGPoint(x: first.minX, y: 0))
-
-                    ForEach(frames.indices, id: \.self) { index in
-                        let isSelected = selection.contains(index + 1)
-                        Text(index + 1, format: .number)
-                            .underline(differentiate && isSelected)
-                            .font(.caption.weight(isSelected ? .semibold : .regular))
-                            .monospacedDigit()
-                            .foregroundStyle(isSelected ? onAccent : Color.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                            .frame(width: frames[index].width, height: chipHeight)
-                            .placed(at: CGPoint(x: frames[index].minX, y: 0))
-                    }
+                    // 两层数字使用同一套字形和坐标。仅移动高亮层的遮罩，让底色和字色始终同步。
+                    numbers(frames, highlighted: false)
+                        .frame(width: proxy.size.width, height: chipHeight, alignment: .topLeading)
+                        .overlay {
+                            numbers(frames, highlighted: true)
+                                .frame(width: proxy.size.width, height: chipHeight, alignment: .topLeading)
+                                .background(accent)
+                                .mask(alignment: .leading) {
+                                    Chip.shape
+                                        .frame(width: last.maxX - first.minX, height: chipHeight)
+                                        .offset(x: first.minX)
+                                        .animation(reduceMotion || dragMoved ? nil : Chip.animation, value: selection)
+                                }
+                                .accessibilityHidden(true)
+                        }
 
                     // 每个大节下面标开始时间，和课表左边的时间列对得上
                     ForEach(Self.pairs(upTo: limit), id: \.lowerBound) { pair in
                         if let start = startTime(of: pair) {
                             let isSelected = pair.overlaps(selection)
                             Text(start)
-                                .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                .font(.caption2.weight(.medium))
                                 .monospacedDigit()
                                 .foregroundStyle(isSelected ? accent : Color.secondary)
                                 .lineLimit(1)
@@ -657,6 +653,22 @@ private extension CustomCourseForm {
             }
             .accessibilityAction(named: "多选一节") { resize(by: 1) }
             .accessibilityAction(named: "少选一节") { resize(by: -1) }
+        }
+
+        private func numbers(_ frames: [Span], highlighted: Bool) -> some View {
+            ZStack(alignment: .topLeading) {
+                ForEach(frames.indices, id: \.self) { index in
+                    Text(index + 1, format: .number)
+                        .underline(differentiate && highlighted)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(highlighted ? Chip.onAccent(colorScheme) : Color.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .frame(width: frames[index].width, height: chipHeight)
+                        .placed(at: CGPoint(x: frames[index].minX, y: 0))
+                }
+            }
         }
 
         private func dragGesture(frames: [Span]) -> some Gesture {
@@ -689,10 +701,7 @@ private extension CustomCourseForm {
         private func tap(_ period: Int) {
             let first = period.isMultiple(of: 2) ? period - 1 : period
             let pair = first...min(first + 1, limit)
-            let next = selection == pair ? period...period : pair
-            withAnimation(reduceMotion ? nil : Chip.animation) {
-                selection = next
-            }
+            selection = selection == pair ? period...period : pair
         }
 
         /// 旁白里上下轻扫：正好一个大节时按大节移，否则一节一节移，长度不变
