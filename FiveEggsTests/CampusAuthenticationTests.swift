@@ -768,6 +768,33 @@ struct CampusSSOTests {
         #expect(state.logins == (expired ? 1 : 0))
     }
 
+    enum ShuttleCAS: Sendable { case unavailable, expired, otherCookie, accepted }
+
+    @Test(arguments: [ShuttleCAS.unavailable, .expired, .otherCookie, .accepted])
+    func shuttleRejectionNeedsIndependentCASConfirmation(scenario: ShuttleCAS) async throws {
+        AccountRecoveryProtocol.state.withLock {
+            $0.expired = scenario == .expired
+            $0.personalAvailable = scenario == .accepted
+        }
+        let name = scenario == .otherCookie ? "other-sso" : "CASTGC"
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/"),
+                                 cookie(name, host: "auth.wust.edu.cn", path: "/authserver")])
+        defer { campus.close() }
+        let owner = try await campus.request { $0 }
+        // Both portals reject the reader. Only a newly verified CAS client
+        // may request a second ticket. No actual credential is ever submitted.
+        do {
+            _ = try await campus.fetchShuttleSchedule()
+            Issue.record("The portal fixture never serves a timetable")
+        } catch {
+            let state = AccountRecoveryProtocol.state.withLock { $0 }
+            #expect(state.shuttleTickets == (scenario == .accepted ? 2 : 1))
+            #expect(state.independentChecks == 1)
+            #expect(state.logins == (scenario == .expired ? 1 : 0))
+        }
+        #expect(try await campus.request { $0 } === owner)
+    }
+
     @Test func distinctRejectedSitesShareOneFailedCredentialAttempt() async throws {
         AccountRecoveryProtocol.state.withLock { $0.expired = true }
         let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/"),
@@ -808,6 +835,8 @@ struct CampusSSOTests {
 nonisolated private final class AccountRecoveryProtocol: AlignmentProtocol, @unchecked Sendable {
     struct State: Sendable {
         var expired = false
+        var shuttleTickets = 0
+        var independentChecks = 0
         var noticeReady = false
         var personalAvailable = false
         var wrongIdentity = false
@@ -834,6 +863,9 @@ nonisolated private final class AccountRecoveryProtocol: AlignmentProtocol, @unc
             client?.urlProtocol(self, didLoad: Data(body.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
+        if url.host == "portal.wust.edu.cn" || url.host == "portaltest.wust.edu.cn" {
+            return respond(url, "", status: 401)
+        }
         if url.path == "/personalInfo/personalInfo/mobile/queryPersonalInfo", state.personalAvailable {
             let student = Self.returnedStudentID
             return respond(url, #"{"code":"0","data":{"accountSetting":{"userid":"\#(student)"}}}"#)
@@ -851,6 +883,13 @@ nonisolated private final class AccountRecoveryProtocol: AlignmentProtocol, @unc
         }
         Self.state.withLock { $0.tickets += 1 }
         let service = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
+        if service.contains("shiro-cas") { Self.state.withLock { $0.shuttleTickets += 1 } }
+        if service.contains("personalInfo") {
+            Self.state.withLock { $0.independentChecks += 1 }
+            if state.personalAvailable {
+                return respond(URL(string: "https://auth.wust.edu.cn/personalInfo/personalMobile/index.html")!, "ok")
+            }
+        }
         if service.contains("www.wust.edu.cn"), !state.expired {
             Thread.sleep(forTimeInterval: 0.02)
             Self.state.withLock { $0.noticeReady = true }
