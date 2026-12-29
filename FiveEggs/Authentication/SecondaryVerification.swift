@@ -92,7 +92,7 @@ final class SecondaryVerificationModel: Identifiable {
 
     let id: UUID
     let client: WUSTLoginClient
-    let source: Source
+    private(set) var source: Source
     var automaticRecoveryFailure: AutomaticReAuthFailure?
     /// Login account (student ID), used so the Passwords app suggests the credential that
     /// belongs to this user rather than any entry for the school's site.
@@ -146,6 +146,15 @@ final class SecondaryVerificationModel: Identifiable {
         self.otpSelected = challenge.currentMethod == .otp
         self.onVerified = onVerified
         self.onCancelled = onCancelled
+    }
+
+    /// Reuse a pending account challenge when the user enters token setup.
+    func prepareTokenSetup() throws {
+        guard isActive, !isBusy else { throw WUSTLoginClientError.operationInProgress }
+        guard challenge.availableMethods.contains(.otp) else { throw AuthServerReAuthError.methodUnavailable(.otp) }
+        source = .settings
+        method = .otp
+        stage = .bindToken
     }
 
     // MARK: - Start

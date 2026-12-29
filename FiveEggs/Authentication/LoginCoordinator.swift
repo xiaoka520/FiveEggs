@@ -15,7 +15,7 @@ struct LoginCompletion {
 
     let fetch: () async throws -> StudentProfile
     let cached: (String) throws -> StudentProfile?
-    let save: (StudentProfile) throws -> Data?
+    let save: (StudentProfile) async throws -> Data?
 
     func run(studentID: String?, allowPasswordless: Bool, web: Bool) async -> Outcome {
         var saving = false
@@ -38,7 +38,7 @@ struct LoginCompletion {
             if let studentID, studentID != profile.studentID { throw WUSTLoginClientError.studentIDMismatch }
             saving = true
             do {
-                return .success(profile, try save(profile))
+                return .success(profile, try await save(profile))
             } catch WUSTAccount.LoginError.passwordRequired {
                 guard !web else { throw WUSTAccount.LoginError.passwordRequired }
                 return .passwordRequired(profile.studentID)
@@ -68,10 +68,9 @@ final class LoginCoordinator {
         case incomplete
     }
 
-    func passwordLogin(studentID: String, password: String, context: ModelContext) async throws -> Step {
+    func passwordLogin(studentID: String, password: String) async throws -> Step {
         let client = try makeCampusLoginClient(username: studentID)
         let attempt = Attempt(client: client, password: password, studentID: studentID, allowPasswordless: false)
-        try WUSTAccount.cacheSession([], studentID: studentID, in: context)
         do {
             let result = try await client.loginWithAuthServer(password: password, maxSliderAttempts: 4)
             return result.isSignedIn ? .authenticated(attempt) : .incomplete
@@ -97,9 +96,9 @@ final class LoginCoordinator {
         }
     }
 
-    func sendSMS(target: String, studentID: String?, context: ModelContext) async throws -> WUSTLoginClient {
-        if let studentID { try WUSTAccount.cacheSession([], studentID: studentID, in: context) }
-        let client = try makeCampusLoginClient(username: target)
+    func sendSMS(target: String, studentID: String?) async throws -> WUSTLoginClient {
+        // A phone number is only a login alias. Bind the school-provided ID after verification.
+        let client = try makeCampusLoginClient(username: target, requireMatchingStudentID: studentID != nil)
         _ = try await client.sendLoginSMSCode(to: target)
         return client
     }
@@ -152,9 +151,14 @@ final class LoginCoordinator {
             return profile
         }, cached: {
             try WUSTAccount.cachedProfile(studentID: $0, in: context)
-        }, save: {
-            try WUSTAccount.recordLogin(profile: $0, password: attempt.password,
-                                        allowPasswordless: attempt.allowPasswordless, in: context)
+        }, save: { profile in
+            guard client.belongs(to: profile.studentID) else { throw WUSTLoginClientError.studentIDMismatch }
+            // Commit the verified session with the account. An immediate app exit must
+            // not require another login or depend on the first foreground refresh.
+            let snapshot = try await WUSTAccount.SessionSnapshot.capture(from: client)
+            try Task.checkCancellation()
+            return try WUSTAccount.recordLogin(profile: profile, password: attempt.password,
+                                               allowPasswordless: attempt.allowPasswordless, session: snapshot, in: context)
         })
         let result = await finish(attempt, operation: operation)
         return (result, client)

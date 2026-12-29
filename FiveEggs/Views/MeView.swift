@@ -380,7 +380,7 @@ struct MeView: View {
                     if phase == .active { refreshPasskeySetup() }
                 }
                 .navigationDestination(isPresented: $showsPasskeySettings) {
-                    PasskeySettingsView(studentID: student.studentID)
+                    PasskeySettingsView(studentID: student.studentID, campus: campus)
                         .onDisappear(perform: refreshPasskeySetup)
                 }
                 .navigationDestination(isPresented: $showsStudentInfo) {

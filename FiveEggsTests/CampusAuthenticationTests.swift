@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import Synchronization
 import Testing
 @testable import WUSTFoundation
 @testable import FiveEggs
@@ -504,6 +505,7 @@ struct CampusAuthenticationTests {
 nonisolated private class AlignmentProtocol: URLProtocol, @unchecked Sendable {
     /// Teaching check status. `200` = teaching available, `503` = maintenance.
     class var teachingStatus: Int { 200 }
+    class var returnedStudentID: String { "test-account" }
     /// Whether the personal centre independently confirms the school session.
     class var confirmsSchoolSession: Bool { true }
 
@@ -524,7 +526,7 @@ nonisolated private class AlignmentProtocol: URLProtocol, @unchecked Sendable {
         case "/jsxsd/framework/blankPage.jsp": body = ""; status = Self.teachingStatus
         case "/jsxsd/grxx/xsxx":
             var rows = Array(repeating: Array(repeating: "fixture", count: 5), count: 50)
-            rows[2] = ["院系：示例院系", "专业：示例专业", "", "班级：示例班级", "学号：test-account"]
+            rows[2] = ["院系：示例院系", "专业：示例专业", "", "班级：示例班级", "学号：\(Self.returnedStudentID)"]
             body = "<table id='xjkpTable'><tbody>" + rows.map {
                 "<tr>" + $0.map { "<td>" + $0 + "</td>" }.joined() + "</tr>"
             }.joined() + "</tbody></table>"
@@ -600,5 +602,263 @@ nonisolated private final class ChaoxingLoginFormProtocol: URLProtocol, @uncheck
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// All network requests are intercepted, including a fresh credential attempt.
+/// Count CAS exchanges separately from starting a new password login.
+@MainActor
+@Suite(.serialized)
+struct CampusSSOTests {
+    private let container: ModelContainer
+    private let id = "test-account"
+
+    init() throws {
+        container = try ModelContainer(for: WUSTAccount.self, configurations:
+            ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+        AccountRecoveryProtocol.state.withLock { $0 = .init() }
+    }
+
+    private func cookie(_ name: String, host: String, path: String = "/") throws -> CampusCookie {
+        try #require(HTTPCookie(properties: [
+            .name: name, .value: "fixture", .domain: host, .path: path, .secure: "TRUE"
+        ]).flatMap(CampusCookie.init))
+    }
+
+    private func reopen(_ cookies: [CampusCookie]) throws -> CampusSession {
+        let context = container.mainContext
+        _ = try WUSTAccount.recordLogin(profile: StudentProfile(studentID: id), password: "fixture-only", in: context)
+        try WUSTAccount.cacheSessionSnapshot(.init(campus: cookies, loginUserAgent: "SavedAgent"), studentID: id, in: context)
+        return CampusSession(studentID: id, context: ModelContext(container)) { account, _ in
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [AccountRecoveryProtocol.self]
+            return try WUSTLoginClient(username: account, sessionConfiguration: configuration,
+                                       allowsIPv6: true, reuseTeachingReads: true, requireMatchingStudentID: true,
+                                       otpSecretStore: InMemoryOTPSecretStore())
+        }
+    }
+
+    @Test func loginCommitsTheSessionBeforeForegroundRefreshAndOnlyRealSwitchClearsIt() async throws {
+        let context = container.mainContext
+        let previous = CampusSession(studentID: id, context: context)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AccountRecoveryProtocol.self]
+        let client = try WUSTLoginClient(username: id, sessionConfiguration: configuration, allowsIPv6: true,
+                                         reuseTeachingReads: true, requireMatchingStudentID: true)
+        let saved = try [cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/"),
+                         cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")]
+        _ = try await client.adoptUndergraduateWebSession(saved.compactMap { $0.restore(at: .now) },
+                                                          loginUserAgent: "SavedAgent")
+        let attempt = LoginCoordinator.Attempt(client: client, password: nil, studentID: id, allowPasswordless: true)
+        guard case .success = await LoginCoordinator().finish(attempt, context: context).0 else {
+            Issue.record("Could not commit the verified account")
+            return
+        }
+        previous.close(replacingSameAccount: true)
+        previous.close()
+        let stored = try WUSTAccount.sessionSnapshot(studentID: id, in: ModelContext(container))
+        #expect(stored.loginUserAgent == "SavedAgent")
+        #expect(stored.campus.contains { $0.name == "CASTGC" })
+        let other = StudentProfile(studentID: UUID().uuidString)
+        #expect(throws: WUSTAccount.LoginError.passwordRequired) {
+            _ = try WUSTAccount.recordLogin(profile: other, password: nil, in: context)
+        }
+        #expect(try WUSTAccount.sessionSnapshot(studentID: id, in: ModelContext(container)) == stored)
+        _ = try WUSTAccount.recordLogin(profile: other, password: nil, allowPasswordless: true, in: context)
+        #expect(try WUSTAccount.cachedSession(studentID: id, in: ModelContext(container)).isEmpty)
+    }
+
+    @Test func securitySettingsShareTheExistingAccountWithoutSubmittingCredentials() async throws {
+        AccountRecoveryProtocol.state.withLock { $0.personalAvailable = true }
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/"),
+                                 cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")])
+        defer { campus.close() }
+        let school = try await campus.request { $0 }
+        for binding in [false, true] {
+            let owner = try await campus.securitySession(for: id, bindingToken: binding) { _ in
+                Issue.record("Existing school session unexpectedly requested verification")
+            }
+            #expect(owner === school)
+        }
+        await #expect(throws: WUSTLoginClientError.studentIDMismatch) {
+            try await campus.securitySession(for: "other") { _ in Issue.record("Cross-account challenge") }
+        }
+        let state = AccountRecoveryProtocol.state.withLock { $0 }
+        #expect(state.tickets == 0)
+        #expect(state.logins == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func verifiedWrongIdentityDiscardsOnlyTheRejectedSession(cold: Bool) async throws {
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/"),
+                                 cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")])
+        defer { campus.close() }
+        if !cold {
+            let verified = try await campus.request { $0 }
+            await #expect(throws: WUSTLoginClientError.studentIDMismatch) {
+                try await campus.request { _ -> Bool in throw WUSTLoginClientError.studentIDMismatch }
+            }
+            #expect(try await campus.request { $0 } === verified)
+            #expect(try !WUSTAccount.cachedSession(studentID: id, in: ModelContext(container)).isEmpty)
+        }
+        AccountRecoveryProtocol.state.withLock {
+            $0.personalAvailable = true
+            $0.wrongIdentity = true
+        }
+        await #expect(throws: WUSTLoginClientError.studentIDMismatch) {
+            _ = try await campus.refreshDisplayProfile()
+        }
+        #expect(try WUSTAccount.cachedSession(studentID: id, in: ModelContext(container)).isEmpty)
+        #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 0)
+    }
+
+    @Test func coldReaderUsesOnlySavedServiceCookies() async throws {
+        let campus = try reopen([cookie("reader", host: "libsys.wust.edu.cn")])
+        defer { campus.close() }
+        let result = try await campus.libraryRequest { try await $0.ensureLibrarySession() }
+        #expect(result.loanCount == 2)
+        #expect(AccountRecoveryProtocol.state.withLock { $0.paths } == ["/meta-local/opac/users/stats"])
+    }
+
+    @Test func restartedPagesShareTeachingAndExchangeOnlyTheRejectedSite() async throws {
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/"),
+                                 cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")])
+        defer { campus.close() }
+        let teaching = Task { try await campus.request { $0 } }
+        @MainActor func readNotice() async throws -> Bool {
+            try await campus.readNotice(at: NoticeSource.campus.listURL) { transport in
+                let cas = URL(string: "https://auth.wust.edu.cn/authserver/login")!
+                let jar = transport.configuration.httpCookieStorage?.cookies(for: cas) ?? []
+                #expect(jar.contains { $0.name == "CASTGC" && $0.value == "fixture" })
+                guard AccountRecoveryProtocol.state.withLock({ $0.noticeReady }) else {
+                    throw NoticeError.authenticationRequired
+                }
+                return true
+            }
+        }
+        let left = Task { try await readNotice() }
+        let right = Task { try await readNotice() }
+        let first = try await teaching.value
+        let results = try await [left.value, right.value]
+        #expect(results == [true, true])
+        #expect(try await campus.request { $0 } === first)
+        #expect(try WUSTAccount.sessionSnapshot(studentID: id, in: container.mainContext).loginUserAgent == "SavedAgent")
+        let state = AccountRecoveryProtocol.state.withLock { $0 }
+        #expect(state.paths.filter { $0 == "/jsxsd/framework/blankPage.jsp" }.count == 1)
+        #expect(state.tickets == 1)
+        #expect(state.logins == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func concurrentRecoveryOnlyStartsLoginAfterConfirmedCASExpiry(expired: Bool) async throws {
+        AccountRecoveryProtocol.state.withLock { $0.expired = expired }
+        let campus = try reopen([cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")])
+        defer { campus.close() }
+        @MainActor func read() async -> Bool {
+            do { try await campus.checkForegroundSession(); return true }
+            catch { return false }
+        }
+        let first = Task { await read() }
+        let second = Task { await read() }
+        let results = await [first.value, second.value]
+        // No real login is ever sent. The fixture stops at the first form request.
+        #expect(results == [false, false])
+        let state = AccountRecoveryProtocol.state.withLock { $0 }
+        #expect(state.tickets == 2)
+        #expect(state.logins == (expired ? 1 : 0))
+    }
+
+    @Test func distinctRejectedSitesShareOneFailedCredentialAttempt() async throws {
+        AccountRecoveryProtocol.state.withLock { $0.expired = true }
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/"),
+                                 cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver"),
+                                 cookie("reader", host: "libsys.wust.edu.cn")])
+        defer { campus.close() }
+        let original = try await campus.request { $0 }
+        let notices = Task {
+            try? await campus.readNotice(at: NoticeSource.campus.listURL) { _ -> Bool in
+                throw NoticeError.authenticationRequired
+            }
+        }
+        let library = Task {
+            try? await campus.libraryRequest { _ -> Bool in throw LibraryError.ssoFailed(.loginForm) }
+        }
+        let values = await [notices.value, library.value]
+        #expect(values == [nil, nil])
+        #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 1)
+        #expect(try await campus.request { $0 } === original)
+    }
+
+    @Test func accountSwitchDiscardsAResultThatArrivesAfterClose() async throws {
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/")])
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        AccountRecoveryProtocol.state.withLock { $0.onRead = { signal.finish() } }
+        let request = Task {
+            defer { signal.finish() }
+            return try await campus.request { $0 }
+        }
+        for await _ in started {}
+        campus.close()
+        await #expect(throws: CancellationError.self) { try await request.value }
+        #expect(try WUSTAccount.cachedSession(studentID: id, in: ModelContext(container)).isEmpty)
+        #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 0)
+    }
+}
+
+nonisolated private final class AccountRecoveryProtocol: AlignmentProtocol, @unchecked Sendable {
+    struct State: Sendable {
+        var expired = false
+        var noticeReady = false
+        var personalAvailable = false
+        var wrongIdentity = false
+        var tickets = 0
+        var logins = 0
+        var paths: [String] = []
+        var onRead: (@Sendable () -> Void)?
+    }
+    static let state = Mutex(State())
+    override class var returnedStudentID: String {
+        state.withLock { $0.wrongIdentity ? "other-account" : "test-account" }
+    }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let state = Self.state.withLock { $0.paths.append(url.path); return $0 }
+        if url.path == "/jsxsd/framework/blankPage.jsp", let onRead = state.onRead {
+            onRead()
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        func respond(_ url: URL, _ body: String, status: Int = 200) {
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if url.path == "/personalInfo/personalInfo/mobile/queryPersonalInfo", state.personalAvailable {
+            let student = Self.returnedStudentID
+            return respond(url, #"{"code":"0","data":{"accountSetting":{"userid":"\#(student)"}}}"#)
+        }
+        if url.path == "/personalInfo/personalMobile/index.html", !state.personalAvailable {
+            return respond(url, #"{"code":"2106040302"}"#)
+        }
+        guard url.path == "/authserver/login" else { return super.startLoading() }
+        #expect(request.httpMethod == "GET")
+        // URLProtocol receives the request before URLSession attaches its Cookie
+        // header. The restored agent distinguishes ticket GETs from login preparation.
+        guard request.value(forHTTPHeaderField: "User-Agent") == "SavedAgent" else {
+            Self.state.withLock { $0.logins += 1 }
+            return respond(url, "", status: 503)
+        }
+        Self.state.withLock { $0.tickets += 1 }
+        let service = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
+        if service.contains("www.wust.edu.cn"), !state.expired {
+            Thread.sleep(forTimeInterval: 0.02)
+            Self.state.withLock { $0.noticeReady = true }
+            return respond(URL(string: "https://www.wust.edu.cn/system/resource/code/auth/caslogin.jsp")!, "ok")
+        }
+        if service.contains("personalInfo") && !state.expired {
+            return respond(url, "maintenance", status: 503)
+        }
+        respond(url, "<form id='pwdFromId'></form>")
     }
 }

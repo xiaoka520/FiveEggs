@@ -3,7 +3,7 @@
 **Last updated:** December 27, 2026
 **Effective date:** December 24, 2026
 
-**App version:** FiveEggs 0.2.3
+**App version:** FiveEggs 0.2.4
 
 Welcome to FiveEggs (the “App”). These Terms are an agreement between you and the independent developer Enming Cao (the “Developer”). They govern your use of campus support services through the App. Please read these Terms carefully before using the App, especially the provisions on third-party services, data accuracy, and limitations of liability.
 

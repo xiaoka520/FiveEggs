@@ -39,8 +39,7 @@ struct UJingSavedWasher: Codable, Identifiable, Equatable {
 
 @Observable
 final class LaundryPreferences {
-    static let shared = LaundryPreferences()
-    static let ujing = LaundryPreferences(provider: .ujing)
+    @ObservationIgnored private var closed = false
     enum Provider: String {
         case pangguai, ujing
 
@@ -71,16 +70,22 @@ final class LaundryPreferences {
         var catalogs: [String: [LaundryMachineRef]]
     }
 
-    init(defaults: UserDefaults = .standard, provider: Provider = .pangguai) {
-        storageKey = provider == .ujing ? "ujingPreferences.v1" : "laundryPreferences.v1"
-        dateKey = provider == .ujing ? "ujingPreferencesModifiedAt" : CloudLaundry.preferencesDateKey
+    init(storage: LaundryAccountStorage, provider: Provider = .pangguai) {
+        let defaults = storage.defaults
+        let key = provider == .ujing ? "ujingPreferences.v1" : "laundryPreferences.v1"
+        let date = provider == .ujing ? "ujingPreferencesModifiedAt" : CloudLaundry.preferencesDateKey
+        storage.migratePreference(key)
+        storage.migratePreference(date)
+        storageKey = storage.key(key)
+        dateKey = storage.key(date)
         self.defaults = defaults
         let stored = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
         savedWashers = stored?.savedWashers ?? []
         shop = stored?.shop
         followedIDs = stored?.followedIDs ?? [:]
         catalogs = stored?.catalogs ?? [:]
-        if provider == .ujing, let id = defaults.string(forKey: "laundry.ujing.preferredStoreID"), !id.isEmpty {
+        if provider == .ujing, storage.ownsLegacy,
+           let id = defaults.string(forKey: "laundry.ujing.preferredStoreID"), !id.isEmpty {
             if shop == nil {
                 shop = LaundryShopSelection(id: id, name: "", coordinate: nil, page: 1)
                 save()
@@ -88,6 +93,8 @@ final class LaundryPreferences {
             defaults.removeObject(forKey: "laundry.ujing.preferredStoreID")
         }
     }
+
+    func close() { closed = true }
 
     func recordWasher(id: String, storeName: String, deviceNo: String) {
         let note = savedWashers.first { $0.id == id }?.note ?? ""
@@ -134,9 +141,9 @@ final class LaundryPreferences {
 
     /// 旧版只保存了门店 ID、名称和搜索条件。补查原页，不阻塞空闲名单，也不跨页搜索。
     func backfillMachineCount(for selection: LaundryShopSelection) async {
-        guard selection.machineCount == nil, shop == selection else { return }
+        guard !closed, selection.machineCount == nil, shop == selection else { return }
         let search = LaundryShopSearch(coordinate: selection.coordinate, page: selection.page)
-        guard let result = try? await search.load(), !Task.isCancelled, shop == selection,
+        guard let result = try? await search.load(), !Task.isCancelled, !closed, shop == selection,
               let count = result.items.first(where: { $0.id == selection.id })?.machineCount, count >= 0 else { return }
         shop?.machineCount = count
         save()
@@ -182,6 +189,7 @@ final class LaundryPreferences {
     }
 
     func applyCloud(_ data: Data, modifiedAt: Date) {
+        guard !closed else { return }
         let current = snapshot
         let currentDate = self.modifiedAt
         guard current == nil || modifiedAt > currentDate || (modifiedAt == currentDate && data != current),
@@ -195,6 +203,7 @@ final class LaundryPreferences {
     }
 
     private func save() {
+        guard !closed else { return }
         let stored = Stored(savedWashers: savedWashers.isEmpty ? nil : savedWashers,
                             shop: shop, hasPromptedForShop: true, followedIDs: followedIDs, catalogs: catalogs)
         if let data = try? JSONEncoder().encode(stored) {

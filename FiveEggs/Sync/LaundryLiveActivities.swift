@@ -25,11 +25,12 @@ enum LaundryLiveActivities {
 
     nonisolated static let refreshID = "top.listfx.FiveEggs.laundry.refresh"
 
-    static func nextForegroundCheck(for ids: Set<String>) -> TimeInterval {
+    static func nextForegroundCheck(for ids: Set<String>, owner: LaundryAccountStorage) -> TimeInterval {
         let now = Date.now
         return ongoing.reduce(20.0) { delay, activity in
             let state = activity.content.state
-            guard ids.contains(activity.attributes.orderID), !state.confirmedFinished else { return delay }
+            guard owner.ownsActivity(activity.attributes.ownerID), ids.contains(activity.attributes.orderID),
+                  !state.confirmedFinished else { return delay }
             let remaining = state.estimatedEnd.timeIntervalSince(now)
             return min(delay, foregroundDelay(remaining: remaining, stillRunning: state.stillRunning == true))
         }
@@ -43,10 +44,9 @@ enum LaundryLiveActivities {
         return min(2, max(0.25, remaining))
     }
 
-    static func scheduleRefresh(afterCheck: Bool = false) {
-        let ids = trackedOrderIDs
+    static func scheduleRefresh(for owner: LaundryAccountStorage?, afterCheck: Bool = false) {
         let now = Date.now
-        let dates = ongoing.filter { ids.contains($0.attributes.orderID) }.map {
+        let dates = trackedActivities(for: owner).map {
             let end = $0.content.state.estimatedEnd
             let earlyCheck = end.addingTimeInterval(-60)
             if earlyCheck > now { return earlyCheck }
@@ -64,10 +64,15 @@ enum LaundryLiveActivities {
         try? BGTaskScheduler.shared.submit(request)
     }
 
-    static var trackedOrderIDs: Set<String> {
-        Set(ongoing.filter {
-            $0.attributes.orderID != reviewOrderID && !$0.content.state.confirmedFinished
-        }.map(\.attributes.orderID))
+    private static func trackedActivities(for owner: LaundryAccountStorage?) -> [LaundryActivity] {
+        ongoing.filter {
+            $0.attributes.orderID != reviewOrderID && !$0.content.state.confirmedFinished &&
+            (owner?.ownsActivity($0.attributes.ownerID) ?? true)
+        }
+    }
+
+    static func trackedOrderIDs(for owner: LaundryAccountStorage?) -> Set<String> {
+        Set(trackedActivities(for: owner).map(\.attributes.orderID))
     }
 
     static func startReviewDemo(until end: Date) async throws {
@@ -86,9 +91,11 @@ enum LaundryLiveActivities {
 
     static func stopReviewDemo() async { await stop(reviewOrderID) }
 
-    static func watchTimers(for ids: Set<String>) -> [WatchSnapshot.Washer]? {
+    static func watchTimers(for ids: Set<String>, owner: LaundryAccountStorage) -> [WatchSnapshot.Washer]? {
         guard !ids.isEmpty else { return nil }
-        return ongoing.filter { ids.contains($0.attributes.orderID) && !$0.content.state.confirmedFinished }.map {
+        return ongoing.filter {
+            owner.ownsActivity($0.attributes.ownerID) && ids.contains($0.attributes.orderID) && !$0.content.state.confirmedFinished
+        }.map {
             WatchSnapshot.Washer(name: $0.attributes.washer, location: $0.attributes.shop,
                                  estimatedEnd: $0.content.state.estimatedEnd)
         }
@@ -112,36 +119,37 @@ enum LaundryLiveActivities {
         #endif
     }
 
-    static func start(_ snapshot: LaundryOrderSnapshot) async throws {
+    static func start(_ snapshot: LaundryOrderSnapshot, owner: LaundryAccountStorage) async throws {
         guard snapshot.order.isRunningWasher, let end = snapshot.estimatedEnd, end > .now else { return }
-        try await start(id: snapshot.order.id, washer: snapshot.order.machineName ?? String(localized: "洗衣机"),
+        try await start(id: snapshot.order.id, owner: owner, washer: snapshot.order.machineName ?? String(localized: "洗衣机"),
                         shop: snapshot.order.shopName ?? String(localized: "物联网设备"), end: end, snapshot: snapshot)
     }
 
-    static func start(_ order: UJingOrder, version: Date) async throws {
+    static func start(_ order: UJingOrder, version: Date, owner: LaundryAccountStorage) async throws {
         guard let end = order.estimatedEndTime, end > .now else { return }
-        try await start(id: order.activityID(version: version), washer: order.machineTitle,
+        try await start(id: order.activityID(version: version), owner: owner, washer: order.machineTitle,
                         shop: order.storeName ?? "U净", end: end)
     }
 
-    private static func start(id: String, washer: String, shop: String, end: Date,
+    private static func start(id: String, owner: LaundryAccountStorage, washer: String, shop: String, end: Date,
                               snapshot: LaundryOrderSnapshot? = nil) async throws {
         let content = ActivityContent(state: LaundryActivityAttributes.ContentState(
             estimatedEnd: end, confirmedFinished: false
         ), staleDate: end)
-        if let existing = ongoing.first(where: { $0.attributes.orderID == id }) {
+        if let existing = ongoing.first(where: { $0.attributes.orderID == id && owner.ownsActivity($0.attributes.ownerID) }) {
             guard !existing.content.state.confirmedFinished else { return }
             if let snapshot { logCountdown("restart", snapshot, previous: existing.content.state.estimatedEnd) }
             await existing.update(content)
         } else {
             if let snapshot { logCountdown("request", snapshot, previous: nil) }
-            _ = try LaundryActivity.request(attributes: LaundryActivityAttributes(orderID: id, washer: washer, shop: shop),
+            _ = try LaundryActivity.request(attributes: LaundryActivityAttributes(orderID: id, washer: washer, shop: shop,
+                                                                                    ownerID: owner.activityOwnerID),
                                             content: content, pushType: nil)
         }
     }
 
-    static func reconcile(_ snapshots: [LaundryOrderSnapshot], only id: String? = nil) async {
-        for activity in ongoing where activity.attributes.orderID != reviewOrderID
+    static func reconcile(_ snapshots: [LaundryOrderSnapshot], owner: LaundryAccountStorage, only id: String? = nil) async {
+        for activity in ongoing where owner.ownsActivity(activity.attributes.ownerID) && activity.attributes.orderID != reviewOrderID
             && !UJingOrder.isActivity(activity.attributes.orderID)
             && !activity.content.state.confirmedFinished && completionDismissals[activity.id] == nil
             && (id == nil || activity.attributes.orderID == id) {
@@ -203,14 +211,26 @@ enum LaundryLiveActivities {
         }
     }
 
-    static func stopPangguai() async {
-        for activity in LaundryActivity.activities where !UJingOrder.isActivity(activity.attributes.orderID) {
-            await stop(activity.attributes.orderID)
+    /// Capture exact activity instances before yielding. A rapid sign-in can
+    /// create a new activity for the same order before these dismissals finish.
+    static func dismissOwned(by owner: LaundryAccountStorage) {
+        for activity in LaundryActivity.activities where activity.attributes.orderID != reviewOrderID &&
+            owner.ownsActivity(activity.attributes.ownerID) {
+            completionDismissals.removeValue(forKey: activity.id)?.cancel()
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
         }
     }
 
-    static func stop(_ id: String? = nil) async {
-        for activity in LaundryActivity.activities where id == nil || activity.attributes.orderID == id {
+    static func stopPangguai(owner: LaundryAccountStorage) async {
+        for activity in LaundryActivity.activities where !UJingOrder.isActivity(activity.attributes.orderID) &&
+            activity.attributes.orderID != reviewOrderID && owner.ownsActivity(activity.attributes.ownerID) {
+            await stop(activity.attributes.orderID, owner: owner)
+        }
+    }
+
+    static func stop(_ id: String? = nil, owner: LaundryAccountStorage? = nil) async {
+        for activity in LaundryActivity.activities where (id == nil || activity.attributes.orderID == id) &&
+            (owner?.ownsActivity(activity.attributes.ownerID) ?? true) {
             completionDismissals.removeValue(forKey: activity.id)?.cancel()
             await activity.end(nil, dismissalPolicy: .immediate)
         }

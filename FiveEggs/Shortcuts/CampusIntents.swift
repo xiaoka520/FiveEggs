@@ -115,9 +115,13 @@ struct IdleWashersIntent: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
         AppDebug.log("shortcut.run \(Self.self)")
-        guard let shop = LaundryPreferences.shared.shop else { throw CampusShortcutData.Failure.shop }
+        let runtime = FiveEggsRuntime.shared
+        runtime.loadSavedAccount()
+        guard let laundry = runtime.session?.laundry else { throw CampusShortcutData.Failure.signIn }
+        guard let shop = laundry.preferences.shop else { throw CampusShortcutData.Failure.shop }
         guard let inventory = try? await LaundryIdleFetcher.load(selection: shop),
-              LaundryPreferences.shared.shop?.id == shop.id else { throw CampusShortcutData.Failure.inventory }
+              runtime.session?.laundry === laundry, !laundry.closed,
+              laundry.preferences.shop?.id == shop.id else { throw CampusShortcutData.Failure.inventory }
         let count = inventory.availableDevices.count
         return .result(value: count, dialog: "\(shop.name)现在有\(count)台空闲洗衣机。")
     }

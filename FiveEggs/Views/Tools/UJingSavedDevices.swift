@@ -3,7 +3,7 @@ import SwiftUI
 struct UJingSavedDevices: View {
     @State private var managing = false
     @State private var editing: UJingSavedWasher?
-    private var preferences: LaundryPreferences { .ujing }
+    let preferences: LaundryPreferences
 
     var body: some View {
         Section {
@@ -40,7 +40,7 @@ struct UJingSavedDevices: View {
             }
         }
         .sheet(item: $editing) { washer in
-            UJingWasherEditor(washer: washer)
+            UJingWasherEditor(washer: washer, preferences: preferences)
         }
     }
 }
@@ -75,8 +75,11 @@ private struct UJingWasherEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var note: String
 
-    init(washer: UJingSavedWasher) {
+    let preferences: LaundryPreferences
+
+    init(washer: UJingSavedWasher, preferences: LaundryPreferences) {
         self.washer = washer
+        self.preferences = preferences
         _note = State(initialValue: washer.note)
     }
 
@@ -100,7 +103,7 @@ private struct UJingWasherEditor: View {
                     Button("保存") {
                         var value = washer
                         value.note = note
-                        LaundryPreferences.ujing.saveWasher(value)
+                        preferences.saveWasher(value)
                         dismiss()
                     }
                 }

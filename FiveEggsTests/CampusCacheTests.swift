@@ -137,6 +137,39 @@ nonisolated struct CampusCacheTests {
         #expect(await cache.latestWriteDate() == nil)
     }
 
+    @Test func incompleteExportRetriesAndChangedFilesAreRechecked() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: "retry", root: root)
+        var storage = CampusCacheStorage(studentID: "retry", root: root)
+        let file = try storage.location(key: "grades", query: true)
+        let path = try relativePath(key: "grades", query: true)
+        #expect(await cache.write(CachePayload(value: "first"), key: "grades", query: true))
+        let original = try Data(contentsOf: file)
+        // Simulate an unreadable file without going through the cache actor, so
+        // recovery cannot depend on an intervening write advancing its revision.
+        try Data("unreadable".utf8).write(to: file)
+        #expect(await cache.exportForSync() == nil)
+        let undated = payload("stale", modifiedAt: .distantPast)
+        try await cache.importFromSync(.init(entries: [path: undated], exportedAt: .now))
+        #expect(try Data(contentsOf: file) == Data("unreadable".utf8))
+        try original.write(to: file)
+        let restored = try #require(await cache.exportForSync())
+        #expect(restored.entries.count == 1)
+        let before = await cache.state()
+        try await cache.importFromSync(restored)
+        #expect(await cache.state() == before)
+
+        let later = restored.exportedAt.addingTimeInterval(60)
+        let edited = storage.write(CachePayload(value: "edited"), key: "grades", query: true, modifiedAt: later)
+        #expect(edited)
+        let stale = payload("remote", modifiedAt: later.addingTimeInterval(-1))
+        try await cache.importFromSync(.init(entries: [path: stale], exportedAt: later))
+        #expect(await cache.read(CachePayload.self, key: "grades", query: true)?.value == "edited")
+        let refreshed = try #require(await cache.exportForSync()?.entries[path])
+        #expect(try JSONDecoder().decode(CachePayload.self, from: refreshed.data).value == "edited")
+    }
+
     @Test func newerRemoteEntryReplacesAnOlderLocalOne() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

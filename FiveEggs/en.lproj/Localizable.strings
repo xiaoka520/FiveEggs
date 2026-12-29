@@ -1869,3 +1869,5 @@
 "每月支出" = "Monthly spending";
 "较上月" = "vs. prior month";
 "本月统计截至今天，环比仅比较完整月份。点按月份查看月度统计。" = "This month includes today. Changes compare full months only. Tap a row for the monthly summary.";
+"本次更新说明了校园服务数据如何按学号保存，以及复制动态口令后的清理方式。" = "This update explains how campus service data is stored separately for each student ID and how copied one-time codes are cleared.";
+"无法打开支付宝，请确认已安装并在 U净生活中核对订单。" = "Could not open Alipay. Check that it is installed and verify your order in UJing.";

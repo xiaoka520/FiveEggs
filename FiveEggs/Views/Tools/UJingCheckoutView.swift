@@ -134,6 +134,11 @@ struct UJingCheckoutView: View {
                     guard session.ujingModifiedAt == version else { return }
                     switch action {
                     case .openCashier(let value): UJingAlipay.launch(value)
+                    case .openAlipayURL(let url):
+                        if !(await UIApplication.shared.open(url)) {
+                            paying = false
+                            issue = "无法打开支付宝，请确认已安装并在 U净生活中核对订单。"
+                        }
                     case .checkStatus: try await verify(bill.orderID)
                     }
                 }
@@ -222,15 +227,12 @@ struct UJingCheckoutView: View {
         camera = true
     }
 
-    nonisolated static func readCode(_ data: Data) async throws -> String {
-        try await Task.detached {
-            let request = VNDetectBarcodesRequest()
-            request.symbologies = [.qr]
-            try VNImageRequestHandler(data: data).perform([request])
-            guard let results = request.results, results.count == 1, let value = results.first?.payloadStringValue
-            else { throw UJingCheckoutError.invalidCode }
-            return value
-        }.value
+    @concurrent static func readCode(_ data: Data) async throws -> String {
+        try Task.checkCancellation()
+        let results = try LaundryQRCodeReader().payloads(imageData: data)
+        try Task.checkCancellation()
+        guard results.count == 1, let value = results.first else { throw UJingCheckoutError.invalidCode }
+        return value
     }
 
     func scanAndRecord(_ code: String, preferences: LaundryPreferences) async throws -> UJingWasher {
@@ -244,7 +246,7 @@ struct UJingCheckoutView: View {
     private func scan(_ code: String) async throws {
         washer = nil
         selected = nil
-        let device = try await scanAndRecord(code, preferences: .ujing)
+        let device = try await scanAndRecord(code, preferences: session.ujingPreferences)
         washer = device
         LaundryDiagnostics.ujing("washer.saved")
         if let id = device.existingOrderID {

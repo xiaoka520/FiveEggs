@@ -1,7 +1,5 @@
 import SwiftUI
-#if os(macOS)
-import AppKit
-#else
+#if !os(macOS)
 import UIKit
 import UniformTypeIdentifiers
 #endif
@@ -198,9 +196,7 @@ struct EggTokenFace: View {
     private func copyCode() {
         guard let code = token.code, token.isDemo || (token.expiresAt ?? .distantPast) > .now else { return }
         #if os(macOS)
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        guard pasteboard.setString(code, forType: .string) else { return }
+        guard OTPClipboard.shared.copy(code, expiresAt: token.expiresAt ?? .now.addingTimeInterval(30)) else { return }
         #else
         var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
         if let expiry = token.expiresAt { options[.expirationDate] = expiry }

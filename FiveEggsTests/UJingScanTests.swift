@@ -11,8 +11,8 @@ struct UJingScanTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let prefs = LaundryPreferences(defaults: defaults, provider: .ujing)
-        let session = LaundrySession(defaults: defaults)
+        let session = LaundrySession(studentID: suite, defaults: defaults)
+        let prefs = session.ujingPreferences
         try session.setUJingCredential(UJingCredential(token: "fixture"))
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WasherFixture.self]
@@ -20,8 +20,12 @@ struct UJingScanTests {
         let checkout = UJingCheckoutView(session: session, service: service, version: session.ujingModifiedAt)
         let payload = "https://app.littleswan.com/u_download.html?type=Ujing&uuid=fixture"
         let qr = try #require(CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(payload.utf8)])?.outputImage)
+        // Include the quiet zone around the symbol, as a printed label would.
         let scaled = qr.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
-        let image = try #require(CIContext().createCGImage(scaled, from: scaled.extent))
+        let frame = scaled.extent.insetBy(dx: -48, dy: -48)
+        let label = scaled.composited(over: CIImage(color: .white).cropped(to: frame))
+        let renderer = CIContext(options: [.useSoftwareRenderer: true])
+        let image = try #require(renderer.createCGImage(label, from: frame))
         let data = try #require(UIImage(cgImage: image).pngData())
         let code = try await UJingCheckoutView.readCode(data)
         #expect(code == payload)
@@ -31,7 +35,7 @@ struct UJingScanTests {
         saved.note = "靠窗"
         prefs.saveWasher(saved)
         _ = try await checkout.scanAndRecord(code, preferences: prefs)
-        let restored = LaundryPreferences(defaults: defaults, provider: .ujing)
+        let restored = LaundryPreferences(storage: session.storage, provider: .ujing)
         #expect(restored.savedWashers == [saved])
         #expect(try #require(restored.snapshot).range(of: Data(payload.utf8)) == nil)
     }

@@ -31,21 +31,26 @@ struct CloudSyncTasks {
     // Only the second meter is synced. A dated nil represents an explicit removal.
     func syncCampusMeter(_ session: CampusCardSession, studentID: String, recordName: String) async throws {
         try checkActive()
-        guard !session.closed, session.syncEnabled, !studentID.isEmpty else { return }
+        guard !studentID.isEmpty, session.studentID == studentID, !session.closed, session.syncEnabled else { return }
         let item = CampusMeterPreferences.item(for: studentID)
         guard let data = try item.read() else { return }
         var local = try JSONDecoder().decode(CampusMeterPreferences.self, from: data)
-        let account = CloudPayloadCrypto.recordName(studentID: local.account)
+        let cardAccount = local.account
+        func stillActive() -> Bool {
+            !session.closed && session.syncEnabled && (!session.signedIn || session.account == cardAccount)
+        }
+        guard stillActive() else { return }
+        let account = CloudPayloadCrypto.recordName(studentID: cardAccount)
         let id = recordName + "-manual-meter-v1-" + account
         typealias Meter = CampusMeterPreferences.ManualMeter
         let current = local.manualMeter
         let merged = try await store.exchange(Meter.self, id: id) { remote in
             try checkActive()
-            guard session.syncEnabled, try item.read() == data else { throw CancellationError() }
+            guard stillActive(), try item.read() == data else { throw CancellationError() }
             return Meter.latest(current, remote)
         }
         try checkActive()
-        guard let merged, merged != current, !session.closed, session.syncEnabled,
+        guard let merged, merged != current, stillActive(),
               !session.loading, !session.restoring, try item.read() == data else { return }
         local.additional = merged.value
         local.additionalModifiedAt = merged.modifiedAt
@@ -65,25 +70,28 @@ struct CloudSyncTasks {
 
     func syncLaundry(_ laundry: LaundrySession, legacy: CloudTimetable.Version<CloudLaundry>?,
                      owner: String, recordName: String) async throws {
+        try checkActive()
+        guard !laundry.closed, laundry.storage.recordName == recordName else { throw CancellationError() }
         let local = LaundrySnapshot(credential: laundry.credential, modifiedAt: laundry.credentialModifiedAt,
-                                    preferences: LaundryPreferences.shared.snapshot,
-                                    preferencesDate: LaundryPreferences.shared.modifiedAt)
+                                    preferences: laundry.preferences.snapshot,
+                                    preferencesDate: laundry.preferences.modifiedAt)
         // A pending Pangguai key must not prevent a UJing sign-out from propagating.
         var waitingForKey = false
         do {
             try await syncLaundry(local, legacy: legacy, owner: owner, recordName: recordName,
-                                  applyPreferences: LaundryPreferences.shared.applyCloud,
+                                  applyPreferences: laundry.preferences.applyCloud,
                                   applyCredential: laundry.applyCloudCredential)
         } catch is CloudLaundryKeyStore.KeyUnavailable {
             waitingForKey = true
         }
         try checkActive()
+        guard !laundry.closed else { throw CancellationError() }
         let ujing = DeviceSnapshot(credential: laundry.ujingCredential, modifiedAt: laundry.ujingModifiedAt,
-                                   preferences: LaundryPreferences.ujing.snapshot,
-                                   preferencesDate: LaundryPreferences.ujing.modifiedAt)
+                                   preferences: laundry.ujingPreferences.snapshot,
+                                   preferencesDate: laundry.ujingPreferences.modifiedAt)
         try await LaundryDiagnostics.ujingRequest("cloudSync") {
             try await syncLaundry(ujing, legacy: nil, owner: owner, recordName: recordName,
-                                  applyPreferences: LaundryPreferences.ujing.applyCloud, applyCredential: laundry.applyCloudUJing)
+                                  applyPreferences: laundry.ujingPreferences.applyCloud, applyCredential: laundry.applyCloudUJing)
         }
         if waitingForKey { throw CloudLaundryKeyStore.KeyUnavailable() }
     }

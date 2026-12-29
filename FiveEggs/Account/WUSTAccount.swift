@@ -61,9 +61,19 @@ final class WUSTAccount {
     }
 
     // Keep distinct cookie jars inside the existing account-bound ciphertext.
-    struct SessionSnapshot: Codable {
+    struct SessionSnapshot: Codable, Equatable {
         var campus: [CampusCookie] = []
         var personal: [CampusCookie] = []
+        var loginUserAgent: String?
+        var personalUserAgent: String?
+
+        static func capture(from client: WUSTLoginClient) async throws -> Self {
+            let agent = await client.schoolLoginUserAgent
+            let cookies = try await client.withSchoolSession { session in
+                (session.configuration.httpCookieStorage?.cookies ?? []).compactMap(CampusCookie.init)
+            }
+            return Self(campus: cookies, loginUserAgent: agent)
+        }
 
         static func decode(_ data: Data) throws -> Self {
             let decoder = JSONDecoder()
@@ -113,16 +123,25 @@ final class WUSTAccount {
     }
 
     static func cacheSession(_ cookies: [CampusCookie], personal: [CampusCookie] = [], studentID: String, in context: ModelContext) throws {
+        try cacheSessionSnapshot(.init(campus: cookies, personal: personal), studentID: studentID, in: context)
+    }
+
+    static func cacheSessionSnapshot(_ value: SessionSnapshot, studentID: String, in context: ModelContext) throws {
         guard let account = try find(studentID: studentID, in: context) else { return }
-        let snapshot = SessionSnapshot(campus: cookies, personal: personal.filter(\.isSchoolAuthenticationCookie))
-        account.encryptedSession = cookies.isEmpty && snapshot.personal.isEmpty
-            ? nil
-            : try AccountDataVault.seal(JSONEncoder().encode(snapshot), authenticating: sessionIdentity(studentID))
+        account.encryptedSession = try sealSession(value, studentID: studentID)
         try save(in: context)
     }
 
+    private static func sealSession(_ value: SessionSnapshot, studentID: String) throws -> Data? {
+        var snapshot = value
+        snapshot.personal = snapshot.personal.filter(\.isSchoolAuthenticationCookie)
+        guard !snapshot.campus.isEmpty || !snapshot.personal.isEmpty else { return nil }
+        return try AccountDataVault.seal(JSONEncoder().encode(snapshot), authenticating: sessionIdentity(studentID))
+    }
+
     @MainActor
-    static func recordLogin(profile: StudentProfile, password: String?, allowPasswordless: Bool = false, in context: ModelContext) throws -> Data? {
+    static func recordLogin(profile: StudentProfile, password: String?, allowPasswordless: Bool = false,
+                            session: SessionSnapshot? = nil, in context: ModelContext) throws -> Data? {
         let studentID = profile.studentID
         let existingAccount = try find(studentID: studentID, in: context)
         let account = existingAccount ?? WUSTAccount(studentID: studentID)
@@ -134,6 +153,7 @@ final class WUSTAccount {
                 throw LoginError.passwordRequired
             }
         }
+        let encryptedSession = try session.flatMap { try sealSession($0, studentID: studentID) }
         let profileData = try JSONEncoder().encode(profile)
         let encryptedProfile = try AccountDataVault.seal(profileData, authenticating: profileIdentity(studentID))
         let avatar = account.encryptedAvatar.flatMap {
@@ -144,11 +164,12 @@ final class WUSTAccount {
         // so a failed account switch rolls back both changes.
         let others = FetchDescriptor<WUSTAccount>(predicate: #Predicate { $0.studentID != studentID })
         let previousAccounts = try context.fetch(others)
-        for previous in previousAccounts where previous.encryptedPassword != nil {
-            previous.encryptedPassword = nil
+        for previous in previousAccounts {
+            if previous.encryptedPassword != nil { previous.encryptedPassword = nil }
+            if previous.encryptedSession != nil { previous.encryptedSession = nil }
         }
         if let passwordToSave { account.encryptedPassword = passwordToSave }
-        account.encryptedSession = nil
+        account.encryptedSession = encryptedSession
         account.encryptedProfile = encryptedProfile
         account.lastLoginAt = .now
         if existingAccount == nil { context.insert(account) }

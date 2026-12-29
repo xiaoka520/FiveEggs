@@ -387,12 +387,17 @@ final class FiveEggsRuntime {
     }
 
     func refreshLaundryInBackground() async {
-        guard !LaundryLiveActivities.trackedOrderIDs.isEmpty else { return }
-        defer { LaundryLiveActivities.scheduleRefresh(afterCheck: true) }
+        guard !LaundryLiveActivities.trackedOrderIDs(for: nil).isEmpty else { return }
         loadSavedAccount()
-        guard let laundry = session?.laundry else { return }
+        guard let laundry = session?.laundry else {
+            // A locked device may still have a pending refresh for the saved account.
+            if !didLoadAccount { LaundryLiveActivities.scheduleRefresh(for: nil, afterCheck: true) }
+            return
+        }
         laundry.restore()
+        guard !laundry.trackedOrderIDs.isEmpty else { return }
         await laundry.refreshTrackedOrders()
+        if !laundry.closed { LaundryLiveActivities.scheduleRefresh(for: laundry.storage, afterCheck: true) }
     }
     #endif
 
@@ -437,14 +442,19 @@ final class FiveEggsRuntime {
                 #endif
             }
         }
-        guard shouldRestore else { return }
+        let reserveLegacy = LaundryAccountStorage.needsLegacyOwner(in: defaults)
+        guard shouldRestore || reserveLegacy else { return }
         let context = accountContainer.mainContext
         var query = FetchDescriptor<WUSTAccount>(sortBy: [
             SortDescriptor(\WUSTAccount.lastLoginAt, order: .reverse),
             SortDescriptor(\WUSTAccount.studentID)
         ])
-        query.fetchLimit = 1
-        guard let account = try? context.fetch(query).first else { return }
+        query.fetchLimit = reserveLegacy ? 2 : 1
+        // An unavailable store cannot establish ownership. Preserve the old data
+        // without granting a later first login access to it.
+        let accounts = (try? context.fetch(query)) ?? []
+        if reserveLegacy { LaundryAccountStorage.reserveLegacyOwner(accounts, in: defaults) }
+        guard shouldRestore, let account = accounts.first else { return }
         let id = account.studentID
         guard UserDefaults.standard.string(forKey: LegalDocument.acceptanceKey) == LegalDocument.revisions else {
             pendingAgreementID = id
@@ -462,7 +472,8 @@ final class FiveEggsRuntime {
         if let session {
             session.calendarSync.stop()
             let sameAccount = session.student.studentID == student.studentID
-            session.campus.close(preservingZhihuishuConsent: true, preservingLearningSessions: sameAccount)
+            session.laundry.close(preservingActivities: sameAccount)
+            session.campus.close(preservingZhihuishuConsent: true, replacingSameAccount: sameAccount)
         }
         let campus = CampusSession(studentID: student.studentID, context: context, client: client)
         campus.campusCard.onMeterChange = { [cloudSync] in
@@ -479,7 +490,7 @@ final class FiveEggsRuntime {
         let timetable = TimetableModel(session: campus) { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
         }
-        let laundry = LaundrySession { [cloudSync] in
+        let laundry = LaundrySession(studentID: student.studentID) { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
         }
         laundry.restore()
@@ -546,6 +557,7 @@ final class FiveEggsRuntime {
         shortcutDestination = nil
         session?.calendarSync.stop()
         UserDefaults.standard.set(false, forKey: Self.restoreKey)
+        session?.laundry.close()
         session?.campus.close(preservingZhihuishuConsent: preservingZhihuishuConsent)
         session = nil
         widgets.setSource(nil)
@@ -759,7 +771,7 @@ struct StudentTabs: View {
         .task(id: ActivityTaskID(phase: scenePhase, orders: laundry.trackedOrderIDs)) {
             guard !isDemo else { return }
             laundry.restore()
-            if scenePhase == .background { LaundryLiveActivities.scheduleRefresh() }
+            if scenePhase == .background, !laundry.closed { LaundryLiveActivities.scheduleRefresh(for: laundry.storage) }
             if scenePhase == .active { await laundry.maintainActivities() }
         }
         #else

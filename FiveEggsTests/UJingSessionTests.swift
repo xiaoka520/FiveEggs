@@ -19,17 +19,21 @@ struct UJingSessionTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        let account = WUSTAccount(studentID: suite)
+        account.lastLoginAt = .now
+        LaundryAccountStorage.reserveLegacyOwner([account], in: defaults)
+        let storage = LaundryAccountStorage(studentID: suite, defaults: defaults)
         defaults.set("floor-1", forKey: "laundry.ujing.preferredStoreID")
-        let local = LaundryPreferences(defaults: defaults, provider: .ujing)
+        let local = LaundryPreferences(storage: storage, provider: .ujing)
         #expect(local.shop?.id == "floor-1")
         let selection = LaundryShopSelection(id: "floor-1", name: "南一", coordinate: nil, page: 2,
                                              machineCount: 8, useCampus: true)
         local.select(selection)
         let floor = LaundryMachineRef(id: "floor-3", name: "南一-3楼")
         local.toggleFollow(floor)
-        let remote = LaundryPreferences(defaults: defaults, provider: .ujing)
+        let remote = LaundryPreferences(storage: storage, provider: .ujing)
         #expect(remote.followedMachines == [floor])
-        #expect(LaundryPreferences(defaults: defaults).shop == nil)
+        #expect(LaundryPreferences(storage: storage).shop == nil)
         let data = try #require(local.snapshot)
         remote.unfollowAll()
         remote.applyCloud(data, modifiedAt: .distantPast)
@@ -45,7 +49,8 @@ struct UJingSessionTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let local = LaundryPreferences(defaults: defaults, provider: .ujing)
+        let storage = LaundryAccountStorage(studentID: suite, defaults: defaults)
+        let local = LaundryPreferences(storage: storage, provider: .ujing)
         local.select(.init(id: "one", name: "南一", page: 1))
         let old = try #require(local.snapshot)
         var washer = UJingSavedWasher(id: "a", storeName: "南一-1楼", deviceNo: "1")
@@ -61,9 +66,9 @@ struct UJingSessionTests {
         local.select(.init(id: "two", name: "南二", page: 1))
         let other = UJingSavedWasher(id: "b", storeName: "南二-1楼", deviceNo: "1")
         local.saveWasher(other)
-        let restored = LaundryPreferences(defaults: defaults, provider: .ujing)
+        let restored = LaundryPreferences(storage: storage, provider: .ujing)
         #expect(restored.savedWashers == [washer, other])
-        #expect(LaundryPreferences(defaults: defaults).savedWashers.isEmpty)
+        #expect(LaundryPreferences(storage: storage).savedWashers.isEmpty)
         let saved = try #require(local.snapshot)
         local.removeWasher(id: "a")
         #expect(local.savedWashers == [other])
@@ -80,14 +85,14 @@ struct UJingSessionTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         var changes = 0
-        let session = LaundrySession(defaults: defaults) { changes += 1 }
+        let session = LaundrySession(studentID: suite, defaults: defaults) { changes += 1 }
         let fixture = Data(#"{"userID":"other","firstVerifiedAt":1,"lastVerifiedAt":1,"token":"fixture"}"#.utf8)
         try session.signIn(JSONDecoder().decode(LaundryCredential.self, from: fixture))
         let token = UUID().uuidString
         try session.setUJingCredential(UJingCredential(token: token))
-        let saved = try #require(defaults.data(forKey: "ujingCredentialState.v1"))
+        let saved = try #require(defaults.data(forKey: session.storage.key("ujingCredentialState.v1")))
         #expect(saved.range(of: Data(token.utf8)) == nil)
-        let restored = LaundrySession(defaults: defaults) { changes += 1 }
+        let restored = LaundrySession(studentID: suite, defaults: defaults) { changes += 1 }
         restored.restore()
         #expect(restored.ujingCredential != nil)
         #expect(restored.ujingModifiedAt == session.ujingModifiedAt)
@@ -100,6 +105,91 @@ struct UJingSessionTests {
     }
 
     #if DEBUG
+    @Test func switchingStudentsKeepsIndependentDeviceAccountsAndDropsLateResults() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = LaundrySession(studentID: "student-a", defaults: defaults)
+        let b = LaundrySession(studentID: "student-b", defaults: defaults)
+        let fixture = Data(#"{"userID":"fixture","firstVerifiedAt":1,"lastVerifiedAt":1,"token":"fixture"}"#.utf8)
+        try a.signIn(JSONDecoder().decode(LaundryCredential.self, from: fixture))
+        try a.setUJingCredential(UJingCredential(token: "first"))
+        a.preferences.select(.init(id: "shop-a", name: "shop", page: 1))
+        a.ujingPreferences.recordWasher(id: "washer", storeName: "shop", deviceNo: "1")
+        a.rememberProvider(.ujing)
+        #expect(b.lastProvider == .pangguai)
+        #if os(iOS)
+        #expect(!b.storage.ownsActivity(a.storage.activityOwnerID))
+        #endif
+        b.restore()
+        #expect(b.credential == nil && b.ujingCredential == nil)
+        #expect(b.preferences.shop == nil && b.ujingPreferences.savedWashers.isEmpty)
+        #if os(iOS)
+        #endif
+        // Moving encrypted bytes to a different key must not transfer the login.
+        let key = "ujingCredentialState.v1"
+        defaults.set(defaults.data(forKey: a.storage.key(key)), forKey: b.storage.key(key))
+        b.restore()
+        #expect(b.ujingCredential == nil)
+        try b.setUJingCredential(UJingCredential(token: "second"))
+        await #expect(throws: CancellationError.self) {
+            try await a.authorizedUJing("fixture") { _ in
+                a.close()
+                return "late"
+            }
+        }
+        #expect(throws: CancellationError.self) { try a.setUJingCredential(nil) }
+        a.restore()
+        #expect(a.credential == nil && a.ujingCredential == nil)
+        a.ujingPreferences.removeWasher(id: "washer")
+        let reopened = LaundrySession(studentID: "student-a", defaults: defaults)
+        reopened.restore()
+        #expect(reopened.credential?.userID == "fixture")
+        #expect(reopened.ujingCredential != nil && reopened.ujingModifiedAt == a.ujingModifiedAt)
+        #expect(reopened.preferences.shop?.id == "shop-a")
+        #expect(reopened.ujingPreferences.savedWashers.count == 1)
+        #expect(reopened.lastProvider == .ujing)
+        #if os(iOS)
+        #expect(reopened.storage.ownsActivity(a.storage.activityOwnerID))
+        #endif
+    }
+
+    @Test(arguments: [false, true])
+    func legacyStateOnlyMigratesToAnUnambiguousAccount(ambiguous: Bool) throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let id = "student-a"
+        let a = WUSTAccount(studentID: id)
+        let b = WUSTAccount(studentID: "student-b")
+        a.lastLoginAt = .now
+        b.lastLoginAt = .distantPast
+        let original = try UJingCredential(token: "fixture")
+        let cipher = try AccountDataVault.seal(JSONEncoder().encode(original),
+                                               authenticating: Data("fiveeggs.ujing.credential".utf8))
+        struct Legacy: Codable { let ciphertext: Data; let modifiedAt: Date }
+        let key = "ujingCredentialState.v1"
+        let date = Date(timeIntervalSinceReferenceDate: 200)
+        try defaults.set(JSONEncoder().encode(Legacy(ciphertext: cipher, modifiedAt: date)), forKey: key)
+        defaults.set("floor-1", forKey: "laundry.ujing.preferredStoreID")
+        LaundryAccountStorage.reserveLegacyOwner(ambiguous ? [a, b] : [a], in: defaults)
+        LaundryAccountStorage.reserveLegacyOwner([b], in: defaults)
+        let other = LaundrySession(studentID: b.studentID, defaults: defaults)
+        other.restore()
+        #expect(other.ujingCredential == nil && other.ujingPreferences.shop == nil)
+        let owner = LaundrySession(studentID: id, defaults: defaults)
+        owner.restore()
+        #expect((owner.ujingCredential != nil) == !ambiguous)
+        #expect((owner.ujingPreferences.shop?.id == "floor-1") == !ambiguous)
+        #expect((defaults.data(forKey: key) != nil) == ambiguous)
+        if !ambiguous {
+            #expect(owner.ujingModifiedAt == date)
+            try owner.setUJingCredential(nil)
+            owner.restore()
+            #expect(owner.ujingCredential == nil)
+        }
+    }
+
     @Test func diagnosticCodesWithoutPayloads() async throws {
         let secret = UUID().uuidString
         let failure = NSError(domain: secret, code: 42, userInfo: [NSLocalizedDescriptionKey: secret])
@@ -123,7 +213,7 @@ struct UJingSessionTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         var changes = 0
-        let session = LaundrySession(defaults: defaults) { changes += 1 }
+        let session = LaundrySession(studentID: suite, defaults: defaults) { changes += 1 }
         let credential = try UJingCredential(token: "fixture")
         try session.setUJingCredential(credential)
         let old = session.ujingModifiedAt

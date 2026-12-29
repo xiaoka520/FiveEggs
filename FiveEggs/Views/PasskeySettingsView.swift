@@ -4,6 +4,7 @@ import WUSTFoundation
 
 struct PasskeySettingsView: View {
     let studentID: String
+    let campus: CampusSession?
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
     @State private var configured = false
     @State private var mode: SchoolPasskey.Mode?
@@ -82,7 +83,7 @@ struct PasskeySettingsView: View {
                     else { review.passkeyConfigured = true }
                 }
             } else {
-                PasskeyRegistrationView(studentID: studentID, mode: .synchronizedSilent, operation: operation)
+                PasskeyRegistrationView(studentID: studentID, campus: campus, mode: .synchronizedSilent, operation: operation)
             }
         }
 

@@ -121,7 +121,7 @@ struct SettingView: View {
             if let studentID {
                 Section("校园账号") {
                     NavigationLink {
-                        PasskeySettingsView(studentID: studentID).id(studentID)
+                        PasskeySettingsView(studentID: studentID, campus: learningCampus).id(studentID)
                             .onDisappear { credentialRevision += 1 }
                     } label: {
                         Label("学校通行密钥", systemImage: "person.badge.key")
@@ -129,7 +129,7 @@ struct SettingView: View {
                     NavigationLink {
                         if let review { ReviewOTPSettingsView(review: review) }
                         else {
-                            OTPSettingsView(studentID: studentID).id(studentID)
+                            OTPSettingsView(studentID: studentID, campus: learningCampus).id(studentID)
                                 .onDisappear { credentialRevision += 1 }
                         }
                     } label: {

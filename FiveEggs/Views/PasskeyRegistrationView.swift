@@ -9,6 +9,7 @@ enum SchoolPasskeyOperation: String, Identifiable {
 
 struct PasskeyRegistrationView: View {
     let studentID: String
+    let campus: CampusSession?
     let mode: SchoolPasskey.Mode
     let operationKind: SchoolPasskeyOperation
     private var removing: Bool { operationKind == .remove }
@@ -33,8 +34,9 @@ struct PasskeyRegistrationView: View {
     @State private var registrationPrompt: PasskeyRegistrationPrompt?
     @State private var operation: Task<Void, Never>?
 
-    init(studentID: String, mode: SchoolPasskey.Mode = .synchronizedSilent, operation: SchoolPasskeyOperation) {
+    init(studentID: String, campus: CampusSession?, mode: SchoolPasskey.Mode = .synchronizedSilent, operation: SchoolPasskeyOperation) {
         self.studentID = studentID
+        self.campus = campus
         self.mode = mode
         self.operationKind = operation
         _authenticator = State(initialValue: LocalPasskeyAuthenticator(verificationMode: mode.verificationMode,
@@ -83,19 +85,16 @@ struct PasskeyRegistrationView: View {
             credential = nil
             password = ""
             operation?.cancel()
-            loginVerification?.terminateNow()
+            loginVerification?.cancel()
             let flow = registration
-            let candidate = client
-            Task {
-                await flow?.cancel()
-                try? await candidate?.logout()
-            }
+            client = nil
+            Task { await flow?.cancel() }
         }
         .sheet(item: $loginVerification) { SecondaryVerificationView(model: $0) }
         .sheet(item: $registrationPrompt, onDismiss: {
             if stage != .completed, !busy, issue == nil { issue = String(localized: "已取消密钥身份验证，可重试。") }
         }) { prompt in
-            PasskeyRegistrationVerificationView(challenge: prompt.challenge, savedPassword: credential, removing: removing,
+            PasskeyRegistrationVerificationView(challenge: prompt.challenge, savedPassword: verificationPassword(for: prompt), removing: removing,
                 sendCode: { method in
                     guard let registration else { throw PasskeyRegistrationError.verificationNotPending }
                     return try await registration.sendVerificationCode(method: method, challengeID: prompt.id)
@@ -127,6 +126,11 @@ struct PasskeyRegistrationView: View {
         }
     }
 
+    private func verificationPassword(for prompt: PasskeyRegistrationPrompt) -> String? {
+        guard prompt.challenge.methods.contains(.password) else { return nil }
+        return credential ?? (try? WUSTAccount.savedPassword(studentID: studentID, in: modelContext))
+    }
+
     private func retry() async {
         guard active else { return }
         issue = nil
@@ -149,45 +153,26 @@ struct PasskeyRegistrationView: View {
         busy = true
         stage = .account
         issue = nil
-        defer { busy = false; password = "" }
+        defer { busy = false; password = ""; loginVerification = nil }
         do {
-            if needsPassword { credential = password }
-            else if credential == nil { credential = try WUSTAccount.savedPassword(studentID: studentID, in: modelContext) }
-            guard let credential, !credential.isEmpty else { needsPassword = true; return }
-            if let client { try await client.logout() }
-            let candidate = try makeCampusLoginClient(username: studentID)
-            client = candidate
-            do {
-                // This login automatically submits confirmed local TOTP before asking for input.
-                guard (try await candidate.loginWithAuthServer(password: credential)).isSignedIn else {
-                    throw WUSTLoginClientError.notAuthenticated
-                }
-                try await beginRegistration(using: candidate)
-            } catch {
-                try Task.checkCancellation()
-                guard active else { throw CancellationError() }
-                if let challenge = await candidate.pendingReAuthChallenge {
-                    loginVerification = SecondaryVerificationModel(client: candidate, challenge: challenge,
-                        source: .login, account: studentID) {
-                        loginVerification = nil
-                        operation = Task {
-                            busy = true
-                            defer { busy = false }
-                            do { try await beginRegistration(using: candidate) }
-                            catch is CancellationError {}
-                            catch { record(error) }
-                        }
-                    } onCancelled: {
-                        loginVerification = nil
-                        issue = String(localized: "已取消学校登录验证，可重试。")
-                    }
-                } else { throw error }
+            guard let campus else { throw WUSTLoginClientError.notAuthenticated }
+            let supplied = needsPassword ? password : nil
+            let candidate = try await campus.securitySession(for: studentID, password: supplied) {
+                loginVerification = $0
             }
-        } catch is CancellationError {}
-        catch AuthServerCredentialError.invalidCredentials {
+            try Task.checkCancellation()
+            guard active else { return }
+            loginVerification = nil
+            client = candidate
+            credential = supplied
+            try await beginRegistration(using: candidate)
+        } catch is CancellationError {
+            if active { issue = String(localized: "已取消学校登录验证，可重试。") }
+        } catch WUSTLoginClientError.notAuthenticated, AuthServerCredentialError.invalidCredentials,
+                PersonalCenterError.authenticationRequired {
             credential = nil
             needsPassword = true
-            issue = String(localized: "保存的密码未通过学校验证，请输入当前密码后重试。")
+            if !password.isEmpty { issue = String(localized: "保存的密码未通过学校验证，请输入当前密码后重试。") }
         } catch { record(error) }
     }
 
@@ -196,7 +181,6 @@ struct PasskeyRegistrationView: View {
     @State private var revokingPrevious = false
 
     private func beginRegistration(using client: WUSTLoginClient) async throws {
-        try await CampusAuthentication.checkTeachingAccountIfAvailable(using: client, studentID: studentID)
         try Task.checkCancellation()
         guard active else { throw CancellationError() }
         stage = .device

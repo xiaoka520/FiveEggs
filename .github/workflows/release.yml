@@ -51,6 +51,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Install verified iOS build dependencies
+        run: |
+          if [[ -f Scripts/install-alipay-sdk.sh ]]; then
+            bash Scripts/install-alipay-sdk.sh
+          fi
+
       - name: Archive iOS Release
         run: |
           archive="$RUNNER_TEMP/FiveEggs.xcarchive"

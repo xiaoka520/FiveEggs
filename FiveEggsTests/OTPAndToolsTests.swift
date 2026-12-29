@@ -21,7 +21,7 @@ struct OTPAndToolsTests {
     }
 
     #if targetEnvironment(simulator)
-    @Test func otpSyncMovesOnlySelectedAccount() throws {
+    @Test func otpSyncMovesOnlySelectedAccount() async throws {
         let a = UUID().uuidString, b = UUID().uuidString
         let store = CampusOTPSecretStore()
         let host = WUSTLoginClient.otpHost
@@ -52,7 +52,10 @@ struct OTPAndToolsTests {
         try CampusOTPSecretStore.setSynchronization(true, for: b)
         #expect(exists(b, synced: true))
         #expect(!exists(b, synced: false))
-        try store.delete(account: b, host: host)
+        #expect(try await CampusOTPSecretStore.isConfigured(for: b))
+        try await CampusOTPSecretStore.deleteConfirmedToken(for: b)
+        #expect(try await !CampusOTPSecretStore.isConfigured(for: b))
+        #expect(try await CampusOTPSecretStore.isConfigured(for: a))
         #expect(exists(a, synced: true))
     }
     #endif
