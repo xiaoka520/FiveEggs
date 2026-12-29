@@ -59,6 +59,7 @@ struct CampusMeterPreferences: Codable, Equatable {
 final class CampusCardSession {
     typealias Login = (String, String) async throws -> CampusCardClient
     private let sync: CampusCardSync
+    var studentID: String { sync.studentID }
     var syncEnabled: Bool { sync.enabled }
     private var item: LearningItem { sync.active }
     private var activeRevision: UUID?

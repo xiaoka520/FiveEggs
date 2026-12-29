@@ -1,6 +1,5 @@
 import SwiftData
 import SwiftUI
-import WUSTFoundation
 
 struct CloudSyncSettingsView: View {
     let sync: CloudSync
@@ -8,7 +7,7 @@ struct CloudSyncSettingsView: View {
     var campus: CampusSession? = nil
     @State private var renewalEnabled = false
     @AppStorage(CloudSync.enabledKey) private var enabled = true
-    @AppStorage(CampusNetworkPreference.otpICloudSyncKey) private var otpSyncEnabled = true
+    @State private var otpSyncEnabled = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var modelContext
     @State private var cardEnabled = false
@@ -119,18 +118,16 @@ struct CloudSyncSettingsView: View {
                 Toggle("安全令牌（OTP）", isOn: Binding(
                     get: { otpSyncEnabled },
                     set: { value in
+                        guard let studentID, !studentID.isEmpty else { return }
                         do {
-                            if let studentID,
-                               let secret = try CampusNetworkPreference.otpStore().load(account: studentID, host: WUSTLoginClient.otpHost) {
-                                let target = KeychainOTPSecretStore(synchronised: value)
-                                try target.save(secret, account: studentID, host: WUSTLoginClient.otpHost)
-                            }
+                            try CampusOTPSecretStore.setSynchronization(value, for: studentID)
                             otpSyncEnabled = value
                         } catch {
                             otpSyncFailed = true
                         }
                     }
                 ))
+                .disabled(studentID?.isEmpty != false)
             } header: {
                 Text("iCloud 钥匙串")
             } footer: {
@@ -174,6 +171,7 @@ struct CloudSyncSettingsView: View {
             Text("尚未更改同步设置，请稍后重试。")
         }
         .task(id: studentID) {
+            otpSyncEnabled = studentID.map { CampusOTPSecretStore.syncEnabled(for: $0) } ?? false
             let cardSync = studentID.map { CampusCardSync(studentID: $0) }
             cardEnabled = cardSync?.enabled == true
             hasCloudCard = !cardEnabled && cardSync?.hasSyncedLogin == true

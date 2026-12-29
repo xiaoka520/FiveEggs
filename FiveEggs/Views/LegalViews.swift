@@ -11,7 +11,7 @@ import SwiftUI
 
 enum LegalDocument {
     // Change either revision to invalidate the pair, including legacy privacy-only approvals.
-    static let privacyVersion = "2026-12-24"
+    static let privacyVersion = "2026-12-29"
     static let termsVersion = "2026-12-24"
     static let acceptanceKey = "acceptedLegalRevisions"
     static var revisions: String { "privacy=\(privacyVersion)&terms=\(termsVersion)" }
@@ -25,7 +25,7 @@ struct LegalUpdateView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("学习平台同步新增自动登录授权和已保存的续登密码。旧版用户需在「iCloud 同步」中确认加入后才会同步新增内容。")
+                    Text("本次更新说明了校园服务数据如何按学号保存，以及复制动态口令后的清理方式。")
                     NavigationLink("用户服务协议") { TermsView() }
                     NavigationLink("隐私政策") { PrivacyPolicyView() }
                 }

@@ -1,10 +1,10 @@
 # FiveEggs Privacy Policy
 
-**Last updated:** December 24, 2026
+**Last updated:** December 29, 2026
 
-**Effective date:** December 24, 2026
+**Effective date:** December 29, 2026
 
-**App version:** FiveEggs 0.2.3
+**App version:** FiveEggs 0.2.4
 
 FiveEggs (the “App”) is independently developed and maintained by Enming Cao (the “Developer”) to help Wuhan University of Science and Technology students access and manage campus information.
 
@@ -61,6 +61,10 @@ When you save a teaching evaluation draft or submit an evaluation, your device s
 When you open Campus ID Code, the App requests a code from the university or reuses a valid code held in memory. It can refresh the code before it expires. Anyone who obtains a valid code may be able to impersonate you.
 
 **Diagnostic logs.** Debug and TestFlight builds record event times, feature names, request IDs, durations, outcomes and error types on your device for troubleshooting. The App keeps the latest 1,000 entries in memory. System logs may also retain events. In Diagnostic Logs you can view, search, clear, copy, export or share entries. The App does not automatically send these logs to the Developer. Review them before sharing. Clearing the in-app log leaves system logs and previously copied, exported or shared copies intact.
+
+The App stores sign-in credentials, preferred locations, followed devices and device notes for water, laundry and shower services separately for each university ID. Signing out of campus dismisses that account’s device Live Activities. Credentials and preferences remain on this device for the next sign-in with the same university ID. Dismissing a Live Activity does not stop a device or cancel an order. The App automatically migrates older, unlabelled records only when it can identify a single previously signed-in campus account on this device. Otherwise, those records stay on the device without being assigned to a new account. You may need to sign in to those services again.
+
+When you copy a one-time code, the App limits the clipboard item to the current device and schedules its removal at expiry. On a Mac, the App attempts to clear its own code at expiry or on normal exit if the clipboard contents have not changed. This cannot remove copies already read by other apps or clipboard tools.
 
 ## 3. iCloud Data Sync
 

@@ -203,6 +203,8 @@ nonisolated final class CampusCacheGenerationBox: Sendable {
 /// under SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor. The vault's CryptoKit work and
 /// directory traversal therefore stay off the UI actor.
 nonisolated struct CampusCacheStorage: Sendable {
+    private static let maximumEntryBytes = 8 * 1024 * 1024
+
     /// One cached response. `modifiedAt` is the version: the newest entry wins when two
     /// devices merge. Equal timestamps are broken by the content digest, deterministically,
     /// so both devices keep the same bytes. The digest only settles ties; it is not an order.
@@ -434,39 +436,40 @@ nonisolated struct CampusCacheStorage: Sendable {
     }
 
     mutating func exportForSync() -> Export? {
-        if let cachedExportRevision, cachedExportRevision == revision { return cachedExport }
         guard !Task.isCancelled else { return nil }
-        // Cache an empty result as well. Otherwise an account with no cache would
-        // walk the same directory on every 60-second sync tick.
-        cachedExport = makeExport()
-        cachedExportRevision = revision
-        return cachedExport
-    }
-
-    private func makeExport() -> Export? {
+        if cachedExportRevision == revision { return cachedExport }
         guard let metadata = try? syncMetadata(), metadata.pendingClear == nil else { return nil }
-        let epoch = metadata.epoch
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        let complete = Mutex(true)
         guard let files = FileManager.default.enumerator(
-            at: accountDirectory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+            at: accountDirectory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles],
+            errorHandler: { _, _ in complete.withLock { $0 = false }; return true }
         ) else { return nil }
         var entries: [String: Export.Entry] = [:]
         for case let file as URL in files {
             guard !Task.isCancelled else { return nil }
-            // Cache files are one level below their namespace. The enumerator may
-            // canonicalize the parent path, for example from /var to /private/var.
             guard files.level == 2, file.pathExtension == "cache" else { continue }
             let relative = file.deletingLastPathComponent().lastPathComponent + "/" + file.lastPathComponent
-            guard !Self.isTimetablePath(relative),
-                  let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+            guard !Self.isTimetablePath(relative) else { continue }
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  let date = values.contentModificationDate,
                   let ciphertext = try? Data(contentsOf: file),
-                  let plaintext = try? AccountDataVault.open(ciphertext, authenticating: identity(for: file)) else { continue }
-            entries[relative] = Export.Entry(data: plaintext, modifiedAt: values.contentModificationDate ?? .distantPast)
+                  let plaintext = try? AccountDataVault.open(ciphertext, authenticating: identity(for: file)) else {
+                complete.withLock { $0 = false }
+                continue
+            }
+            entries[relative] = Export.Entry(data: plaintext, modifiedAt: date)
         }
-        // An advanced epoch must reach the cloud even with no entries left, otherwise the
-        // deletion is never recorded and an offline device can still upload its old generation.
-        if entries.isEmpty && epoch == 0 { return nil }
-        return Export(entries: entries, exportedAt: .now, epoch: epoch)
+        guard !Task.isCancelled else { return nil }
+        // Even an empty export must propagate a synced clear. A partial scan can
+        // contribute readable entries, but must be retried after unlock or I/O errors.
+        let result = entries.isEmpty && metadata.epoch == 0 ? nil :
+            Export(entries: entries, exportedAt: .now, epoch: metadata.epoch)
+        if complete.withLock({ $0 }) {
+            cachedExport = result
+            cachedExportRevision = revision
+        }
+        return result
     }
 
     /// Merges a cloud export into this device. Each path keeps whichever version is newer, so
@@ -484,10 +487,10 @@ nonisolated struct CampusCacheStorage: Sendable {
             let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
             guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
                   relative.hasSuffix(".cache"), !relative.contains(".."), !relative.utf8.contains(0),
-                  !Self.isTimetablePath(relative) else { continue }
+                  !Self.isTimetablePath(relative), incoming.data.count <= Self.maximumEntryBytes else { continue }
             if let clearedAt = metadata.clearedAt, incoming.modifiedAt <= clearedAt { continue }
-            if !replacingAll, let local = entry(at: accountDirectory.appending(path: relative)),
-               Export.Entry.merge(local, incoming) == local { continue }
+            if !replacingAll, try keepsLocalEntry(at: accountDirectory.appending(path: relative),
+                                                   known: cachedExport?.entries[relative], incoming: incoming) { continue }
             changes[relative] = incoming
         }
         guard replacingAll || metadata.pendingClear != nil || !changes.isEmpty else { return false }
@@ -510,12 +513,28 @@ nonisolated struct CampusCacheStorage: Sendable {
         }
     }
 
-    /// The on-disk version of one entry, read without decrypting its payload.
-    private func entry(at file: URL) -> Export.Entry? {
-        guard let ciphertext = try? Data(contentsOf: file),
-              let plaintext = try? AccountDataVault.open(ciphertext, authenticating: identity(for: file)) else { return nil }
-        let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-        return Export.Entry(data: plaintext, modifiedAt: date)
+    /// A locked or unreadable file still has a sync version. Never treat an I/O
+    /// error as a missing entry and overwrite a newer copy with stale cloud data.
+    private mutating func keepsLocalEntry(at file: URL, known: Export.Entry?, incoming: Export.Entry) throws -> Bool {
+        let date: Date
+        do {
+            let values = try file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard values.isRegularFile == true, let modified = values.contentModificationDate else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            date = modified
+        } catch CocoaError.fileReadNoSuchFile {
+            if known != nil { invalidateExport() }
+            return false
+        }
+        if let known, known.modifiedAt != date { invalidateExport() }
+        if date != incoming.modifiedAt { return date > incoming.modifiedAt }
+        // A sync pass usually just exported this entry. Only a timestamp tie
+        // without verified bytes requires another decrypt and checksum.
+        if let known, known.modifiedAt == date { return known.checksum >= incoming.checksum }
+        let ciphertext = try Data(contentsOf: file)
+        let plaintext = try AccountDataVault.open(ciphertext, authenticating: identity(for: file))
+        return Self.digest(plaintext) >= incoming.checksum
     }
 
     @discardableResult
@@ -527,7 +546,7 @@ nonisolated struct CampusCacheStorage: Sendable {
         if let expected, expected.generation != clearGeneration { return false }
         do {
             let plaintext = try JSONEncoder().encode(value)
-            guard plaintext.count <= 8 * 1024 * 1024 else { return false }
+            guard plaintext.count <= Self.maximumEntryBytes else { return false }
             guard !Task.isCancelled else { return false }
             let file = try location(key: key, query: query)
             let directory = file.deletingLastPathComponent()
@@ -539,9 +558,7 @@ nonisolated struct CampusCacheStorage: Sendable {
             let ciphertext = try AccountDataVault.seal(plaintext, authenticating: identity(for: file))
             try Self.commit(ciphertext, to: file, modifiedAt: modifiedAt)
             _ = prune(directory, keeping: file)
-            revision &+= 1
-            cachedExport = nil
-            cachedExportRevision = nil
+            invalidateExport()
             return true
         } catch {
             // Cache writes are best effort. The caller can still display the fetched result.
@@ -566,6 +583,10 @@ nonisolated struct CampusCacheStorage: Sendable {
         let canonical = try encoder.encode(query)
         if let cached = queryDigests[canonical] { return cached }
         let result = digest(canonical)
+        // Long-running sessions see arbitrary queries. Bound both the memo count
+        // and individual keys while keeping the canonical path independent of it.
+        guard canonical.count <= 1_024 else { return result }
+        if queryDigests.count >= 256 { queryDigests.removeAll(keepingCapacity: true) }
         queryDigests[canonical] = result
         return result
     }

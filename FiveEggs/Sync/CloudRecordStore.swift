@@ -48,10 +48,11 @@ struct CloudKitRecordStore: CloudRecordStore {
         id name: String,
         merge: (Value?) async throws -> Value?
     ) async throws -> Value? {
-        try checkActive()
         let id = CKRecord.ID(recordName: name)
 
         for attempt in 0..<3 {
+            // A conflict can arrive after the user switched accounts or disabled sync.
+            try checkActive()
             var existing: CKRecord?
             var cloud: Value?
             do {

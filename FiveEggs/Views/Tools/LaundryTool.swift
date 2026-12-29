@@ -10,7 +10,6 @@ struct LaundryTool: View {
     var opensScannerOnAppearance = false
 
     private typealias Provider = LaundryPreferences.Provider
-    @AppStorage("laundry.lastProvider") private var lastProvider = Provider.pangguai
     @State private var manualProvider: Provider?
     @State private var ujing = UJingDiscovery()
     @State private var showsPicker = false
@@ -25,13 +24,13 @@ struct LaundryTool: View {
         // 手动切换优先，允许进入未登录的平台。扫码快捷方式仍走胖乖。
         if let manualProvider { return manualProvider }
         if previewDevice != nil || opensScannerOnAppearance { return .pangguai }
-        return lastProvider.preferred(pangguaiSignedIn: session.credential != nil,
+        return session.lastProvider.preferred(pangguaiSignedIn: session.credential != nil,
                                       ujingSignedIn: session.ujingCredential != nil)
     }
 
-    private var preferences: LaundryPreferences { .shared }
+    private var preferences: LaundryPreferences { session.preferences }
 
-    private var activePreferences: LaundryPreferences { provider == .ujing ? .ujing : .shared }
+    private var activePreferences: LaundryPreferences { provider == .ujing ? session.ujingPreferences : session.preferences }
 
     @ViewBuilder private var sections: some View {
         let signedIn = provider == .ujing ? session.ujingCredential != nil : session.credential != nil
@@ -59,11 +58,11 @@ struct LaundryTool: View {
                         }
                     }
                 }
-                if !LaundryPreferences.ujing.savedWashers.isEmpty {
-                    UJingSavedDevices()
+                if !session.ujingPreferences.savedWashers.isEmpty {
+                    UJingSavedDevices(preferences: session.ujingPreferences)
                         .id(session.ujingModifiedAt)
                 }
-                if let selection = LaundryPreferences.ujing.shop {
+                if let selection = session.ujingPreferences.shop {
                     UJingRooms(service: ujing, session: session, refresh: refreshCount, selection: selection,
                                changeBuilding: { showsPicker = true })
                         .id(selection)
@@ -126,7 +125,7 @@ struct LaundryTool: View {
         .navigationTitle("饮水洗衣")
         .onChange(of: provider, initial: true) { _, current in
             guard previewDevice == nil, !opensScannerOnAppearance || manualProvider != nil else { return }
-            lastProvider = current
+            session.rememberProvider(current)
         }
         .navigationDestination(isPresented: $showsScanner) {
             LaundryScanView(session: session)
@@ -1111,7 +1110,7 @@ private struct UJingRooms: View {
     let selection: LaundryShopSelection?
     var changeBuilding: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
-    private var preferences: LaundryPreferences { .ujing }
+    private var preferences: LaundryPreferences { session.ujingPreferences }
 
     private struct Listing: Sendable {
         let coordinate: LaundryCoordinate?

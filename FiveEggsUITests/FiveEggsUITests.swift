@@ -616,6 +616,65 @@ final class FiveEggsUITests: XCTestCase {
         add(screenshot)
     }
 
+    #if os(iOS)
+    @MainActor
+    func testAccountScopedServiceEntry() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let tools = app.buttons["工具"]
+        guard tools.waitForExistence(timeout: 12) else { throw XCTSkip("需要已登录的校园账号") }
+        tools.tap()
+        let entry = app.buttons["tools.laundry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        if !entry.isHittable { app.swipeUp() }
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["饮水洗衣"].waitForExistence(timeout: 5))
+        let scan = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "扫码")).firstMatch
+        XCTAssertTrue(scan.waitForExistence(timeout: 5))
+        // Stop before opening a camera, signing in to another service or placing an order.
+        let page = XCTAttachment(screenshot: app.screenshot())
+        page.name = "ServiceEntry"
+        page.lifetime = .keepAlways
+        add(page)
+    }
+
+    @MainActor
+    func testSecuritySettingsKeepTokenHidden() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        guard app.buttons["我"].waitForExistence(timeout: 12) else {
+            throw XCTSkip("需要已登录的校园账号")
+        }
+        app.buttons["我"].tap()
+        let settings = app.buttons["设置"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let passkey = app.buttons["学校通行密钥"]
+        XCTAssertTrue(passkey.waitForExistence(timeout: 5))
+        passkey.tap()
+        let title = app.navigationBars["学校通行密钥"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["登记静默登录密钥"].exists || app.buttons["重新登记静默密钥"].exists)
+        let keyPage = XCTAttachment(screenshot: app.screenshot())
+        keyPage.name = "PasskeySettings"
+        keyPage.lifetime = .keepAlways
+        add(keyPage)
+        title.buttons.firstMatch.tap()
+        let token = app.buttons["安全令牌（OTP）"]
+        XCTAssertTrue(token.waitForExistence(timeout: 5))
+        token.tap()
+        XCTAssertTrue(app.navigationBars["安全令牌"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["token.dots"].waitForExistence(timeout: 3) || app.buttons["配置安全令牌"].exists)
+        XCTAssertFalse(app.buttons["token.copy"].exists)
+        let tokenPage = XCTAttachment(screenshot: app.screenshot())
+        tokenPage.name = "TokenSettings"
+        tokenPage.lifetime = .keepAlways
+        add(tokenPage)
+    }
+    #endif
+
     @MainActor
     func testReviewSecurityAndSettingsFlow() throws {
         let app = XCUIApplication()

@@ -21,10 +21,74 @@ extension UJingOrder {
     }
 }
 
-private struct LaundryCredentialStore<Credential: Codable> {
+/// The same account key is used for the local namespace and its private cloud records.
+/// Older installations had one unlabelled set of device credentials and preferences.
+struct LaundryAccountStorage {
+    private static let legacyOwnerKey = "laundry.legacyOwner.v1"
     let defaults: UserDefaults
-    let stateKey: String
-    let binding: Data
+    let recordName: String
+    #if os(iOS)
+    let activityOwnerID: UUID
+    func ownsActivity(_ owner: UUID?) -> Bool {
+        if let owner { return activityOwnerID == owner }
+        return ownsLegacy
+    }
+    #endif
+    var ownsLegacy: Bool { defaults.string(forKey: Self.legacyOwnerKey) == recordName }
+
+    init(studentID: String?, defaults: UserDefaults) {
+        self.defaults = defaults
+        if let studentID, !studentID.isEmpty {
+            recordName = CloudPayloadCrypto.recordName(studentID: studentID)
+        } else {
+            recordName = "preview"
+        }
+        #if os(iOS)
+        let activityKey = "laundry.activityOwner." + recordName
+        if let saved = defaults.string(forKey: activityKey), let existing = UUID(uuidString: saved) {
+            activityOwnerID = existing
+        } else {
+            activityOwnerID = UUID()
+            if recordName != "preview" { defaults.set(activityOwnerID.uuidString, forKey: activityKey) }
+        }
+        #endif
+    }
+
+    func key(_ name: String) -> String { name + "." + recordName }
+
+    static func needsLegacyOwner(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: legacyOwnerKey) == nil
+    }
+
+    /// Run before the first new login. A later account must never claim a previous
+    /// installation's data. Leave ambiguous legacy records untouched and inaccessible.
+    static func reserveLegacyOwner(_ accounts: [WUSTAccount], in defaults: UserDefaults) {
+        guard needsLegacyOwner(in: defaults) else { return }
+        let owner: String
+        if accounts.count == 1, let account = accounts.first,
+           account.lastLoginAt != nil, !account.studentID.isEmpty {
+            owner = CloudPayloadCrypto.recordName(studentID: account.studentID)
+        } else {
+            owner = "unassigned"
+        }
+        defaults.set(owner, forKey: legacyOwnerKey)
+    }
+
+    func migratePreference(_ name: String) {
+        guard ownsLegacy, let original = defaults.object(forKey: name) else { return }
+        if defaults.object(forKey: key(name)) == nil { defaults.set(original, forKey: key(name)) }
+        defaults.removeObject(forKey: name)
+    }
+}
+
+private struct LaundryCredentialStore<Credential: Codable> {
+    let storage: LaundryAccountStorage
+    let name: String
+    let identity: String
+    var legacy: (key: String, verifiedAt: KeyPath<Credential, Date>)? = nil
+    private var defaults: UserDefaults { storage.defaults }
+    private var stateKey: String { storage.key(name) }
+    private var binding: Data { Data(storage.key(identity).utf8) }
 
     private struct StoredCredential: Codable {
         let ciphertext: Data?
@@ -32,12 +96,32 @@ private struct LaundryCredentialStore<Credential: Codable> {
     }
 
     func read() throws -> (credential: Credential?, modifiedAt: Date)? {
-        guard let data = defaults.data(forKey: stateKey) else { return nil }
-        let stored = try JSONDecoder().decode(StoredCredential.self, from: data)
-        return (try stored.ciphertext.map(open), stored.modifiedAt)
+        if let data = defaults.data(forKey: stateKey) {
+            return try decode(data, binding: binding)
+        }
+        guard storage.ownsLegacy else { return nil }
+        let legacyBinding = Data(identity.utf8)
+        let previous: (credential: Credential?, modifiedAt: Date)
+        if let data = defaults.data(forKey: name) {
+            previous = try decode(data, binding: legacyBinding)
+        } else if let legacy, let encrypted = defaults.data(forKey: legacy.key) {
+            let credential = try open(encrypted, binding: legacyBinding)
+            previous = (credential, credential[keyPath: legacy.verifiedAt])
+        } else {
+            return nil
+        }
+        // Re-seal with the student namespace before dropping the old copy. A locked
+        // Keychain or a failed decode leaves the legacy item available for retry.
+        try write(previous.credential, modifiedAt: previous.modifiedAt)
+        return previous
     }
 
-    func open(_ data: Data) throws -> Credential {
+    private func decode(_ data: Data, binding: Data) throws -> (credential: Credential?, modifiedAt: Date) {
+        let stored = try JSONDecoder().decode(StoredCredential.self, from: data)
+        return (try stored.ciphertext.map { try open($0, binding: binding) }, stored.modifiedAt)
+    }
+
+    private func open(_ data: Data, binding: Data) throws -> Credential {
         let bytes = try AccountDataVault.open(data, authenticating: binding)
         return try JSONDecoder().decode(Credential.self, from: bytes)
     }
@@ -48,6 +132,10 @@ private struct LaundryCredentialStore<Credential: Codable> {
         }
         let stored = StoredCredential(ciphertext: ciphertext, modifiedAt: modifiedAt)
         defaults.set(try JSONEncoder().encode(stored), forKey: stateKey)
+        if storage.ownsLegacy {
+            defaults.removeObject(forKey: name)
+            if let legacy { defaults.removeObject(forKey: legacy.key) }
+        }
     }
 }
 
@@ -65,7 +153,18 @@ final class LaundrySession {
     private var washerCheckouts: [String: [String: WasherCheckout]] = [:]
     private var checkingOrders = false
     private var monitors: [String: LaundryOrderMonitor] = [:]
-    private let legacyCacheKey = "encryptedLaundryCredential"
+    let storage: LaundryAccountStorage
+    let preferences: LaundryPreferences
+    let ujingPreferences: LaundryPreferences
+    private(set) var lastProvider: LaundryPreferences.Provider
+
+    func rememberProvider(_ provider: LaundryPreferences.Provider) {
+        guard !closed, provider != lastProvider else { return }
+        lastProvider = provider
+        storage.defaults.set(provider.rawValue, forKey: storage.key("laundry.lastProvider"))
+    }
+
+    private(set) var closed = false
     private let pangguaiStore: LaundryCredentialStore<LaundryCredential>
     private let ujingStore: LaundryCredentialStore<UJingCredential>
     private(set) var ujingCredential: UJingCredential? {
@@ -77,8 +176,8 @@ final class LaundrySession {
             #if os(iOS)
             let expired = trackedOrderIDs.filter { UJingOrder.isActivity($0) }
             trackedOrderIDs.subtract(expired)
-            if !expired.isEmpty {
-                Task { for id in expired { await LaundryLiveActivities.stop(id) } }
+            if !closed, !expired.isEmpty {
+                Task { [storage] in for id in expired { await LaundryLiveActivities.stop(id, owner: storage) } }
             }
             #endif
         }
@@ -101,15 +200,40 @@ final class LaundrySession {
     private let onCredentialChange: () -> Void
     private(set) var credentialModifiedAt = Date.distantPast
 
-    init(defaults: UserDefaults = .standard, onCredentialChange: @escaping () -> Void = {}) {
+    init(studentID: String? = nil, defaults: UserDefaults = .standard, onCredentialChange: @escaping () -> Void = {}) {
+        let storage = LaundryAccountStorage(studentID: studentID, defaults: defaults)
+        self.storage = storage
+        storage.migratePreference("laundry.lastProvider")
+        let savedProvider = defaults.string(forKey: storage.key("laundry.lastProvider"))
+        lastProvider = savedProvider.flatMap(LaundryPreferences.Provider.init(rawValue:)) ?? .pangguai
+        preferences = LaundryPreferences(storage: storage)
+        ujingPreferences = LaundryPreferences(storage: storage, provider: .ujing)
         self.onCredentialChange = onCredentialChange
-        pangguaiStore = .init(defaults: defaults, stateKey: "laundryCredentialState.v1",
-                              binding: Data("fiveeggs.laundry.credential".utf8))
-        ujingStore = .init(defaults: defaults, stateKey: "ujingCredentialState.v1",
-                           binding: Data("fiveeggs.ujing.credential".utf8))
+        pangguaiStore = .init(storage: storage, name: "laundryCredentialState.v1",
+                              identity: "fiveeggs.laundry.credential", legacy: ("encryptedLaundryCredential", \.lastVerifiedAt))
+        ujingStore = .init(storage: storage, name: "ujingCredentialState.v1", identity: "fiveeggs.ujing.credential")
+    }
+
+    /// Detach outstanding reads and invalidate callbacks without signing out this
+    /// student's independent service accounts on other devices.
+    func close(preservingActivities: Bool = false) {
+        guard !closed else { return }
+        closed = true
+        preferences.close()
+        ujingPreferences.close()
+        credential = nil
+        ujingCredential = nil
+        #if os(iOS)
+        if !preservingActivities { LaundryLiveActivities.dismissOwned(by: storage) }
+        #endif
+        trackedOrderIDs = []
+        monitors.removeAll()
+        washerCheckouts.removeAll()
+        running = nil
     }
 
     func restore() {
+        guard !closed else { return }
         if let state = try? ujingStore.read(),
            state.modifiedAt != ujingModifiedAt || (state.credential == nil) != (ujingCredential == nil) {
             ujingCredential = state.credential
@@ -119,20 +243,15 @@ final class LaundrySession {
             if let state = try pangguaiStore.read() {
                 credential = state.credential
                 credentialModifiedAt = state.modifiedAt
-            } else if let encrypted = pangguaiStore.defaults.data(forKey: legacyCacheKey) {
-                let account = try pangguaiStore.open(encrypted)
-                credential = account
-                credentialModifiedAt = account.lastVerifiedAt
             }
         } catch { return }
         #if os(iOS)
-        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs.filter {
-            UJingOrder.isActivity($0) ? ujingCredential != nil : credential != nil
-        }
+        reloadTrackedIDs()
         #endif
     }
 
     private func storeUJing(_ value: UJingCredential?, modifiedAt: Date) throws {
+        guard !closed else { throw CancellationError() }
         try ujingStore.write(value, modifiedAt: modifiedAt)
         ujingCredential = value
         ujingModifiedAt = modifiedAt
@@ -153,7 +272,9 @@ final class LaundrySession {
         guard let ujingCredential else { throw UJingError.loginRequired }
         let version = ujingModifiedAt
         do {
-            return try await operation(ujingCredential)
+            let result = try await operation(ujingCredential)
+            guard !closed, self.ujingCredential != nil, version == ujingModifiedAt else { throw CancellationError() }
+            return result
         } catch UJingError.loginRequired {
             // An expired session must not revoke a newer login on another device.
             if !Task.isCancelled, version == ujingModifiedAt, self.ujingCredential != nil {
@@ -165,8 +286,8 @@ final class LaundrySession {
     }
 
     private func storeCredential(_ credential: LaundryCredential?, modifiedAt: Date) throws {
+        guard !closed else { throw CancellationError() }
         try pangguaiStore.write(credential, modifiedAt: modifiedAt)
-        pangguaiStore.defaults.removeObject(forKey: legacyCacheKey)
         monitors.removeAll()
         running = nil
         orderError = false
@@ -209,8 +330,8 @@ final class LaundrySession {
 
     private func stopCredentialActivities() async {
         #if os(iOS)
-        await LaundryLiveActivities.stopPangguai()
-        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+        await LaundryLiveActivities.stopPangguai(owner: storage)
+        reloadTrackedIDs()
         #endif
     }
 
@@ -229,16 +350,16 @@ final class LaundrySession {
             let active = orders.filter { ($0.estimatedEndTime ?? .distantPast) > .now }
             let ids = Set(active.map { $0.activityID(version: version) })
             for id in trackedOrderIDs where UJingOrder.isActivity(id) && !ids.contains(id) {
-                await LaundryLiveActivities.stop(id)
+                await LaundryLiveActivities.stop(id, owner: storage)
             }
             for order in active {
                 guard !Task.isCancelled, ujingRequest == request else { return }
-                let tracked = LaundryLiveActivities.trackedOrderIDs.contains(order.activityID(version: version))
+                let tracked = LaundryLiveActivities.trackedOrderIDs(for: storage).contains(order.activityID(version: version))
                 if tracked || (startActivities && LaundryLiveActivities.autoStart) {
-                    try? await LaundryLiveActivities.start(order, version: version)
+                    try? await LaundryLiveActivities.start(order, version: version, owner: storage)
                 }
             }
-            trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+            reloadTrackedIDs()
             #endif
         } catch {
             if !Task.isCancelled, ujingRequest == request { ujingOrderError = true }
@@ -257,59 +378,70 @@ final class LaundrySession {
             running = snapshots
             orderError = false
             #if os(iOS)
-            await LaundryLiveActivities.reconcile(snapshots)
+            await LaundryLiveActivities.reconcile(snapshots, owner: storage)
+            guard !closed, self.credential != nil, credentialModifiedAt == credentialVersion else { return }
             if LaundryLiveActivities.autoStart {
                 for snapshot in snapshots where snapshot.order.isRunningWasher {
-                    try? await LaundryLiveActivities.start(snapshot)
+                    guard !Task.isCancelled, !closed, credentialModifiedAt == credentialVersion else { return }
+                    try? await LaundryLiveActivities.start(snapshot, owner: storage)
                 }
-                await LaundryLiveActivities.reconcile(snapshots)
+                await LaundryLiveActivities.reconcile(snapshots, owner: storage)
             }
-            trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+            reloadTrackedIDs()
             #endif
         } catch LaundryAuthError.loginRequired {
             guard !Task.isCancelled, credentialModifiedAt == credentialVersion,
                   self.credential?.userID == credential.userID else { return }
             await expireCredential()
         } catch {
-            if !Task.isCancelled, credentialModifiedAt == credentialVersion {
+            if !Task.isCancelled, !closed, credentialModifiedAt == credentialVersion {
                 orderError = true
             }
         }
     }
 
     #if os(iOS)
+    private func reloadTrackedIDs() {
+        guard !closed else { return }
+        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs(for: storage).filter {
+            UJingOrder.isActivity($0) ? ujingCredential != nil : credential != nil
+        }
+    }
+
     var watchActivities: [WatchSnapshot.Washer]? {
-        LaundryLiveActivities.watchTimers(for: trackedOrderIDs)
+        LaundryLiveActivities.watchTimers(for: trackedOrderIDs, owner: storage)
     }
 
     func startActivity(_ order: UJingOrder) async throws {
         guard ujingCredential != nil, ujingRunning.contains(order) else { return }
-        try await LaundryLiveActivities.start(order, version: ujingModifiedAt)
-        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+        try await LaundryLiveActivities.start(order, version: ujingModifiedAt, owner: storage)
+        reloadTrackedIDs()
     }
 
     func startActivity(_ snapshot: LaundryOrderSnapshot) async throws {
         guard let credential else { return }
         do {
-            try await LaundryLiveActivities.start(snapshot)
+            try await LaundryLiveActivities.start(snapshot, owner: storage)
         } catch {
             LaundryDiagnostics.failure("washer timer start", error)
             throw error
         }
+        guard !closed, self.credential?.userID == credential.userID else { return }
         monitors[snapshot.order.id] = LaundryOrderMonitor(orderID: snapshot.order.id, credential: credential, initialSnapshot: snapshot)
-        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+        reloadTrackedIDs()
     }
 
     func stopActivity(_ id: String) async {
-        await LaundryLiveActivities.stop(id)
+        await LaundryLiveActivities.stop(id, owner: storage)
         monitors.removeValue(forKey: id)
-        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+        reloadTrackedIDs()
     }
 
     func maintainActivities() async {
         while !Task.isCancelled, credential != nil || ujingCredential != nil, !trackedOrderIDs.isEmpty {
             await refreshTrackedOrders()
-            let delay = LaundryLiveActivities.nextForegroundCheck(for: trackedOrderIDs)
+            guard !closed, !trackedOrderIDs.isEmpty else { return }
+            let delay = LaundryLiveActivities.nextForegroundCheck(for: trackedOrderIDs, owner: storage)
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
         }
     }
@@ -334,16 +466,16 @@ final class LaundrySession {
                     else { running?.remove(at: index) }
                 }
                 if snapshot.order.isRunningWasher {
-                    await LaundryLiveActivities.reconcile([snapshot], only: id)
+                    await LaundryLiveActivities.reconcile([snapshot], owner: storage, only: id)
                 } else if snapshot.order.orderStatus == 3 {
-                    await LaundryLiveActivities.reconcile([], only: id)
+                    await LaundryLiveActivities.reconcile([], owner: storage, only: id)
                 }
             } catch {
                 if !Task.isCancelled { LaundryDiagnostics.failure("washer timer refresh", error) }
                 continue
             }
         }
-        trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs
+        reloadTrackedIDs()
     }
     #endif
 }
@@ -353,7 +485,10 @@ extension LaundrySession {
         guard let credential else { throw LaundryAuthError.loginRequired }
         let credentialVersion = credentialModifiedAt
         do {
-            return try await AppDebug.measure("laundry.request \(T.self)") { try await operation(credential) }
+            let result = try await AppDebug.measure("laundry.request \(T.self)") { try await operation(credential) }
+            guard !closed, self.credential?.userID == credential.userID,
+                  credentialVersion == credentialModifiedAt else { throw CancellationError() }
+            return result
         } catch LaundryAuthError.loginRequired {
             if !Task.isCancelled, credentialModifiedAt == credentialVersion,
                self.credential?.userID == credential.userID {

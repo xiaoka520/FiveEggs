@@ -1,9 +1,65 @@
 import Foundation
+import Security
 import Testing
 import WUSTFoundation
 @testable import FiveEggs
 
 struct OTPAndToolsTests {
+    @Test func otpSyncInheritsLegacyPreferencePerAccount() throws {
+        let suite = "otp-test-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = UUID().uuidString, b = UUID().uuidString
+        #expect(CampusOTPSecretStore.syncEnabled(for: a, defaults: defaults))
+        defaults.set(false, forKey: "campusOTPICloudSync")
+        #expect(!CampusOTPSecretStore.syncEnabled(for: a, defaults: defaults))
+        defaults.set(true, forKey: CampusOTPSecretStore.syncKey(a))
+        let restored = try #require(UserDefaults(suiteName: suite))
+        #expect(CampusOTPSecretStore.syncEnabled(for: a, defaults: restored))
+        #expect(!CampusOTPSecretStore.syncEnabled(for: b, defaults: restored))
+        #expect(!restored.bool(forKey: "campusOTPICloudSync"))
+    }
+
+    #if targetEnvironment(simulator)
+    @Test func otpSyncMovesOnlySelectedAccount() async throws {
+        let a = UUID().uuidString, b = UUID().uuidString
+        let store = CampusOTPSecretStore()
+        let host = WUSTLoginClient.otpHost
+        defer {
+            for id in [a, b] {
+                try? store.delete(account: id, host: host)
+                UserDefaults.standard.removeObject(forKey: CampusOTPSecretStore.syncKey(id))
+            }
+        }
+        func exists(_ id: String, synced: Bool) -> Bool {
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "WUSTFoundation.OTP." + host,
+                kSecAttrAccount as String: id, kSecAttrSynchronizable as String: synced]
+            return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        }
+        for id in [a, b] {
+            try CampusOTPSecretStore.setSynchronization(true, for: id)
+            try store.save(OTPSecret(seed: Data(id.utf8)), account: id, host: host)
+        }
+        try CampusOTPSecretStore.setSynchronization(false, for: b)
+        #expect(exists(a, synced: true))
+        #expect(exists(b, synced: false))
+        #expect(!exists(b, synced: true))
+        _ = try store.load(account: a, host: host)
+        _ = try store.load(account: b, host: host)
+        #expect(exists(a, synced: true))
+        #expect(exists(b, synced: false))
+        try CampusOTPSecretStore.setSynchronization(true, for: b)
+        #expect(exists(b, synced: true))
+        #expect(!exists(b, synced: false))
+        #expect(try await CampusOTPSecretStore.isConfigured(for: b))
+        try await CampusOTPSecretStore.deleteConfirmedToken(for: b)
+        #expect(try await !CampusOTPSecretStore.isConfigured(for: b))
+        #expect(try await CampusOTPSecretStore.isConfigured(for: a))
+        #expect(exists(a, synced: true))
+    }
+    #endif
+
     @Test @MainActor func toolSwitchWaitsForBothReturnEvents() {
         for gridFirst in [true, false] {
             var selection = ToolSelection()

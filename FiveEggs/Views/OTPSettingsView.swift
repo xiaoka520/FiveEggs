@@ -1,13 +1,10 @@
-import SwiftData
 import SwiftUI
 import WUSTFoundation
 
 struct OTPSettingsView: View {
     let studentID: String
-
-    @Environment(\.modelContext) private var modelContext
-    @State private var client: WUSTLoginClient?
-    @State private var status: WUSTLoginClient.OTPStatus?
+    let campus: CampusSession?
+    @State private var configured: Bool?
     @State private var setup: SecondaryVerificationModel?
     @State private var needsPassword = false
     @State private var password = ""
@@ -16,7 +13,7 @@ struct OTPSettingsView: View {
 
     var body: some View {
         Group {
-            if case .configured = status {
+            if configured == true {
                 OTPViewer(source: .school(studentID), delete: deleteToken)
             } else {
                 setupForm
@@ -38,7 +35,7 @@ struct OTPSettingsView: View {
 
     private var setupForm: some View {
         EggTokenPanel(open: false) {
-            if case .notConfigured = status {
+            if configured == false {
                 Text("本机没有该账号的安全令牌")
                     .font(.headline).multilineTextAlignment(.center)
                 Text("短信登录用户也可以在这里配置。令牌通过学校验证后保存到本机钥匙串。")
@@ -73,68 +70,47 @@ struct OTPSettingsView: View {
 
     private func loadStatus() async {
         do {
-            let client = try client ?? makeCampusLoginClient(username: studentID)
-            self.client = client
-            status = await client.otpStatus()
-            if case .notConfigured = status {
-                needsPassword = (try? WUSTAccount.savedPassword(studentID: studentID, in: modelContext)) == nil
-            }
+            let found = try await CampusOTPSecretStore.isConfigured(for: studentID)
+            try Task.checkCancellation()
+            configured = found
+            if found { needsPassword = false }
             issue = nil
+        } catch is CancellationError {
+            return
         } catch {
+            configured = nil
             issue = "暂时无法读取安全令牌，请重试。"
         }
     }
 
     private func configure() async {
-        defer {
-            password = ""
-            isConfiguring = false
-        }
+        defer { password = ""; isConfiguring = false; setup = nil }
         issue = nil
-        guard let client else { return }
-        let credential = needsPassword ? password : (try? WUSTAccount.savedPassword(studentID: studentID, in: modelContext))
-        guard let credential, !credential.isEmpty else {
-            needsPassword = true
-            return
-        }
         do {
-            guard (try await client.loginWithAuthServer(password: credential)).isSignedIn else {
-                throw WUSTLoginClientError.notAuthenticated
-            }
+            guard let campus else { throw WUSTLoginClientError.notAuthenticated }
+            _ = try await campus.securitySession(for: studentID, password: needsPassword ? password : nil,
+                                                 bindingToken: true) { setup = $0 }
             try Task.checkCancellation()
-            if case .configured = await client.otpStatus() {
-                await loadStatus()
-            } else {
+            await loadStatus()
+            if configured == false {
                 issue = "学校此次未要求二次验证，暂时无法配置令牌。"
             }
+        } catch is CancellationError {
+            return
+        } catch AuthServerReAuthError.methodUnavailable(.otp) {
+            issue = "学校未向该账号开放安全令牌验证方式。"
+        } catch WUSTLoginClientError.notAuthenticated, AuthServerCredentialError.invalidCredentials,
+                PersonalCenterError.authenticationRequired {
+            needsPassword = true
+            if !password.isEmpty { issue = "账号或密码错误，请检查后重试。" }
         } catch {
-            if let challenge = await client.pendingReAuthChallenge {
-                guard !Task.isCancelled, challenge.availableMethods.contains(.otp) else {
-                    await client.cancelReAuthLogin()
-                    if !Task.isCancelled { issue = "学校未向该账号开放安全令牌验证方式。" }
-                    return
-                }
-                setup = SecondaryVerificationModel(client: client, challenge: challenge, source: .settings,
-                                                  account: studentID) {
-                    setup = nil
-                } onCancelled: {
-                    setup = nil
-                }
-            } else if !Task.isCancelled {
-                switch error {
-                case AuthServerCredentialError.invalidCredentials:
-                    needsPassword = true
-                    issue = "账号或密码错误，请检查后重试。"
-                default:
-                    issue = "学校认证未完成，请稍后重试。"
-                }
-            }
+            if !Task.isCancelled { issue = "学校认证未完成，请稍后重试。" }
         }
     }
 
     private func deleteToken() async throws {
-        guard let client else { return }
-        try await client.deleteOTPSecret()
+        guard let campus, campus.studentID == studentID else { throw WUSTLoginClientError.studentIDMismatch }
+        try await CampusOTPSecretStore.deleteConfirmedToken(for: studentID)
         await loadStatus()
     }
 }

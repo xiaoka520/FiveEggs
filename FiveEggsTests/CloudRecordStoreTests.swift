@@ -50,6 +50,12 @@ struct CloudRecordStoreTests {
         try await sync()
         #expect(store.records.isEmpty)
         try consent.setEnabled(true)
+        let otherID = UUID().uuidString
+        let otherItem = CampusMeterPreferences.item(for: otherID)
+        defer { try? otherItem.remove() }
+        try otherItem.write(JSONEncoder().encode(local))
+        try await tasks.syncCampusMeter(session, studentID: otherID, recordName: "wrong-owner")
+        #expect(store.records.isEmpty)
         try await sync()
         let payload = try #require(store.records.values.first)
         #expect(!String(decoding: payload, as: UTF8.self).contains("school-default"))
@@ -108,6 +114,28 @@ struct CloudRecordStoreTests {
             try await tasks.syncPreferences(legacy: nil, read: { local }, apply: { applied.append($0) })
         }
         #expect(applied == [local, local])
+    }
+
+    @Test func deviceSyncRejectsAnotherStudentOrClosedSessionBeforeExchange() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MemoryRecords()
+        let tasks = CloudSyncTasks(store: store, checkActive: {})
+        let session = LaundrySession(studentID: suite, defaults: defaults)
+        session.preferences.select(.init(id: "fixture", name: "shop", page: 1))
+        let correct = CloudPayloadCrypto.recordName(studentID: suite)
+        let wrong = CloudPayloadCrypto.recordName(studentID: "other")
+        await #expect(throws: CancellationError.self) {
+            try await tasks.syncLaundry(session, legacy: nil, owner: "owner", recordName: wrong)
+        }
+        #expect(store.records.isEmpty)
+        try await tasks.syncLaundry(session, legacy: nil, owner: "owner", recordName: correct)
+        #expect(store.records.keys.sorted() == [correct + "-laundry-v2"])
+        session.close()
+        await #expect(throws: CancellationError.self) {
+            try await tasks.syncLaundry(session, legacy: nil, owner: "owner", recordName: correct)
+        }
     }
 
     @Test func accountAndLaundryUseSeparateRecords() async throws {

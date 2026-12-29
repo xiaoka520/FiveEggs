@@ -3,5 +3,5 @@
 "NSCameraUsageDescription" = "Scan a device’s QR code to view its details and available modes.";
 "NSLocationUsageDescription" = "Use your location to recommend nearby laundry rooms.";
 "NSLocationWhenInUseUsageDescription" = "Use your location to recommend nearby laundry rooms.";
-"NSFaceIDUsageDescription" = "Verify your identity to create or use a university sign-in key or view your security token code.";
+"NSFaceIDUsageDescription" = "Verify your identity to create or use a university sign-in key, view a security token code, or remove a security token.";
 "NSCalendarsFullAccessUsageDescription" = "Add classes and exams to the FiveEggs Timetable calendar and update or remove synced events.";

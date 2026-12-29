@@ -1765,3 +1765,12 @@
 
 "余额 %@" = "Balance %@";
 "本次实付" = "Amount paid";
+
+"验证身份以从所有同步设备删除安全令牌" = "Verify your identity to remove the security token from all synced devices.";
+"验证身份以删除本机安全令牌" = "Verify your identity to remove the security token from this device.";
+"身份验证未通过，令牌未删除。" = "Authentication failed. The token was not removed.";
+"从所有设备删除令牌？" = "Remove this token from all devices?";
+"已开启 iCloud 钥匙串同步。此令牌会从所有同步设备上删除，学校绑定不受影响。" = "iCloud Keychain sync is on. This token will be removed from all synced devices. It will stay linked to your university account.";
+"本次更新说明了校园服务数据如何按学号保存，以及复制动态口令后的清理方式。" = "This update explains how campus service data is stored separately for each student ID and how copied one-time codes are cleared.";
+"从所有设备删除" = "Remove from All Devices";
+"无法打开支付宝，请确认已安装并在 U净生活中核对订单。" = "Could not open Alipay. Check that it is installed and verify your order in UJing.";

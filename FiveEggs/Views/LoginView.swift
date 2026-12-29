@@ -652,8 +652,7 @@ private extension LoginView {
         }
 
         do {
-            let step = try await coordinator.passwordLogin(studentID: submittedStudentID,
-                                                           password: submittedPassword, context: modelContext)
+            let step = try await coordinator.passwordLogin(studentID: submittedStudentID, password: submittedPassword)
             await advance(step)
         } catch let error as WUSTLoginClient.OTPVerificationError {
             LoginDiagnostics.event("otp", error: error)
@@ -764,7 +763,7 @@ private extension LoginView {
             defer { isSendingCode = false }
             await LoginDiagnostics.attempt("requestSMS", id: id) {
                 do {
-                    let client = try await coordinator.sendSMS(target: target, studentID: verifiedStudentID, context: modelContext)
+                    let client = try await coordinator.sendSMS(target: target, studentID: verifiedStudentID)
                     LoginDiagnostics.event("smsSent")
                     remaining = 120
                     guard smsSendID == id, trimmedPhoneNumber == target, loginOrder == .sms else { return }

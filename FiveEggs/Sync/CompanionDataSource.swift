@@ -53,7 +53,7 @@ final class CompanionDataSource {
             },
             laundrySignedIn: laundry.credential != nil,
             washers: washers,
-            idleMachines: idleShopID == LaundryPreferences.shared.shop?.id ? idleMachines : nil
+            idleMachines: idleShopID == laundry.preferences.shop?.id ? idleMachines : nil
         )
     }
 
@@ -110,9 +110,9 @@ final class CompanionDataSource {
 
     /// 只推送关注过的设备及其空闲状态；不需要登录物联网设备账户，只需要在 iPhone 上选过洗衣房并关注过设备。
     private func refreshIdleMachines(manual: Bool) async {
-        let followed = LaundryPreferences.shared.followedMachines
+        let followed = laundry.preferences.followedMachines
         // 取消了全部关注时，手表上也不该再留着旧列表。
-        guard let selection = LaundryPreferences.shared.shop, !followed.isEmpty else {
+        guard let selection = laundry.preferences.shop, !followed.isEmpty else {
             idleMachines = nil
             idleShopID = nil
             return
@@ -126,7 +126,7 @@ final class CompanionDataSource {
         lastIdleAttempt = .now
         do {
             let inventory = try await LaundryIdleFetcher.load(selection: selection)
-            guard idleShopID == selection.id, LaundryPreferences.shared.shop?.id == selection.id else { return }
+            guard idleShopID == selection.id, laundry.preferences.shop?.id == selection.id else { return }
             let idleIDs = Set(inventory.availableDevices.map(\.id))
             let machines = followed.map {
                 WatchSnapshot.IdleMachines.Machine(name: $0.name, isIdle: idleIDs.contains($0.id))

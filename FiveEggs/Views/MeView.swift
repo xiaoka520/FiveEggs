@@ -42,7 +42,7 @@ struct MeView: View {
                 needsPasskeySetup = false
                 return
             }
-            needsPasskeySetup = try CampusNetworkPreference.otpStore()
+            needsPasskeySetup = try CampusOTPSecretStore()
                 .load(account: student.studentID, host: WUSTLoginClient.otpHost) == nil
         } catch {
             // An inaccessible keychain doesn't tell us that setup is missing.
@@ -373,7 +373,7 @@ struct MeView: View {
                     if phase == .active { refreshPasskeySetup() }
                 }
                 .navigationDestination(isPresented: $showsPasskeySettings) {
-                    PasskeySettingsView(studentID: student.studentID)
+                    PasskeySettingsView(studentID: student.studentID, campus: campus)
                         .onDisappear(perform: refreshPasskeySetup)
                 }
                 .navigationDestination(isPresented: $showsStudentInfo) {
