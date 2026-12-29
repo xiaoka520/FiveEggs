@@ -570,9 +570,9 @@ final class CampusSession {
     ) async throws -> Value {
         try await withSiteClient(site) { current in
             let scoped = Self.usesServiceCookies(site)
-            if scoped { try await restoreServiceIfNeeded(site, using: current) }
+            let attempted = scoped ? try await restoreServiceIfNeeded(site, using: current) : nil
             return try await sites.read(site, using: current, authenticate: {
-                try await self.authenticateSite($0)
+                try await self.authenticateSite($0, attemptedTicketOn: attempted)
             }) { owner in
                 let result = try await query(owner)
                 // A manual sign-in can replace the reader while the request is in flight.
@@ -1067,13 +1067,15 @@ final class CampusSession {
         return try await waitForVerification(model).client
     }
 
-    private func authenticateSite(_ destination: SchoolLoginDestination) async throws -> WUSTLoginClient {
+    private func authenticateSite(
+        _ destination: SchoolLoginDestination, attemptedTicketOn previous: WUSTLoginClient? = nil
+    ) async throws -> WUSTLoginClient {
         try checkOpen()
         guard !accountFrozen else { throw AuthServerCredentialError.accountFrozen }
         do {
             // The service alone expired. Exchange a fresh ticket on the existing
             // transport before checking whether the account itself needs recovery.
-            if destination != .personalCenter, let current = session?.client, recovery == nil,
+            if destination != .personalCenter, let current = session?.client, current !== previous, recovery == nil,
                try await current.prepareSchoolService(destination, refreshing: true) {
                 try checkOpen()
                 if session?.client === current {
@@ -1486,11 +1488,23 @@ final class CampusSession {
         }
         // A failed exchange cannot authorize password/passkey submission. Only CAS
         // itself may do that. Network, gateway, parsing and profile errors propagate.
+        #if DEBUG
+        if destination == .campusShuttle {
+            LoginDiagnostics.record("shuttle independentCAS candidates=\(sources.count)")
+        }
+        #endif
         for source in sources {
             try checkOpen()
             let candidate = try makeClient(studentID, .personalCenter)
             let school = source.cookies.compactMap { $0.restore(at: .now) }
-            if try await candidate.restoreSchoolSSOSession(school, loginUserAgent: source.agent) {
+            let accepted = try await candidate.restoreSchoolSSOSession(school, loginUserAgent: source.agent)
+            #if DEBUG
+            if destination == .campusShuttle {
+                let hasTGC = school.contains { $0.name == "CASTGC" && !$0.value.isEmpty }
+                LoginDiagnostics.record("shuttle independentCAS hasTGC=\(hasTGC) accepted=\(accepted)")
+            }
+            #endif
+            if accepted {
                 return AuthenticatedSession(client: candidate)
             }
         }
@@ -1751,14 +1765,28 @@ final class CampusSession {
         try checkOpen()
     }
 
-    private func restoreServiceIfNeeded(_ site: SchoolLoginDestination, using current: WUSTLoginClient) async throws {
-        guard sites.client(for: site) == nil else { return }
+    /// Remember a failed portal preparation only for this read and this client.
+    /// A business rejection must still check account SSO before any credential use.
+    private func restoreServiceIfNeeded(
+        _ site: SchoolLoginDestination, using current: WUSTLoginClient
+    ) async throws -> WUSTLoginClient? {
+        guard sites.client(for: site) == nil else { return nil }
         let saved = cookies.filter { $0.serviceSite == site }.compactMap { $0.restore(at: .now) }
-        if try await current.restoreServiceCookies(saved, for: site) { return }
+        if try await current.restoreServiceCookies(saved, for: site) { return nil }
         try checkOpen()
-        guard sites.client(for: site) == nil, session?.client === current else { return }
-        _ = try await current.prepareSchoolService(site)
+        guard sites.client(for: site) == nil, session?.client === current else { return nil }
+        // The initial WF check needs a CASTGC. Without it, false may simply
+        // mean no GET was sent. Allow the wider post-rejection cookie check.
+        let hasGrant = site == .campusShuttle && cookies.contains {
+            $0.isSchoolAuthenticationCookie && $0.name == "CASTGC" && !$0.value.isEmpty && $0.restore(at: .now) != nil
+        }
+        let prepared = try await current.prepareSchoolService(site)
         try checkOpen()
+        guard site == .campusShuttle else { return nil }
+        #if DEBUG
+        LoginDiagnostics.record("shuttle initialTicket hasTGC=\(hasGrant) prepared=\(prepared)")
+        #endif
+        return hasGrant && !prepared ? current : nil
     }
 
     // Avatar, nickname and identity code may all start before the first profile GET returns.
