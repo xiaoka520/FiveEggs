@@ -1,4 +1,7 @@
 import Charts
+#if os(iOS)
+import UIKit
+#endif
 import SwiftUI
 import WUSTFoundation
 
@@ -9,7 +12,7 @@ struct CardServiceLinks: View {
         var id: Int { rawValue }
         var title: LocalizedStringKey {
             switch self {
-            case .transactions: "余额明细"
+            case .transactions: "收支明细"
             case .payments: "支付设置"
             case .recovery: "失物招领"
             }
@@ -86,13 +89,12 @@ struct CardLedger: View {
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         return calendar
     }
-    private enum Mode { case ledger, monthly }
+    private enum Mode { case transactions, monthly }
     private struct Query: Equatable {
-        var account = 0
-        var type = 0
+        var transactionType = 0
         var start = CardLedger.calendar.dateInterval(of: .month, for: .now)!.start
         var end = CardLedger.calendar.startOfDay(for: .now)
-        var mode = Mode.ledger
+        var mode = Mode.transactions
         var windowEnd = CardLedger.calendar.dateInterval(of: .month, for: .now)!.start
         var page = 1
         var reload = UUID()
@@ -106,9 +108,14 @@ struct CardLedger: View {
     @State private var query = Query()
     @State private var displayed: Query?
     @State private var filters: CampusCardBalanceFilters?
+    @State private var transactionTypes: [CampusCardTradeType]?
     @State private var result: CampusCardTransactionPage?
+    @State private var records: [CampusCardTransaction] = []
     @State private var selectedMonth = CardLedger.calendar.dateInterval(of: .month, for: .now)!.start
     @State private var summaries: [Date: CardMonthlySummary] = [:]
+    @State private var monthRows: [Date: [CampusCardTransaction]] = [:]
+    @State private var pendingMonths: Set<Date> = []
+    @State private var category: CardDebitCategory?
     @State private var missing: Set<Date> = []
     @State private var months: [Date] = []
     @State private var failed = false
@@ -124,8 +131,8 @@ struct CardLedger: View {
 
     var body: some View {
         List {
-            Picker("余额明细", selection: filter(\.mode)) {
-                Text("收支明细").tag(Mode.ledger)
+            Picker("收支明细", selection: filter(\.mode)) {
+                Text("交易记录").tag(Mode.transactions)
                 Text("月度统计").tag(Mode.monthly)
             }
             .pickerStyle(.segmented)
@@ -133,20 +140,9 @@ struct CardLedger: View {
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             Section {
-                if let filters {
-                    let accounts = filters.accounts
-                    let types = filters.tradeTypes
-                    if !accounts.isEmpty {
-                        Picker("账户", selection: filter(\.account)) {
-                            ForEach(accounts.indices, id: \.self) { i in
-                                Text(accounts[i].name + "  " + yuan(accounts[i].balance)).tag(i)
-                            }
-                        }
-                    }
-                    if !types.isEmpty {
-                        Picker("交易类型", selection: filter(\.type)) {
-                            ForEach(types.indices, id: \.self) { i in Text(types[i].name).tag(i) }
-                        }
+                if let types = transactionTypes, !types.isEmpty {
+                    Picker("交易类型", selection: filter(\.transactionType)) {
+                        ForEach(types.indices, id: \.self) { i in Text(types[i].name).tag(i) }
                     }
                 }
                 if query.mode == .monthly {
@@ -171,22 +167,24 @@ struct CardLedger: View {
                     Text("—").font(.title2.bold()).frame(maxWidth: .infinity)
                         .accessibilityLabel("正在获取")
                 }
-            } else if query.mode == .monthly, !months.isEmpty, let filters,
-                      filters.tradeTypes.indices.contains(query.type) {
+            } else if query.mode == .monthly, !months.isEmpty, let transactionTypes,
+                      transactionTypes.indices.contains(query.transactionType) {
                 CardTrend(months: months, summaries: summaries, missing: missing,
-                          topUp: CardMonthlySummary.isTopUp(filters.tradeTypes[query.type].name),
-                          retry: { query.reload = UUID() }, selected: $selectedMonth)
+                          topUp: CardMonthlySummary.isTopUp(transactionTypes[query.transactionType].name),
+                          retry: { query.reload = UUID() }, selected: $selectedMonth, show: { category = $0 })
             } else if let result {
                 Section {
-                    ForEach(result.records.indices, id: \.self) { i in
-                        let row = result.records[i]
+                    ForEach(records.indices, id: \.self) { i in
+                        let row = records[i]
                         NavigationLink {
                             CardReceipt(row: row)
                         } label: {
                             LedgerEntry(row: row)
                         }
                     }
-                    if result.records.isEmpty { Text("暂无余额明细").foregroundStyle(.secondary) }
+                    if result.records.isEmpty {
+                        Text("暂无交易记录").foregroundStyle(.secondary)
+                    }
                 } header: { Text("共 \(result.totalCount) 条").rollingValue() }
                 if result.hasMore || result.page > 1 {
                     HStack {
@@ -197,18 +195,32 @@ struct CardLedger: View {
                         Button("下一页") { query.page += 1 }.disabled(!result.hasMore)
                     }.buttonStyle(.borderless)
                 }
-            } else {
-                Text("暂无可选账户或交易类型")
+            }
+        }
+        .sheet(item: $category) { selected in
+            if let types = transactionTypes, types.indices.contains(query.transactionType) {
+                let month = selectedMonth
+                CardCategoryOrders(category: selected, month: month, rows: monthRows[month],
+                                   pending: pendingMonths.contains(month)) {
+                    try await fetchMonth(month, trade: types[query.transactionType], query: query)
+                }
+                .privacySensitive()
             }
         }
         .environment(\.calendar, Self.calendar)
         .environment(\.timeZone, Self.calendar.timeZone)
         .task(id: query) { [query] in await load(query) }
         .onChange(of: session.generation) { _, _ in
+            category = nil
+            monthRows = [:]
+            pendingMonths = []
             summaries = [:]
             months = []
             displayed = nil
             filters = nil
+            transactionTypes = nil
+            result = nil
+            records = []
             query = Query()
             selectedMonth = query.windowEnd
         }
@@ -230,76 +242,135 @@ struct CardLedger: View {
         }.accessibilityLabel(step < 0 ? Text("上个月") : Text("下个月"))
     }
 
+    static func enriched(_ trades: [CampusCardTransaction], with details: [CampusCardTransaction]) -> [CampusCardTransaction] {
+        let byID = Dictionary(grouping: details, by: \.transactionID)
+        return trades.map { trade in
+            guard let id = trade.transactionID, !id.isEmpty,
+                  let matches = byID[id], matches.count == 1, let detail = matches.first,
+                  detail.amount == trade.amount, detail.date == trade.date,
+                  detail.merchantName == trade.merchantName else { return trade }
+            return detail
+        }
+    }
+
+    private func balances(for rows: [CampusCardTransaction], trade: CampusCardTradeType) async throws -> [CampusCardTransaction] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Self.calendar
+        formatter.timeZone = Self.calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        let days = rows.compactMap { formatter.date(from: String($0.date.prefix(10))) }
+        guard let first = days.min(), let last = days.max() else { return [] }
+        if filters == nil {
+            let options = try await session.cardRequestValue { try await $0.balanceFilters() }
+            try Task.checkCancellation()
+            filters = options
+        }
+        guard let filters, let type = filters.tradeTypes.first(where: { $0.name == trade.name })
+                ?? filters.tradeTypes.first(where: { $0.name == "全部" }) else { return [] }
+        var details: [CampusCardTransaction] = []
+        for account in filters.accounts {
+            var number = 1
+            while true {
+                let page = try await session.cardRequestValue {
+                    try await $0.balanceTransactions(account: account, type: type, in: first...last,
+                                                     page: number, pageSize: 50)
+                }
+                details += page.records
+                guard page.hasMore else { break }
+                number += 1
+            }
+        }
+        return details
+    }
+
+    private func scope(for trade: CampusCardTradeType) -> CardMonthCache.Scope {
+        .init(card: session.account, transactionType: trade.code, topUp: CardMonthlySummary.isTopUp(trade.name))
+    }
+
+    private func fetchMonth(_ month: Date, trade: CampusCardTradeType, query q: Query) async throws {
+        let generation = session.generation
+        let start = Date.now
+        let range = CardMonthlySummary.range(for: month, now: start)
+        var rows: [CampusCardTransaction] = []
+        let summary = try await CardMonthlySummary.load(tradeName: trade.name) { page in
+            let batch = try await session.cardRequestValue {
+                try await $0.transactions(type: trade, in: range, page: page, pageSize: 50)
+            }
+            rows += batch.records
+            return batch
+        }
+        try Task.checkCancellation()
+        guard query == q, session.generation == generation else { throw CancellationError() }
+        monthRows[month] = rows
+        if summaries[month] != summary { summaries[month] = summary }
+        missing.remove(month)
+        // A historical drill-down may finish while another month is refreshing.
+        var cache = CardMonthCache(studentID: session.studentID, scope: scope(for: trade))
+        try? cache.save(summary, for: month, requestedAt: start)
+    }
+
     private func load(_ q: Query) async {
+        if displayed?.transactionType != q.transactionType || q.mode != .monthly {
+            monthRows = [:]
+        }
         loading = true
         failed = false
         defer { if query == q { loading = false } }
         do {
-            if filters == nil {
-                let options = try await session.cardRequestValue { try await $0.balanceFilters() }
-                guard query == q else { return }
-                filters = options
+            let generation = session.generation
+            if transactionTypes == nil {
+                let options = try await session.cardRequestValue { try await $0.transactionTypes() }
+                guard query == q, generation == session.generation, !Task.isCancelled else { return }
+                transactionTypes = options.sorted { $0.name == "全部" && $1.name != "全部" }
             }
-            guard let filters, filters.accounts.indices.contains(q.account),
-                  filters.tradeTypes.indices.contains(q.type) else {
-                guard query == q else { return }
+            guard let transactionTypes, transactionTypes.indices.contains(q.transactionType) else {
+                throw CampusCardError.invalidResponse
+            }
+            let trade = transactionTypes[q.transactionType]
+            if q.mode == .transactions {
+                let page = try await session.cardRequestValue {
+                    try await $0.transactions(type: trade, in: q.start...q.end, page: q.page)
+                }
+                guard query == q, generation == session.generation, !Task.isCancelled else { return }
+                result = page
+                records = page.records
                 displayed = q
-                result = nil
-                months = []
+                // A balance lookup failure must not hide valid transactions.
+                if let details = try? await balances(for: page.records, trade: trade),
+                   query == q, generation == session.generation, !Task.isCancelled {
+                    records = Self.enriched(page.records, with: details)
+                }
                 return
             }
-            let trade = filters.tradeTypes[q.type]
-            func fetch(_ number: Int, dates: ClosedRange<Date>) async throws -> CampusCardTransactionPage {
-                try await session.cardRequestValue {
-                    try await $0.balanceTransactions(account: filters.accounts[q.account], type: trade,
-                                                     in: dates, page: number, pageSize: q.mode == .ledger ? 10 : 50)
-                }
-            }
-            func monthly(_ month: Date, at now: Date) async throws -> CardMonthlySummary {
-                let range = CardMonthlySummary.range(for: month, now: now)
-                return try await CardMonthlySummary.load(tradeName: trade.name) { page in
-                    try await fetch(page, dates: range)
-                }
-            }
-            switch q.mode {
-            case .monthly:
-                let generation = session.generation
-                let scope = CardMonthCache.Scope(card: session.account, account: filters.accounts[q.account].code,
-                                                 trade: trade.code, topUp: CardMonthlySummary.isTopUp(trade.name))
-                var cache = CardMonthCache(studentID: session.studentID, scope: scope)
-                months = CardMonthlySummary.months(ending: q.windowEnd)
-                summaries = Dictionary(uniqueKeysWithValues: months.compactMap { month in
-                    cache.summary(for: month).map { (month, $0) }
-                })
-                missing = []
-                result = nil
-                displayed = q
-                let priority = selectedMonth
-                let order = [priority] + months.reversed().filter { $0 != priority }
-                let pending = order.filter { cache.needsFetch($0) }
-                for (index, month) in pending.enumerated() {
+            let cache = CardMonthCache(studentID: session.studentID, scope: scope(for: trade))
+            months = CardMonthlySummary.months(ending: q.windowEnd)
+            summaries = Dictionary(uniqueKeysWithValues: months.compactMap { month in
+                cache.summary(for: month).map { (month, $0) }
+            })
+            monthRows = monthRows.filter { months.contains($0.key) }
+            missing = []
+            records = []
+            result = nil
+            displayed = q
+            let priority = selectedMonth
+            let order = [priority] + months.reversed().filter { $0 != priority }
+            let pending = order.filter { cache.needsFetch($0) }
+            pendingMonths = Set(pending)
+            defer { if query == q { pendingMonths = [] } }
+            for (index, month) in pending.enumerated() {
+                defer { if query == q { pendingMonths.remove(month) } }
+                guard query == q, generation == session.generation, !Task.isCancelled else { return }
+                do {
+                    try await fetchMonth(month, trade: trade, query: q)
+                } catch {
                     guard query == q, generation == session.generation, !Task.isCancelled else { return }
-                    do {
-                        let start = Date.now
-                        let summary = try await monthly(month, at: start)
-                        guard query == q, generation == session.generation, !Task.isCancelled else { return }
-                        if summaries[month] != summary {
-                            summaries[month] = summary
-                        }
-                        try? cache.save(summary, for: month, requestedAt: start)
-                    } catch {
-                        guard query == q, generation == session.generation, !Task.isCancelled else { return }
-                        if session.expired || session.closed {
-                            missing.formUnion(pending[index...])
-                            return
-                        }
-                        missing.insert(month)
+                    if session.expired || session.closed {
+                        missing.formUnion(pending[index...])
+                        return
                     }
+                    missing.insert(month)
                 }
-            case .ledger:
-                let page = try await fetch(q.page, dates: q.start...q.end)
-                guard query == q, !Task.isCancelled else { return }
-                result = page
             }
             displayed = q
         } catch {
@@ -308,7 +379,8 @@ struct CardLedger: View {
     }
 }
 
-enum CardDebitCategory: String, CaseIterable, Codable {
+enum CardDebitCategory: String, CaseIterable, Codable, Identifiable {
+    var id: Self { self }
     case food, shopping, utilities, laundry, transport, printing, medical, other
 
     private var keywords: [String] {
@@ -328,7 +400,7 @@ enum CardDebitCategory: String, CaseIterable, Codable {
         switch self {
         case .food: ("餐饮", "fork.knife", .orange)
         case .shopping: ("购物", "bag.fill", .purple)
-        case .utilities: ("水电", "drop.fill", .blue)
+        case .utilities: ("水电", "bolt.fill", .blue)
         case .laundry: ("洗衣饮水", "washer.fill", .cyan)
         case .transport: ("交通", "bus.fill", .indigo)
         case .printing: ("文印", "printer.fill", .teal)
@@ -339,7 +411,9 @@ enum CardDebitCategory: String, CaseIterable, Codable {
 
     static func classify(amount: Decimal, summary: String?, merchant: String) -> Self? {
         guard amount < 0 else { return nil }
-        for text in [summary ?? "", merchant] {
+        let merchantName = merchant.filter { !$0.isWhitespace }
+        if merchantName.contains(/[南北]园[0-9０-９一二两三四五六七八九十]+楼/) { return .food }
+        for text in [summary ?? "", merchantName] {
             let name = text.filter { !$0.isWhitespace }.uppercased()
             if let category = allCases.first(where: { $0.keywords.contains(where: name.contains) }) {
                 return category
@@ -359,16 +433,19 @@ private extension CampusCardTransaction {
 struct CardMonthCache {
     struct Scope: Codable, Equatable {
         let card: String
-        let account: String
-        let trade: String
+        // Required key invalidates summaries computed from the old balance ledger.
+        let transactionType: String
         let topUp: Bool
     }
+
+    private static let categoryVersion = 2
 
     private struct Entry: Codable {
         let scope: Scope
         let month: Date
         let summary: CardMonthlySummary
         let complete: Bool
+        let categoryVersion: Int?
     }
 
     static func item(for studentID: String) -> LearningItem {
@@ -394,12 +471,16 @@ struct CardMonthCache {
     }
 
     func needsFetch(_ month: Date) -> Bool {
-        !entries.contains { $0.scope == scope && $0.month == month && $0.complete }
+        !entries.contains {
+            $0.scope == scope && $0.month == month && $0.complete
+                && (scope.topUp || $0.categoryVersion == Self.categoryVersion)
+        }
     }
 
     mutating func save(_ summary: CardMonthlySummary, for month: Date, requestedAt: Date) throws {
         let complete = CardLedger.calendar.dateInterval(of: .month, for: month)!.end <= requestedAt
-        let entry = Entry(scope: scope, month: month, summary: summary, complete: complete)
+        let entry = Entry(scope: scope, month: month, summary: summary, complete: complete,
+                          categoryVersion: Self.categoryVersion)
         entries.removeAll { $0.scope == scope && $0.month == month }
         entries.insert(entry, at: 0)
         entries = Array(entries.prefix(60))
@@ -439,6 +520,24 @@ struct CardMonthlySummary: Codable, Equatable {
     var categories: [CardDebitCategory] {
         CardDebitCategory.allCases.filter { amounts[$0] != nil }
             .sorted { amounts[$0, default: 0] > amounts[$1, default: 0] }
+    }
+
+    func category(at point: CGPoint, in frame: CGRect, tracking: Bool = false) -> CardDebitCategory? {
+        let dx = point.x - frame.midX, dy = point.y - frame.midY
+        let radius = min(frame.width, frame.height) / 2
+        // Allow a wider path while scrubbing. Moving into the center cancels selection.
+        let band = tracking ? (radius * 0.52...radius * 1.35) : (radius * 0.76...radius)
+        guard radius > 0, band.contains(hypot(dx, dy)) else { return nil }
+        // SectorMark starts at twelve o'clock and advances clockwise.
+        let angle = atan2(dx, -dy)
+        let fraction = (angle < 0 ? angle + 2 * .pi : angle) / (2 * .pi)
+        let target = Double(fraction) * NSDecimalNumber(decimal: total).doubleValue
+        var end: Decimal = 0
+        for category in categories {
+            end += amounts[category, default: 0]
+            if target < NSDecimalNumber(decimal: end).doubleValue { return category }
+        }
+        return nil
     }
 
     static func range(for month: Date, now: Date = .now) -> ClosedRange<Date> {
@@ -484,6 +583,7 @@ private struct CardTrend: View {
     let topUp: Bool
     let retry: () -> Void
     @Binding var selected: Date
+    let show: (CardDebitCategory) -> Void
     @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -533,7 +633,7 @@ private struct CardTrend: View {
             }
         }
         if let summary, !summary.isTopUp, summary.count > 0 {
-            MonthlySummaryView(monthlySummary: summary, month: selected)
+            MonthlySummaryView(monthlySummary: summary, month: selected, show: show)
         }
         Section {
             ForEach(months.reversed(), id: \.self) { month in
@@ -604,10 +704,65 @@ private struct CardTrend: View {
     }
 }
 
+#if os(iOS)
+private struct RingPress: UIGestureRecognizerRepresentable {
+    let space: Namespace.ID
+    let update: (UIGestureRecognizer.State, CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let press = UILongPressGestureRecognizer()
+        press.minimumPressDuration = 0.32
+        press.allowableMovement = 12
+        return press
+    }
+
+    func handleUIGestureRecognizerAction(_ press: UILongPressGestureRecognizer, context: Context) {
+        update(press.state, context.converter.location(in: .named(space)))
+    }
+}
+#endif
+
 private struct MonthlySummaryView: View {
     let monthlySummary: CardMonthlySummary
     let month: Date
+    let show: (CardDebitCategory) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Namespace private var chartSpace
+    #if os(iOS)
+    @State private var focused: CardDebitCategory?
+
+    private func scrub(in frame: CGRect) -> RingPress {
+        RingPress(space: chartSpace) { state, location in
+            let selection = monthlySummary.category(at: location, in: frame, tracking: true)
+            switch state {
+            case .began, .changed: focused = selection
+            case .ended:
+                focused = nil
+                if let selection { show(selection) }
+            default: focused = nil
+            }
+        }
+    }
+    #else
+    @GestureState private var focused: CardDebitCategory?
+
+    private func scrub(in frame: CGRect) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.32, maximumDistance: 12)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($focused) { phase, selection, _ in
+                guard case .second(true, let drag?) = phase else { return }
+                selection = monthlySummary.category(at: drag.location, in: frame, tracking: true)
+            }
+            .onEnded { phase in
+                guard case .second(true, let drag?) = phase,
+                      let category = monthlySummary.category(at: drag.location, in: frame, tracking: true)
+                else { return }
+                show(category)
+            }
+    }
+
+    #endif
 
     var body: some View {
         let total = monthlySummary.total
@@ -620,37 +775,123 @@ private struct MonthlySummaryView: View {
                 )
                 .cornerRadius(5)
                 .foregroundStyle(category.style.color)
+                .opacity(focused == nil || focused == category ? 1 : 0.28)
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: monthlySummary.amounts)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: focused)
+            .sensoryFeedback(.selection, trigger: focused) { _, new in new != nil }
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    if let plot = proxy.plotFrame {
+                        let frame = geometry[plot]
+                        Color.clear.contentShape(Rectangle())
+                            .onTapGesture { point in
+                                if let category = monthlySummary.category(at: point, in: frame) { show(category) }
+                            }
+                            .gesture(scrub(in: frame))
+                            .coordinateSpace(name: chartSpace)
+                    }
+                }
+            }
             .frame(height: 202)
             .accessibilityHidden(true)
             .overlay {
                 VStack(spacing: 5) {
-                    Text(month, format: .dateTime.year().month(.wide)).font(.subheadline).foregroundStyle(.secondary)
-                    Text(yuan(total)).rollingValue().font(.title2.bold().monospacedDigit())
-                        .lineLimit(1).minimumScaleFactor(0.55)
-                    Text("\(monthlySummary.count) 笔").rollingValue().font(.caption).foregroundStyle(.secondary)
-                }.frame(width: 132)
+                    if let focused, let amount = monthlySummary.amounts[focused] {
+                        Text(focused.style.title).font(.subheadline.bold()).foregroundStyle(focused.style.color)
+                        Text(yuan(amount)).font(.title2.bold().monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.55)
+                        Text(amount / total, format: .percent.precision(.fractionLength(1)))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        Text(month, format: .dateTime.year().month(.wide)).font(.subheadline).foregroundStyle(.secondary)
+                        Text(yuan(total)).rollingValue().font(.title2.bold().monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.55)
+                        Text("\(monthlySummary.count) 笔").rollingValue().font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(width: 132).allowsHitTesting(false)
             }
             .padding(.vertical, 12)
             .listRowSeparator(.hidden)
             ForEach(categories, id: \.self) { category in
                 let style = category.style
                 let amount = monthlySummary.amounts[category, default: 0]
-                HStack(spacing: 10) {
-                    Image(systemName: style.icon).foregroundStyle(style.color)
-                        .frame(width: 32, height: 32)
-                        .background(style.color.opacity(0.12), in: Circle())
-                    Text(style.title)
-                    Spacer()
-                    Text(amount / total, format: .percent.precision(.fractionLength(0...1))).rollingValue()
-                        .foregroundStyle(.secondary).font(.subheadline)
-                    Text(yuan(amount)).rollingValue().fontWeight(.semibold)
-                }.monospacedDigit().padding(.vertical, 2)
+                Button { show(category) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: style.icon).foregroundStyle(style.color)
+                            .frame(width: 32, height: 32)
+                            .background(style.color.opacity(0.12), in: Circle())
+                        Text(style.title)
+                        Spacer()
+                        Text(amount / total, format: .percent.precision(.fractionLength(0...1))).rollingValue()
+                            .foregroundStyle(.secondary).font(.subheadline)
+                        Text(yuan(amount)).rollingValue().fontWeight(.semibold)
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                    }.contentShape(Rectangle()).monospacedDigit().padding(.vertical, 2)
+                }.buttonStyle(.plain)
             }
         } footer: {
-            Text("仅统计所选账户和交易类型的扣款，充值和退款入账不计入。")
+            Text("按一卡通交易记录统计支出，不含充值和退款入账。")
         }
+    }
+}
+
+private struct CardCategoryOrders: View {
+    let category: CardDebitCategory
+    let month: Date
+    let rows: [CampusCardTransaction]?
+    let pending: Bool
+    let load: () async throws -> Void
+    @State private var failed = false
+    @State private var retry = UUID()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let rows {
+                    let orders = rows.filter { $0.debitCategory == category }
+                    List {
+                        HStack(spacing: 14) {
+                            let style = category.style
+                            Image(systemName: style.icon).font(.title2).foregroundStyle(style.color)
+                                .frame(width: 48, height: 48).background(style.color.opacity(0.12), in: Circle())
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(month, format: .dateTime.year().month(.wide)).font(.subheadline).foregroundStyle(.secondary)
+                                Text(yuan(orders.reduce(Decimal.zero) { $0 - $1.amount }))
+                                    .font(.title2.bold().monospacedDigit())
+                            }
+                            Spacer()
+                            Text("\(orders.count) 笔").foregroundStyle(.secondary)
+                        }.padding(.vertical, 6)
+                        Section {
+                            ForEach(orders.indices, id: \.self) { index in
+                                let row = orders[index]
+                                NavigationLink { CardReceipt(row: row) } label: { LedgerEntry(row: row) }
+                            }
+                            if orders.isEmpty { Text("暂无交易记录").foregroundStyle(.secondary) }
+                        }
+                    }
+                } else if pending {
+                    ProgressView()
+                } else if failed {
+                    CardReadFailure { failed = false; retry = UUID() }
+                } else {
+                    ProgressView().task(id: retry) {
+                        do { try await load() }
+                        catch { if !Task.isCancelled { failed = true } }
+                    }
+                }
+            }
+            .navigationTitle(category.style.title)
+            .fiveEggsSheetTitle()
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, minHeight: 480)
+        #endif
     }
 }
 
@@ -679,7 +920,9 @@ private struct LedgerEntry: View {
             VStack(alignment: .trailing, spacing: 5) {
                 Text((row.amount > 0 ? "+" : "") + yuan(row.amount)).bold()
                     .foregroundStyle(row.amount > 0 ? Color.green : .primary)
-                Text("余额 \(yuan(row.balance))").font(.caption).foregroundStyle(.secondary)
+                if let balance = row.balance {
+                    Text("余额 \(yuan(balance))").font(.caption).foregroundStyle(.secondary)
+                }
             }.monospacedDigit().layoutPriority(1)
         }.padding(.vertical, 4)
     }
@@ -705,7 +948,7 @@ private struct CardReceipt: View {
                 if let time = row.createdAt { LabeledContent("创建时间", value: time) }
                 if let id = row.transactionID { LabeledContent("交易单号", value: id).textSelection(.enabled) }
                 if let delayed = row.isDelayed { LabeledContent("延时扣款", value: delayed ? String(localized: "是") : String(localized: "否")) }
-                LabeledContent("交易后余额", value: yuan(row.balance))
+                if let balance = row.balance { LabeledContent("交易后余额", value: yuan(balance)) }
             }
         }.formStyle(.grouped).navigationTitle("交易详情")
     }

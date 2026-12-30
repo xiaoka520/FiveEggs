@@ -202,6 +202,14 @@ struct OTPAndToolsTests {
         selection.toggle([a])
         selection.toggle([c])
         #expect(selection.paths == [[b], [c]])
+        #expect(selection.number(of: a) == nil)
+        #expect(selection.number(of: b) == 1)
+        #expect(selection.number(of: c) == 2)
+        #expect(selection.primary == b)
+        selection.swap()
+        #expect(selection.number(of: c) == 1)
+        #expect(selection.number(of: b) == 2)
+        #expect(selection.primary == c)
     }
 
     @Test @MainActor func campusCardBalancePreservesZeroAndUsesMeterFallback() {

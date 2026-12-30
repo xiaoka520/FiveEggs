@@ -349,11 +349,10 @@ struct MeterStyle {
     let color: Color
 
     init(_ address: String?) {
-        let text = address ?? ""
-        switch (text.contains("空调"), text.contains("照明")) {
-        case (true, false) where !text.contains("非空调"):
+        switch MeterKind(address) {
+        case .airConditioner:
             (title, symbol, color) = ("空调", "snowflake", .cyan)
-        case (false, true) where !text.contains("非照明"):
+        case .lighting:
             (title, symbol, color) = ("照明", "lightbulb.fill", .orange)
         default:
             (title, symbol, color) = ("电表", "bolt.fill", .teal)
@@ -406,7 +405,7 @@ private struct MeterCard: View {
                     reading(meter.price) { Text("\($0, format: .number) 元/度") }
                 }
                 .font(.footnote).foregroundStyle(.secondary)
-                MeterStatistics(samples: meter.history?.samples ?? [], color: style.color)
+                MeterStatistics(samples: meter.history?.samples ?? [], kind: MeterKind(meter.history?.meter.address ?? meter.address), color: style.color)
             }
         }
         .padding(18)

@@ -72,6 +72,8 @@ final class CampusCardSession {
     private var recovery: Task<Void, Never>?
     private var cardRequest: Task<Void, Never>?
     private var meterRequest: Task<Void, Never>?
+    @ObservationIgnored var onHistoryChange: (() -> Void)?
+    private(set) var historyRevision = 0
     @ObservationIgnored var onMeterChange: (() -> Void)?
     private var visible = false
     private var balanceOnly = false
@@ -132,7 +134,7 @@ final class CampusCardSession {
               let data = try? CampusMeterPreferences.item(for: item.studentID).read(),
               let saved = try? JSONDecoder().decode(CampusMeterPreferences.self, from: data) else { return }
         MeterHistory.schedule()
-        guard !loading, !restoring, !savingDefault,
+        guard !sync.explicitlySignedOut, !loading, !restoring, !savingDefault,
               let histories = try? MeterHistory.read(item.studentID) else { return }
         let meters = [saved.primary, saved.additional].compactMap { $0 }
         // Replace legacy 08:00 requests even if today's readings are already cached.
@@ -543,6 +545,14 @@ final class CampusCardSession {
         }
     }
 
+    func receivedHistory(_ history: MeterHistory) {
+        historyRevision += 1
+        guard account == history.account else { return }
+        for index in summary.meters.indices where summary.meters[index].history?.meter == history.meter {
+            summary.meters[index].history = history
+        }
+    }
+
     func receivedMeters(_ saved: CampusMeterPreferences) {
         guard !closed, saved.account == account else { return }
         MeterHistory.reconcile(item.studentID, keeping: saved)
@@ -653,6 +663,7 @@ final class CampusCardSession {
                 do {
                     summary.meters[index].history = try MeterHistory.record(reading, meter: meter, saved: preferences,
                                                                             studentID: item.studentID)
+                    if summary.meters[index].history != nil { onHistoryChange?() }
                 } catch {
                     meterNotice = String(localized: "未能保存用电记录")
                 }

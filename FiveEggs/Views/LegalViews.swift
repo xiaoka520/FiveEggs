@@ -12,7 +12,7 @@ import SwiftUI
 enum LegalDocument {
     // Change either revision to invalidate the pair, including legacy privacy-only approvals.
     static let privacyVersion = "2026-12-29"
-    static let termsVersion = "2026-12-24"
+    static let termsVersion = "2026-12-29"
     static let acceptanceKey = "acceptedLegalRevisions"
     static var revisions: String { "privacy=\(privacyVersion)&terms=\(termsVersion)" }
 }
@@ -25,7 +25,7 @@ struct LegalUpdateView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("本次更新说明了校园服务数据如何按学号保存，以及复制动态口令后的清理方式。")
+                    Text("用户服务协议新增设备计费、免密扣款和退款说明，并说明自动续登及同步设置。隐私政策补充了慧生活798用水与结算、支付宝小程序跳转和第三方联系方式。")
                     NavigationLink("用户服务协议") { TermsView() }
                     NavigationLink("隐私政策") { PrivacyPolicyView() }
                 }

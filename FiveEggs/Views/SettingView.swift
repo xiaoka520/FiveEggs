@@ -36,7 +36,6 @@ enum AppTheme: String, CaseIterable {
 
 struct SettingView: View {
     @Binding var theme: AppTheme
-    var cache: CampusCache? = nil
     var studentID: String? = nil
     var learningCampus: CampusSession? = nil
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
@@ -290,29 +289,10 @@ struct SettingView: View {
 
             if let review {
                 Section {
-                    NavigationLink("iCloud 同步") { ReviewCloudSettingsView(review: review) }
-                    NavigationLink("缓存设置") { ReviewCacheSettingsView(review: review) }
                     NavigationLink("体验二次验证") {
                         ReviewVerificationLauncher(review: review)
                     }
                 } footer: { Text("演示设置独立保存，退出演示后清除，不修改真实账号或同步真实数据。") }
-            } else if let cloudSync {
-                Section {
-                    NavigationLink {
-                        CloudSyncSettingsView(sync: cloudSync, studentID: studentID, campus: learningCampus)
-                            .onDisappear { credentialRevision += 1 }
-                    } label: {
-                        Label("iCloud 同步", systemImage: "icloud")
-                    }
-                }
-            }
-
-            if let cache {
-                Section {
-                    NavigationLink("缓存设置") {
-                        CacheSettingsView(cache: cache, sync: cloudSync ?? CloudSync())
-                    }
-                }
             }
         }
         .task(id: CredentialRefresh(studentID: studentID, revision: credentialRevision, phase: scenePhase)) {

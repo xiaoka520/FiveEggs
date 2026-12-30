@@ -35,7 +35,6 @@ struct DiagnosticsMenu: View {
             #endif
         }
         .navigationTitle("日志")
-        .fiveEggsInlineTitle()
     }
 }
 

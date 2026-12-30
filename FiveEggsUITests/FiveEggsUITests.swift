@@ -12,6 +12,58 @@ final class FiveEggsUITests: XCTestCase {
     private let reviewAccount = "0000000000"
 
     @MainActor
+    private func openPrivacySettings(_ app: XCUIApplication) {
+        let entry = app.buttons["profile.privacy"]
+        for _ in 0..<4 where !entry.isHittable { app.swipeUp() }
+        XCTAssertTrue(entry.isHittable)
+        entry.tap()
+        XCTAssertTrue(app.buttons["privacy.cloud"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testPrivacyDataNavigation() throws {
+        let app = XCUIApplication()
+        app.launch()
+        guard app.buttons["我"].waitForExistence(timeout: 10) else {
+            throw XCTSkip("需要已登录的中文界面")
+        }
+        app.buttons["我"].tap()
+        XCTAssertTrue(app.buttons["设置"].waitForExistence(timeout: 5))
+        let entry = app.buttons["profile.privacy"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(entry.frame.minY, app.buttons["设置"].frame.minY)
+        let row = XCTAttachment(screenshot: entry.screenshot())
+        row.name = "PrivacyEntry"
+        row.lifetime = .keepAlways
+        add(row)
+        openPrivacySettings(app)
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "PrivacyData"
+        preview.lifetime = .keepAlways
+        add(preview)
+        for (id, title) in [("privacy.learnMore", "隐私政策"), ("privacy.cache", "缓存设置"), ("privacy.cloud", "iCloud 同步"),
+                            ("privacy.keychain", "iCloud 钥匙串"), ("privacy.meter", "宿舍用电记录与提醒"),
+                            ("退出后保留什么", "退出后保留什么")] {
+            let entry = app.buttons[id]
+            if !entry.isHittable { app.swipeUp() }
+            entry.tap()
+            let bar = app.navigationBars[title]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            if id == "privacy.meter" {
+                XCTAssertTrue(app.switches["cloud.meterHistory"].exists)
+            }
+            if id == "privacy.cloud" {
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = "CloudSettings"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+            bar.buttons.firstMatch.tap()
+            XCTAssertTrue(app.buttons["privacy.cloud"].waitForExistence(timeout: 5))
+        }
+    }
+
+    @MainActor
     private func enterReviewAccount(_ account: XCUIElement) -> Bool {
         if let text = account.value as? String, text != account.placeholderValue, !text.isEmpty {
             account.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
@@ -208,11 +260,8 @@ final class FiveEggsUITests: XCTestCase {
         badge.tap()
         XCTAssertTrue(app.navigationBars["演示说明"].waitForExistence(timeout: 5))
         app.buttons["关闭"].tap()
-        app.buttons["设置"].tap()
-        let cloudSettings = app.buttons["iCloud 同步"]
-        for _ in 0..<3 where !cloudSettings.isHittable { app.swipeUp() }
-        XCTAssertTrue(cloudSettings.isHittable)
-        cloudSettings.tap()
+        openPrivacySettings(app)
+        app.buttons["privacy.keychain"].tap()
         let passkey = app.switches["通行密钥"]
         let otp = app.switches["安全令牌（OTP）"]
         XCTAssertTrue(passkey.waitForExistence(timeout: 5))
@@ -220,10 +269,21 @@ final class FiveEggsUITests: XCTestCase {
         passkey.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         XCTAssertEqual(passkey.value as? String, "0")
         XCTAssertEqual(otp.value as? String, "1")
+        app.navigationBars["iCloud 钥匙串"].buttons.firstMatch.tap()
+        app.buttons["privacy.cloud"].tap()
         app.switches["打开 iCloud 同步"].coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         XCTAssertTrue(app.switches["学校课表与教学日历"].exists)
         XCTAssertTrue(app.switches["自定义课程"].exists)
-        if !passkey.exists { app.swipeUp() }
+        let history = app.switches["cloud.meterHistory"]
+        if !history.isHittable { app.swipeUp() }
+        XCTAssertEqual(history.value as? String, "0")
+        history.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        app.navigationBars["iCloud 同步"].buttons.firstMatch.tap()
+        app.buttons["privacy.meter"].tap()
+        XCTAssertEqual(history.value as? String, "1")
+        app.navigationBars["宿舍用电记录与提醒"].buttons.firstMatch.tap()
+        app.buttons["privacy.keychain"].tap()
+        XCTAssertTrue(passkey.waitForExistence(timeout: 5))
         XCTAssertEqual(passkey.value as? String, "0")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "演示 iCloud 同步与钥匙串"
@@ -580,9 +640,9 @@ final class FiveEggsUITests: XCTestCase {
         app.buttons["工具"].tap()
         XCTAssertTrue(app.buttons["tools.weLearn"].waitForExistence(timeout: 5))
         app.buttons["我"].tap()
-        let cloud = app.buttons["iCloud 同步"]
-        for _ in 0..<3 where !cloud.isHittable { app.swipeUp() }
-        cloud.tap()
+        app.navigationBars["设置"].buttons.firstMatch.tap()
+        openPrivacySettings(app)
+        app.buttons["privacy.keychain"].tap()
         let learning = app.switches["review.learningSync"]
         XCTAssertTrue(learning.waitForExistence(timeout: 5))
         if !learning.isHittable { app.swipeUp() }
@@ -754,7 +814,7 @@ final class FiveEggsUITests: XCTestCase {
         if !entry.isHittable { app.swipeUp() }
         entry.tap()
         XCTAssertTrue(app.navigationBars["饮水洗衣"].waitForExistence(timeout: 5))
-        let scan = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "扫码")).firstMatch
+        let scan = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "扫码用机")).firstMatch
         XCTAssertTrue(scan.waitForExistence(timeout: 5))
         // Stop before opening a camera, signing in to another service or placing an order.
         let page = XCTAttachment(screenshot: app.screenshot())

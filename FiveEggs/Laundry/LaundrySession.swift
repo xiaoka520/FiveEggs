@@ -166,6 +166,20 @@ final class LaundrySession {
 
     private(set) var closed = false
     private let pangguaiStore: LaundryCredentialStore<LaundryCredential>
+    #if os(iOS)
+    private let life798Store: LaundryCredentialStore<Life798Credential>
+    private(set) var life798Credential: Life798Credential?
+    let life798 = Life798Client()
+    var life798Pending: Life798Device?
+    var life798Busy = false
+
+    func setLife798Credential(_ token: Life798Credential?) throws {
+        guard !closed else { throw CancellationError() }
+        try life798Store.write(token, modifiedAt: .now)
+        if life798Credential != token { life798Pending = nil }
+        life798Credential = token
+    }
+    #endif
     private let ujingStore: LaundryCredentialStore<UJingCredential>
     private(set) var ujingCredential: UJingCredential? {
         didSet {
@@ -211,6 +225,9 @@ final class LaundrySession {
         self.onCredentialChange = onCredentialChange
         pangguaiStore = .init(storage: storage, name: "laundryCredentialState.v1",
                               identity: "fiveeggs.laundry.credential", legacy: ("encryptedLaundryCredential", \.lastVerifiedAt))
+        #if os(iOS)
+        life798Store = .init(storage: storage, name: "life798CredentialState.v1", identity: "fiveeggs.life798.credential")
+        #endif
         ujingStore = .init(storage: storage, name: "ujingCredentialState.v1", identity: "fiveeggs.ujing.credential")
     }
 
@@ -224,6 +241,8 @@ final class LaundrySession {
         credential = nil
         ujingCredential = nil
         #if os(iOS)
+        life798Credential = nil
+        life798Pending = nil
         if !preservingActivities { LaundryLiveActivities.dismissOwned(by: storage) }
         #endif
         trackedOrderIDs = []
@@ -234,6 +253,10 @@ final class LaundrySession {
 
     func restore() {
         guard !closed else { return }
+        #if os(iOS)
+        do { life798Credential = try life798Store.read()?.credential }
+        catch { logger.error("Could not restore Life798 credential") }
+        #endif
         do {
             if let state = try ujingStore.read(),
                state.modifiedAt != ujingModifiedAt || (state.credential == nil) != (ujingCredential == nil) {

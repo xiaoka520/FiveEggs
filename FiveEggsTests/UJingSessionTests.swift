@@ -119,12 +119,14 @@ struct UJingSessionTests {
         a.rememberProvider(.ujing)
         #expect(b.lastProvider == .pangguai)
         #if os(iOS)
+        try a.setLife798Credential(Life798Credential(token: "water-a"))
         #expect(!b.storage.ownsActivity(a.storage.activityOwnerID))
         #endif
         b.restore()
         #expect(b.credential == nil && b.ujingCredential == nil)
         #expect(b.preferences.shop == nil && b.ujingPreferences.savedWashers.isEmpty)
         #if os(iOS)
+        #expect(b.life798Credential == nil)
         #endif
         // Moving encrypted bytes to a different key must not transfer the login.
         let key = "ujingCredentialState.v1"
@@ -150,6 +152,7 @@ struct UJingSessionTests {
         #expect(reopened.ujingPreferences.savedWashers.count == 1)
         #expect(reopened.lastProvider == .ujing)
         #if os(iOS)
+        #expect(reopened.life798Credential == (try Life798Credential(token: "water-a")))
         #expect(reopened.storage.ownsActivity(a.storage.activityOwnerID))
         #endif
     }

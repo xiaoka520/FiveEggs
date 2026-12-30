@@ -21,16 +21,17 @@ struct LaundryTool: View {
     @State private var message: String?
 
     private var provider: Provider {
-        // 手动切换优先，允许进入未登录的平台。扫码快捷方式仍走胖乖。
+        // 手动选择优先，快捷方式默认从通用扫码入口进入。
         if let manualProvider { return manualProvider }
-        if previewDevice != nil || opensScannerOnAppearance { return .pangguai }
+        if previewDevice != nil { return .pangguai }
+        if opensScannerOnAppearance && session.credential != nil { return .pangguai }
         return session.lastProvider.preferred(pangguaiSignedIn: session.credential != nil,
                                       ujingSignedIn: session.ujingCredential != nil)
     }
 
-    private var preferences: LaundryPreferences { session.preferences }
-
-    private var activePreferences: LaundryPreferences { provider == .ujing ? session.ujingPreferences : session.preferences }
+    private var activePreferences: LaundryPreferences {
+        provider == .ujing ? session.ujingPreferences : session.preferences
+    }
 
     @ViewBuilder private var sections: some View {
         let signedIn = provider == .ujing ? session.ujingCredential != nil : session.credential != nil
@@ -39,50 +40,23 @@ struct LaundryTool: View {
                 LaundryLoginButton(provider: provider) { showsSignIn = true }
             }
         }
-        if provider == .ujing {
-            if session.ujingCredential != nil {
-                #if os(iOS)
-                Section {
-                    NavigationLink {
-                        UJingCheckoutView(session: session, service: ujing, version: session.ujingModifiedAt)
-                            .id(session.ujingModifiedAt)
-                    } label: {
-                        scanLabel
-                    }
-                }
-                #endif
-                if !session.ujingRunning.isEmpty {
-                    Section("正在洗衣") {
-                        ForEach(session.ujingRunning) { order in
-                            LaundryRunningCard(source: .ujing(order), session: session) { message = $0 }
-                        }
-                    }
-                }
-                if !session.ujingPreferences.savedWashers.isEmpty {
-                    UJingSavedDevices(preferences: session.ujingPreferences)
-                }
-                if let selection = session.ujingPreferences.shop {
-                    UJingRooms(service: ujing, session: session, refresh: refreshCount, selection: selection,
-                               changeBuilding: { showsPicker = true })
-                        .id(selection.id)
-                        .id(session.ujingModifiedAt)
-                } else {
-                    Section { LaundryChooseShopPrompt(isUJing: true) { showsPicker = true } }
-                }
-                Section("物联网设备账户") {
-                    if session.ujingOrderError {
-                        Label("订单获取失败，下拉即可重试", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
-                    }
-                    NavigationLink {
-                        UJingOrders(service: ujing, session: session, version: session.ujingModifiedAt)
-                    } label: {
-                        Label("历史订单", systemImage: "clock.arrow.circlepath")
-                    }
-                }
+        #if os(iOS)
+        scanSection
+        #else
+        if previewDevice != nil || signedIn { scanSection }
+        #endif
+        if previewDevice != nil {
+            Section("我的洗衣房") {
+                Label("黄家湖 学生公寓洗衣房", systemImage: "building.2")
+                Text("空闲 4 台，共 8 台").foregroundStyle(.secondary)
             }
         } else {
-            pangguaiSections
+            if signedIn { runningSection }
+            if signedIn || provider == .pangguai { roomSections }
+            if signedIn {
+                if provider == .ujing && !activePreferences.savedWashers.isEmpty { UJingSavedDevices(preferences: session.ujingPreferences) }
+                historySection
+            }
         }
         if previewDevice == nil {
             Section {
@@ -102,18 +76,6 @@ struct LaundryTool: View {
         }
     }
 
-    @ViewBuilder private var pangguaiSections: some View {
-        if previewDevice != nil || session.credential != nil { scanSection }
-        if previewDevice != nil {
-            Section("我的洗衣房") {
-                Label("黄家湖 学生公寓洗衣房", systemImage: "building.2")
-                Text("空闲 4 台，共 8 台").foregroundStyle(.secondary)
-            }
-        } else {
-            liveSections
-        }
-    }
-
     var body: some View {
         FiveEggsGroupedPage { sections }
         .navigationTitle("饮水洗衣")
@@ -122,7 +84,7 @@ struct LaundryTool: View {
             session.rememberProvider(current)
         }
         .navigationDestination(isPresented: $showsScanner) {
-            LaundryScanView(session: session)
+            scannerDestination
         }
         .toolbar {
             #if os(macOS)
@@ -156,12 +118,16 @@ struct LaundryTool: View {
             if opensScannerOnAppearance {
                 guard !handledScanShortcut else { return }
                 handledScanShortcut = true
-                if session.credential != nil {
+                #if os(iOS)
+                showsScanner = true
+                #else
+                if session.credential != nil || session.ujingCredential != nil {
                     showsScanner = true
                 } else {
                     opensScannerAfterSignIn = true
                     showsSignIn = true
                 }
+                #endif
             }
         }
         .refreshable { await refresh() }
@@ -176,7 +142,7 @@ struct LaundryTool: View {
                             .id(session.ujingModifiedAt)
                     }
                 } else {
-                    PangguaiShopChoices(preferences: preferences)
+                    PangguaiShopChoices(preferences: session.preferences)
                 }
             }
         }
@@ -186,7 +152,7 @@ struct LaundryTool: View {
         .sheet(isPresented: $showsSignIn, onDismiss: {
             guard opensScannerAfterSignIn else { return }
             opensScannerAfterSignIn = false
-            showsScanner = session.credential != nil
+            showsScanner = provider == .ujing ? session.ujingCredential != nil : session.credential != nil
         }) {
             if provider == .ujing {
                 LaundrySignInSheet(target: .ujing(ujing) { credential in
@@ -204,18 +170,19 @@ struct LaundryTool: View {
         }
     }
 
-    @ViewBuilder private var liveSections: some View {
-        if session.credential != nil {
-            runningSection
-        }
-        if let selection = preferences.shop {
-            LaundryRoomContent(selection: selection, refresh: refreshCount, preferences: preferences)
-        } else {
-            Section {
-                LaundryChooseShopPrompt { showsPicker = true }
+    @ViewBuilder private var roomSections: some View {
+        if let selection = activePreferences.shop {
+            if provider == .ujing {
+                UJingRooms(service: ujing, session: session, refresh: refreshCount, selection: selection,
+                           changeBuilding: { showsPicker = true })
+                    .id(selection.id)
+                    .id(session.ujingModifiedAt)
+            } else {
+                LaundryRoomContent(selection: selection, refresh: refreshCount, preferences: activePreferences)
             }
+        } else {
+            Section { LaundryChooseShopPrompt(isUJing: provider == .ujing) { showsPicker = true } }
         }
-        accountSection
     }
 
     private func refresh() async {
@@ -224,24 +191,38 @@ struct LaundryTool: View {
         else { await session.refreshUJingRunning() }
     }
 
-    private var scanSection: some View {
+    @ViewBuilder private var scanSection: some View {
+        #if !os(iOS)
+        if provider == .pangguai { scanLink }
+        #else
+        scanLink
+        #endif
+    }
+
+    private var scanLink: some View {
         Section {
-            if let previewDevice {
-                NavigationLink {
+            NavigationLink {
+                if let previewDevice {
                     LaundryScanView(example: previewDevice)
-                } label: { scanLabel }
-            } else {
-                NavigationLink {
-                    LaundryScanView(session: session)
-                } label: { scanLabel }
-            }
+                } else {
+                    scannerDestination
+                }
+            } label: { scanLabel }
         }
+    }
+
+    @ViewBuilder private var scannerDestination: some View {
+        #if os(iOS)
+        LaundryScanner(session: session, service: ujing, provider: provider) { manualProvider = $0 }
+        #else
+        LaundryScanView(session: session)
+        #endif
     }
 
     private var scanLabel: some View {
         Label {
             VStack(alignment: .leading, spacing: 3) {
-                Text(provider == .ujing ? "扫码洗衣" : "扫码用机").font(.headline)
+                Text("扫码用机").font(.headline)
                 Text(scanCaption).font(.caption).foregroundStyle(.secondary)
             }
         } icon: {
@@ -251,50 +232,142 @@ struct LaundryTool: View {
     }
 
     private var scanCaption: LocalizedStringKey {
-        if provider == .ujing { return "扫码查看洗衣模式，识别成功后自动保存设备" }
+
         #if os(macOS)
         return "导入设备二维码，查看价格与订单"
         #else
-        return "查看设备、标价与热水结算"
+        return "识别洗衣机、饮水机和热水设备"
         #endif
     }
 
     @ViewBuilder private var runningSection: some View {
-        if let running = session.running, !running.isEmpty {
+        let isUJing = provider == .ujing
+        let hasOrders = isUJing ? !session.ujingRunning.isEmpty : session.running?.isEmpty == false
+        let failed = isUJing ? session.ujingOrderError : session.orderError
+        if hasOrders || failed {
             Section("正在洗衣") {
-                ForEach(running, id: \.order.id) { snapshot in
-                    LaundryRunningCard(source: .pangguai(snapshot), session: session) { message = $0 }
+                if isUJing {
+                    ForEach(session.ujingRunning) { order in
+                        LaundryRunningCard(source: .ujing(order), session: session) { message = $0 }
+                    }
+                } else if let running = session.running {
+                    ForEach(running, id: \.order.id) { snapshot in
+                        LaundryRunningCard(source: .pangguai(snapshot), session: session) { message = $0 }
+                    }
                 }
-            }
-        } else if session.orderError {
-            Section("正在洗衣") {
-                Label("订单获取失败，下拉即可重试", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
+                if failed {
+                    Label("订单获取失败，下拉即可重试", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
 
-    @ViewBuilder private var accountSection: some View {
-        if session.credential != nil {
-            Section("物联网设备账户") {
-                NavigationLink {
+    private var historySection: some View {
+        Section("物联网设备账户") {
+            NavigationLink {
+                if provider == .ujing {
+                    UJingOrders(service: ujing, session: session, version: session.ujingModifiedAt)
+                } else {
                     LaundryOrders(session: session)
-                } label: {
-                    Label {
-                        Text("历史订单")
-                    } icon: {
-                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.tint)
-                    }
+                }
+            } label: {
+                Label {
+                    Text("历史订单")
+                } icon: {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.tint)
                 }
             }
         }
     }
 }
 
+#if os(iOS)
+private struct LaundryScanner: View {
+    let session: LaundrySession
+    let service: UJingDiscovery
+    let provider: LaundryPreferences.Provider
+    let onWasherResolved: (LaundryPreferences.Provider) -> Void
+    @State private var scannedProvider: LaundryPreferences.Provider?
+    @State private var pendingPangguai: LaundryQRCode?
+    @State private var pendingCode: String?
+    @State private var needsLogin = false
+
+    var body: some View {
+        Group {
+            if (scannedProvider ?? provider) == .ujing, session.ujingCredential != nil {
+                UJingCheckoutView(session: session, service: service, version: session.ujingModifiedAt,
+                                  initialCode: pendingCode, onWasherResolved: { onWasherResolved(.ujing) },
+                                  onPangguai: { code in
+                                      pendingPangguai = code
+                                      scannedProvider = .pangguai
+                                  })
+                    .id(session.ujingModifiedAt)
+                    .onAppear { pendingCode = nil }
+            } else {
+                LaundryScanView(session: session, initialCode: pendingPangguai,
+                                onWasherResolved: { onWasherResolved(.pangguai) }) { code in
+                    pendingCode = code
+                    if session.ujingCredential != nil { scannedProvider = .ujing }
+                    else { needsLogin = true }
+                }
+                .onAppear { pendingPangguai = nil }
+            }
+        }
+        .sheet(isPresented: $needsLogin, onDismiss: {
+            if session.ujingCredential == nil { pendingCode = nil }
+        }) {
+            LaundrySignInSheet(target: .ujing(service) { credential in
+                try session.setUJingCredential(credential)
+                needsLogin = false
+                scannedProvider = .ujing
+            })
+        }
+    }
+}
+#endif
+
 private struct LaundryServiceSettings: View {
     let session: LaundrySession
     @Binding var provider: LaundryPreferences.Provider
     @Binding var ujing: UJingDiscovery
+
+    var body: some View {
+        FiveEggsGroupedPage {
+            Section("洗衣机") {
+                Picker("洗衣机", selection: $provider) {
+                    Text("胖乖生活").tag(LaundryPreferences.Provider.pangguai)
+                    Text("U净").tag(LaundryPreferences.Provider.ujing)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            Section {
+                NavigationLink {
+                    FiveEggsGroupedPage {
+                        LaundryAccountSection(session: session, provider: .pangguai, ujing: $ujing)
+                        LaundryAccountSection(session: session, provider: .ujing, ujing: $ujing)
+                        #if os(iOS)
+                        Life798Section(session: session)
+                        #endif
+                    }
+                    .navigationTitle("物联网设备账户")
+                    .fiveEggsInlineTitle()
+                } label: {
+                    Label("物联网设备账户", systemImage: "person.crop.circle")
+                }
+            }
+        }
+        .navigationTitle("账户与服务")
+        .fiveEggsInlineTitle()
+    }
+}
+
+private struct LaundryAccountSection: View {
+    let session: LaundrySession
+    let provider: LaundryPreferences.Provider
+    @Binding var ujing: UJingDiscovery
+    @State private var showsSignIn = false
     @State private var signingOut = false
     @State private var signOutFailed = false
 
@@ -303,46 +376,46 @@ private struct LaundryServiceSettings: View {
     }
 
     var body: some View {
-        FiveEggsGroupedPage {
-            Section("设备服务") {
-                Picker("设备服务", selection: $provider) {
-                    Text("胖乖生活").tag(LaundryPreferences.Provider.pangguai)
-                    Text("U净").tag(LaundryPreferences.Provider.ujing)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            Section("物联网设备账户") {
-                if signedIn {
-                    Button(provider == .ujing ? "退出 U净" : "退出胖乖生活", role: .destructive) {
-                        signingOut = true
-                        Task {
-                            defer { signingOut = false }
-                            do {
-                                switch provider {
-                                case .ujing:
-                                    try session.setUJingCredential(nil)
-                                    ujing = UJingDiscovery()
-                                case .pangguai:
-                                    try await session.signOut()
-                                }
-                            } catch {
-                                signOutFailed = true
+        Section {
+            if signedIn {
+                Button(provider == .ujing ? "退出 U净" : "退出胖乖生活", role: .destructive) {
+                    signingOut = true
+                    Task {
+                        defer { signingOut = false }
+                        do {
+                            switch provider {
+                            case .ujing:
+                                try session.setUJingCredential(nil)
+                                ujing = UJingDiscovery()
+                            case .pangguai:
+                                try await session.signOut()
                             }
+                        } catch {
+                            signOutFailed = true
                         }
                     }
-                    #if os(macOS)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.red)
-                    #endif
-                } else {
-                    Text("当前服务未登录").foregroundStyle(.secondary)
                 }
+                #if os(macOS)
+                .buttonStyle(.plain)
+                .foregroundStyle(.red)
+                #endif
+            } else {
+                Button { showsSignIn = true } label: { Text(provider.loginTitle) }
             }
+        } header: {
+            Text(provider == .ujing ? "U净" : "胖乖生活")
         }
         .disabled(signingOut)
-        .navigationTitle("账户与服务")
-        .fiveEggsInlineTitle()
+        .onChange(of: signedIn) { _, active in
+            if active { showsSignIn = false }
+        }
+        .sheet(isPresented: $showsSignIn) {
+            if provider == .ujing {
+                LaundrySignInSheet(target: .ujing(ujing) { try session.setUJingCredential($0) })
+            } else {
+                LaundrySignInSheet(target: .pangguai(session))
+            }
+        }
         .alert("退出物联网设备账户失败，请重试。", isPresented: $signOutFailed) {
             Button("好", role: .cancel) {}
         }
@@ -1702,15 +1775,43 @@ private struct LaundryChip: View {
 
 // MARK: - 登录
 
-private struct LaundrySignInSheet: View {
+struct LaundrySignInSheet: View {
     enum Target {
+        #if os(iOS)
+        case life798(LaundrySession)
+        #endif
         case pangguai(LaundrySession)
         case ujing(UJingDiscovery, (UJingCredential) throws -> Void)
     }
     let target: Target
-    private var provider: LaundryPreferences.Provider {
-        if case .ujing = target { return .ujing }
-        return .pangguai
+    private var loginTitle: LocalizedStringKey {
+        switch target {
+        case .pangguai: LaundryPreferences.Provider.pangguai.loginTitle
+        case .ujing: LaundryPreferences.Provider.ujing.loginTitle
+        #if os(iOS)
+        case .life798: "登录慧生活798"
+        #endif
+        }
+    }
+
+    private var supportsWebLogin: Bool {
+        if case .pangguai = target { return true }
+        return false
+    }
+
+    @ViewBuilder private var disclosure: some View {
+        #if os(iOS)
+        if case .life798 = target {
+            Text("手机号和验证码将发送给慧生活798。登录凭据仅在本机加密保存。")
+        } else { syncedDisclosure }
+        #else
+        syncedDisclosure
+        #endif
+    }
+
+    private var syncedDisclosure: Text {
+        let name = supportsWebLogin ? String(localized: "胖乖生活") : String(localized: "U净")
+        return Text("手机号和验证码将发送给 \(name)。登录凭据在本机加密保存，开启 iCloud 同步中的「物联网设备账户」后会加密同步。")
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -1768,12 +1869,11 @@ private struct LaundrySignInSheet: View {
                         .padding(.top, 4)
                     }
                     .textFieldStyle(.plain)
-                    let name = provider == .ujing ? String(localized: "U净") : String(localized: "胖乖生活")
-                    Text("手机号和验证码将发送给 \(name)。登录凭据在本机加密保存，开启 iCloud 同步中的「物联网设备账户」后会加密同步。")
+                    disclosure
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if provider == .pangguai {
+                    if supportsWebLogin {
                         Button("改用网页登录") { showsWebLogin = true }
                             .font(.subheadline.weight(.medium))
                             .buttonStyle(.borderless)
@@ -1791,7 +1891,7 @@ private struct LaundrySignInSheet: View {
             .scrollBounceBehavior(.basedOnSize)
             #endif
             .background(AppPaletteBackground())
-            .navigationTitle(provider.loginTitle)
+            .navigationTitle(loginTitle)
             .fiveEggsSheetTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1799,7 +1899,7 @@ private struct LaundrySignInSheet: View {
                 }
             }
             .interactiveDismissDisabled(busy)
-            .onChange(of: phone) { smsSentAt = nil }
+            .onChange(of: phone) { smsSentAt = nil; code = "" }
             .sheet(isPresented: $showsWebLogin) {
                 LaundryWebSignIn { credential in
                     guard case .pangguai(let session) = target else { return }
@@ -1807,7 +1907,7 @@ private struct LaundrySignInSheet: View {
                     showsWebLogin = false
                 }
             }
-            .alert(provider.loginTitle, isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            .alert(loginTitle, isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好", role: .cancel) { message = nil }
             } message: {
                 Text(message ?? "")
@@ -1818,6 +1918,16 @@ private struct LaundrySignInSheet: View {
         #endif
     }
 
+    private var canSend: Bool {
+        guard !busy, !trimmedPhone.isEmpty else { return false }
+        #if os(iOS)
+        if case .life798 = target {
+            return trimmedPhone.utf8.count == 11 && trimmedPhone.utf8.allSatisfy { (48...57).contains($0) }
+        }
+        #endif
+        return true
+    }
+
     private var sendCodeButton: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let wait = resendWait(at: context.date)
@@ -1826,7 +1936,7 @@ private struct LaundrySignInSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .buttonStyle(.borderless)
-                .disabled(busy || wait > 0 || trimmedPhone.isEmpty)
+                .disabled(!canSend || wait > 0)
         }
     }
 
@@ -1836,12 +1946,28 @@ private struct LaundrySignInSheet: View {
     }
 
     private func sendSMS() {
+        guard canSend, resendWait(at: .now) == 0 else { return }
         busy = true
         let number = trimmedPhone
         Task {
             defer { busy = false }
             do {
                 switch target {
+                #if os(iOS)
+                case .life798(let session):
+                    let key = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10))
+                    let data = try await session.life798.captcha(key: key)
+                    let answer: String
+                    do {
+                        answer = try await Life798CaptchaRecognizer().recognize(imageData: data)
+                    } catch is Life798CaptchaRecognitionError {
+                        message = String(localized: "验证未完成，请重新获取短信验证码。")
+                        return
+                    }
+                    try Task.checkCancellation()
+                    try await session.life798.sendSMS(phone: number, answer: answer, key: key)
+                    code = ""
+                #endif
                 case .pangguai: try await LaundryAuthService().sendSMSCode(to: number)
                 case .ujing(let service, _):
                     try await LaundryDiagnostics.ujingRequest("sms") { try await service.sendSMSCode(to: number) }
@@ -1855,7 +1981,7 @@ private struct LaundrySignInSheet: View {
             } catch LaundryAuthError.responseFailure(let reason) {
                 message = campusErrorMessage(reason)
             } catch {
-                message = provider == .ujing ? error.localizedDescription : String(localized: "验证码发送失败，请检查手机号或改用物联网设备账户网页登录")
+                message = !supportsWebLogin ? error.localizedDescription : String(localized: "验证码发送失败，请检查手机号或改用物联网设备账户网页登录")
             }
         }
     }
@@ -1868,6 +1994,13 @@ private struct LaundrySignInSheet: View {
             defer { busy = false }
             do {
                 switch target {
+                #if os(iOS)
+                case .life798(let session):
+                    let credential = try await session.life798.login(phone: number, sms: sms)
+                    try Task.checkCancellation()
+                    if session.life798Credential == nil { try session.setLife798Credential(credential) }
+                    dismiss()
+                #endif
                 case .pangguai(let session):
                     let credential = try await LaundryAuthService().login(phone: number, smsCode: sms)
                     try session.signIn(credential)
@@ -1884,7 +2017,7 @@ private struct LaundrySignInSheet: View {
             } catch LaundryAuthError.responseFailure(let reason) {
                 message = campusErrorMessage(reason)
             } catch {
-                message = provider == .ujing ? error.localizedDescription : String(localized: "登录失败，请检查验证码或改用物联网设备账户网页登录")
+                message = !supportsWebLogin ? error.localizedDescription : String(localized: "登录失败，请检查验证码或改用物联网设备账户网页登录")
             }
         }
     }

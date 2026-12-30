@@ -7,6 +7,47 @@ import WUSTFoundation
 
 @MainActor
 struct UJingScanTests {
+    @Test func washerSwitchRequiresDeviceMatch() {
+        for name in ["吹风机", "电吹风", "风筒", "烘干机", "直饮水机", "热水淋浴", "0901"] {
+            let device = LaundryScanDevice.reviewWasher(name, room: "洗衣房")
+            #expect(!device.isWasher)
+        }
+        #expect(LaundryScanDevice.reviewWasher("电吹风", room: "洗衣房").symbolName == "wind")
+        #expect(LaundryScanDevice.example.isWasher)
+    }
+
+    @Test func life798Routes() throws {
+        let link = "https://i.hnkzy.com/q/1/001234567890123"
+        let other = "https://i.ilife798.com/q/1/001234567890123"
+        let device = try #require(Life798Device(link))
+        #expect(try LaundryDeviceCode.select([link, other]) == .life798(device))
+        #expect(throws: LaundryDeviceStartError.ambiguousQRCodes) {
+            try LaundryDeviceCode.select([link, "https://h5.qiekj.com/skip?NQT=fixture"])
+        }
+        for bad in [link + "?id=2", link + "/2", link + "%26", "https://i.hnkzy.com.evil.org/q/1/12345678",
+                    "https://i.hnkzy.com/q/2/12345678", "001234567890123"] {
+            #expect(Life798Device(bad) == nil)
+        }
+        let url = try #require(Life798Device.destination(for: device))
+        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items.first { $0.name == "query" }?.value == "qrCode=" + other)
+        #expect(items.first { $0.name == "page" }?.value == "pages/index/index?isShowAd=false")
+    }
+
+    @Test func routeLaundryCodes() throws {
+        let link = "https://q.ujing.com.cn/ucqrc/index.html?cd=12345"
+        let pangguai = "https://h5.qiekj.com/skip?NQT=fixture"
+        #expect(try LaundryDeviceCode.select(["https://example.org", link, link]) == .ujing(link))
+        let code = try LaundryQRCode(scannedText: pangguai)
+        #expect(try LaundryDeviceCode.select([pangguai]) == .pangguai(code))
+        #expect(throws: LaundryDeviceStartError.ambiguousQRCodes) {
+            try LaundryDeviceCode.select([link, pangguai])
+        }
+        #expect(throws: LaundryDeviceStartError.qrCodeNotFound) {
+            try LaundryDeviceCode.select(["https://example.org"])
+        }
+    }
+
     @Test func scanImageTwiceAndRestore() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -27,7 +68,10 @@ struct UJingScanTests {
         let renderer = CIContext(options: [.useSoftwareRenderer: true])
         let image = try #require(renderer.createCGImage(label, from: frame))
         let data = try #require(UIImage(cgImage: image).pngData())
-        let code = try await UJingCheckoutView.readCode(data)
+        guard case .ujing(let code) = try await LaundryDeviceCode.read(data) else {
+            Issue.record("Expected UJing")
+            return
+        }
         #expect(code == payload)
         _ = try await checkout.scanAndRecord(code, preferences: prefs)
         var saved = try #require(prefs.savedWashers.first)

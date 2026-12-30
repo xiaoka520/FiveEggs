@@ -102,7 +102,7 @@ struct CampusToolsView: View {
                             Text("如果尚未登录，请前往设置中的「学习平台」。")
                         } actions: {
                             NavigationLink("学习平台设置") {
-                                SettingView(theme: $theme, cache: campus?.cache,
+                                SettingView(theme: $theme,
                                             studentID: campus?.cache.studentID, learningCampus: campus)
                                     .fiveEggsInlineTitle()
                             }

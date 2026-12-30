@@ -246,10 +246,14 @@ private struct CreditGoalTile: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let goal: CreditGoal
 
+    private var showsFullRing: Bool {
+        goal.isDone || (goal.required == 0 && (goal.earned ?? 0) > 0)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            AcademicRing(progress: goal.ratio ?? 0, lineWidth: 5, tint: goal.isDone ? .green : .accentColor) {
-                if goal.isDone {
+            AcademicRing(progress: showsFullRing ? 1 : (goal.ratio ?? 0), lineWidth: 5, tint: showsFullRing ? .green : .accentColor) {
+                if showsFullRing {
                     Image(systemName: "checkmark")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.green)

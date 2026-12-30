@@ -13,6 +13,45 @@ import Vision
 import VisionKit
 #endif
 
+enum WaterUsagePolling {
+    static let drinkingWater: Duration = .seconds(1)
+    static let shower: Duration = .seconds(3)
+
+    @MainActor static func run(every interval: Duration, _ update: () async -> Bool) async {
+        while !Task.isCancelled {
+            let next = ContinuousClock.now.advanced(by: interval)
+            guard await update() else { return }
+            do { try await Task.sleep(until: next, clock: .continuous) }
+            catch { return }
+        }
+    }
+}
+
+#if os(iOS)
+@MainActor @Observable
+final class WaterBackgroundTime {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    var granted: Bool { identifier != .invalid }
+
+    func update(needed: Bool) {
+        guard needed else { end(); return }
+        guard !granted else { return }
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "Finish water settlement") { [weak self] in
+            LaundryDiagnostics.record("water background time expired")
+            self?.end()
+        }
+        LaundryDiagnostics.record("water background time granted=\(granted)")
+    }
+
+    func end() {
+        guard granted else { return }
+        let current = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(current)
+    }
+}
+#endif
+
 struct LaundryScanDevice {
     struct Mode: Identifiable {
         let id: String
@@ -21,7 +60,8 @@ struct LaundryScanDevice {
         let price: String
     }
 
-    let isShower: Bool
+    private let showerCategory: Bool
+    var isShower: Bool { showerCategory && !isHairDryer }
     let remoteEndGoodsID: String?
     let goodsID: String?
     let name: String
@@ -39,17 +79,26 @@ struct LaundryScanDevice {
         return symbolName == "washer" ? "洗衣模式" : "设备模式"
     }
 
+    private var isHairDryer: Bool {
+        [categoryName, name].compactMap { $0 }.contains { $0.contains("吹风") || $0.contains("风筒") }
+    }
+
     var symbolName: String {
-        for label in [categoryName, name, location].compactMap({ $0 }) {
+        let labels = [categoryName, name].compactMap { $0 }
+        if isHairDryer { return "wind" }
+        if labels.contains(where: { $0.contains("烘干") || $0.contains("干衣机") }) { return "dryer" }
+        for label in labels {
             if label.contains("直饮水") || label.contains("饮水") { return "mug" }
-            if label.contains("洗衣") { return "washer" }
+            if label.contains("洗衣机") || label == "洗衣" { return "washer" }
             if label.contains("热水") || label.contains("淋浴") { return "shower" }
         }
+        if location?.contains("饮水") == true { return "mug" }
+        if location?.contains("热水") == true { return "shower" }
         return "qrcode"
     }
 
     init(options: LaundryDeviceOptions) {
-        isShower = (options.device.categoryCode ?? options.scannedDevice.categoryCode) == "08"
+        showerCategory = (options.device.categoryCode ?? options.scannedDevice.categoryCode) == "08"
         remoteEndGoodsID = options.device.supportAppUserFinish == true ? options.device.goodsID : nil
         goodsID = options.device.goodsID
         name = options.device.name
@@ -82,7 +131,7 @@ struct LaundryScanDevice {
     }
 
     private init(name: String, location: String?, modes: [Mode]) {
-        isShower = false
+        showerCategory = false
         remoteEndGoodsID = nil
         goodsID = nil
         self.name = name
@@ -94,6 +143,12 @@ struct LaundryScanDevice {
 
 struct LaundryScanView: View {
     @Environment(\.scenePhase) private var scenePhase
+    private var onWasherResolved: (() -> Void)?
+    private var opensCamera = true
+    #if os(iOS)
+    @State private var dispenser: Life798Device?
+    #endif
+    private let onUJing: ((String) -> Void)?
     private let resolve: ((LaundryQRCode) async throws -> LaundryScanDevice)?
     private let session: LaundrySession?
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
@@ -104,15 +159,11 @@ struct LaundryScanView: View {
     @State private var washerOrderIssue: LocalizedStringKey?
     @State private var selectedMode: String?
     #if os(macOS)
+    @State private var showsPaste = AppDebug.enabled
     @State private var showsImageImporter = false
     @State private var isReceivingImage = false
-    #else
-    @State private var photo: PhotosPickerItem?
     #endif
     @State private var request: ScanRequest?
-    @State private var pastedText = ""
-    @State private var showsInput = false
-    @State private var showsCamera = false
     @State private var simulatedEnd: Date?
     @State private var simulatedSettlement = false
     @State private var simulatedActivityUnavailable = false
@@ -146,7 +197,7 @@ struct LaundryScanView: View {
 
     private var canProcessWater: Bool {
         #if os(iOS)
-        scenePhase == .active || waterBackgroundTask != .invalid
+        scenePhase == .active || waterBackground.granted
         #else
         scenePhase == .active
         #endif
@@ -155,38 +206,17 @@ struct LaundryScanView: View {
     private var shouldPollWaterUsage: Bool { needsWaterPolling && canProcessWater }
 
     #if os(iOS)
-    @State private var openPhotosAfterCamera = false
-    @State private var showsPhotos = false
-    @State private var waterBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    @State private var waterBackground = WaterBackgroundTime()
 
     private var needsBackgroundTime: Bool {
         scenePhase != .active && (needsWaterPolling || waterAction != nil)
-    }
-
-    private func updateWaterBackgroundTask() {
-        guard needsBackgroundTime else {
-            endWaterBackgroundTask()
-            return
-        }
-        guard waterBackgroundTask == .invalid else { return }
-        waterBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish water settlement") {
-            LaundryDiagnostics.record("water background time expired")
-            endWaterBackgroundTask()
-        }
-        LaundryDiagnostics.record("water background time granted=\(waterBackgroundTask != .invalid)")
-    }
-
-    private func endWaterBackgroundTask() {
-        guard waterBackgroundTask != .invalid else { return }
-        let identifier = waterBackgroundTask
-        waterBackgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(identifier)
     }
     #endif
 
     private struct ScanRequest: Identifiable {
         enum Source {
             case text(String)
+            case pangguai(LaundryQRCode)
             #if os(macOS)
             case file(URL)
             #else
@@ -197,16 +227,21 @@ struct LaundryScanView: View {
         let source: Source
     }
 
-    init(session: LaundrySession) {
+    init(session: LaundrySession, initialCode: LaundryQRCode? = nil,
+         onWasherResolved: (() -> Void)? = nil, onUJing: ((String) -> Void)? = nil) {
+        self.onWasherResolved = onWasherResolved
+        if let initialCode {
+            opensCamera = false
+            _request = State(initialValue: ScanRequest(source: .pangguai(initialCode)))
+        }
+        self.onUJing = onUJing
         self.session = session
         resolve = session.scanDevice
         isExample = false
-        #if os(iOS)
-        _showsCamera = State(initialValue: true)
-        #endif
     }
 
     init(example: LaundryScanDevice) {
+        onUJing = nil
         session = nil
         resolve = nil
         isExample = true
@@ -254,12 +289,19 @@ struct LaundryScanView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            #if os(iOS)
+            if let dispenser, let session { Life798Section(session: session, device: dispenser) }
+            #endif
             if let device { deviceSections(device) }
         }
         .navigationTitle("扫码用机")
         .onAppear { AppDebug.log("screen.open 扫码用机") }
         .fiveEggsInlineTitle()
         #if os(macOS)
+        .task {
+            await AppDebug.waitForVerification()
+            showsPaste = AppDebug.enabled
+        }
         .fileImporter(isPresented: $showsImageImporter, allowedContentTypes: [.image]) { result in
             switch result {
             case .success(let url): begin(.file(url))
@@ -272,24 +314,9 @@ struct LaundryScanView: View {
             begin(.file(url))
             return true
         } isTargeted: { isReceivingImage = $0 }
-        #else
-        .onChange(of: photo) { _, next in
-            guard let next else { return }
-            begin(.photo(next))
-            photo = nil
-        }
         #endif
         .task(id: request?.id) {
             if let request { await inspect(request) }
-        }
-        .alert("粘贴设备二维码", isPresented: $showsInput) {
-            TextField("二维码完整内容", text: $pastedText)
-            Button("查询") {
-                begin(.text(pastedText))
-                pastedText = ""
-            }
-            .disabled(pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("取消", role: .cancel) { pastedText = "" }
         }
         .task(id: unlockTaskID) {
             if let unlockTaskID { await unlockWaterDevice(taskID: unlockTaskID) }
@@ -298,8 +325,8 @@ struct LaundryScanView: View {
             if let waterAction { await createWaterOrder(action: waterAction) }
         }
         #if os(iOS)
-        .onChange(of: needsBackgroundTime, initial: true) { updateWaterBackgroundTask() }
-        .onDisappear { endWaterBackgroundTask() }
+        .onChange(of: needsBackgroundTime, initial: true) { waterBackground.update(needed: needsBackgroundTime) }
+        .onDisappear { waterBackground.end() }
         #endif
         // Restart immediately when returning from background polling.
         .task(id: shouldPollWaterUsage ? scenePhase == .active : nil) {
@@ -316,27 +343,6 @@ struct LaundryScanView: View {
         .task(id: createsWasherOrder) {
             if createsWasherOrder { await createWasherOrder() }
         }
-        #if os(iOS)
-        .photosPicker(isPresented: $showsPhotos, selection: $photo, matching: .images)
-        .sheet(isPresented: $showsCamera, onDismiss: {
-            if openPhotosAfterCamera {
-                openPhotosAfterCamera = false
-                showsPhotos = true
-            }
-        }) {
-            LaundryCameraSheet(close: { showsCamera = false }, choosePhoto: {
-                openPhotosAfterCamera = true
-                showsCamera = false
-            }) { result in
-                guard showsCamera else { return }
-                showsCamera = false
-                switch result {
-                case .success(let text): begin(.text(text))
-                case .failure: issue = "相机暂不可用，请从相册选图或粘贴二维码。"
-                }
-            }
-        }
-        #endif
     }
 
     @ViewBuilder private var scanActions: some View {
@@ -352,8 +358,9 @@ struct LaundryScanView: View {
                     Button("选取图片…", systemImage: "folder") { showsImageImporter = true }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut("o", modifiers: .command)
-                    Button("粘贴二维码文本", systemImage: "doc.on.clipboard") { showsInput = true }
-                        .buttonStyle(.bordered)
+                    if showsPaste {
+                        LaundryPasteButton { begin(.text($0)) }.buttonStyle(.bordered)
+                    }
                 }
             }
             .padding(22)
@@ -363,22 +370,8 @@ struct LaundryScanView: View {
         .listRowBackground(Color.clear)
         .disabled(scanBusy)
         #else
-        Section {
-            #if os(iOS)
-            Button {
-                Task { await openCamera() }
-            } label: {
-                Label("打开相机", systemImage: "qrcode.viewfinder").foregroundStyle(.tint)
-            }
-            #endif
-            PhotosPicker(selection: $photo, matching: .images) {
-                Label("从相册识别", systemImage: "photo.on.rectangle").foregroundStyle(.tint)
-            }
-            Button { showsInput = true } label: {
-                Label("粘贴二维码内容", systemImage: "doc.on.clipboard").foregroundStyle(.tint)
-            }
-        }
-        .disabled(scanBusy)
+        LaundryScanActions(opensCamera: opensCamera, onText: { begin(.text($0)) }, onPhoto: { begin(.photo($0)) })
+            .disabled(scanBusy)
         #endif
     }
 
@@ -390,23 +383,8 @@ struct LaundryScanView: View {
     private func deviceSections(_ device: LaundryScanDevice) -> some View {
         let checkout = device.goodsID.flatMap { session?.washerCheckout(for: $0) }
         Section {
-            HStack(spacing: 15) {
-                Image(systemName: device.symbolName)
-                    .font(.title2.weight(.medium))
-                    .foregroundStyle(.teal)
-                    .frame(width: 48, height: 48)
-                    .background(.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    deviceText(device.name).font(.headline)
-                    if let location = device.location, !location.isEmpty {
-                        deviceText(location).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(.vertical, 6)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            LaundryDeviceHeader(symbol: device.symbolName, title: deviceText(device.name),
+                                location: device.location.flatMap { $0.isEmpty ? nil : deviceText($0) })
         }
         if isExample || !(device.isShower || device.isDrinkingWater) || device.modes.count > 1 {
             Section(device.modeTitle) {
@@ -422,7 +400,6 @@ struct LaundryScanView: View {
                             simulatedSettlement = false
                         } label: {
                             modeRow(mode, selectable: true)
-                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(unlockTaskID != nil || unlockAttempted || createsWasherOrder || (device.isWasher && checkout != nil))
@@ -436,7 +413,7 @@ struct LaundryScanView: View {
         }
         if isExample || device.isWaterDevice || device.isWasher {
             Section("支付方式") {
-                if isExample { Text("校园一卡通") }
+                if isExample { LaundryCardPaymentRow.cardLabel }
                 else { LaundryCardPaymentRow().id(device.goodsID) }
             }
         }
@@ -606,22 +583,9 @@ struct LaundryScanView: View {
     }
 
     private func modeRow(_ mode: LaundryScanDevice.Mode, selectable: Bool) -> some View {
-        HStack {
-            if selectable {
-                Image(systemName: selectedMode == mode.id ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selectedMode == mode.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                deviceText(mode.name)
-                if let feature = mode.feature, !feature.isEmpty, feature != mode.name {
-                    deviceText(feature).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            Text("¥\(mode.price)").monospacedDigit()
-        }
-        .foregroundStyle(.primary)
+        LaundryModeRow(name: deviceText(mode.name), detail: mode.feature.flatMap {
+            $0.isEmpty || $0 == mode.name ? nil : deviceText($0)
+        }, price: "¥" + mode.price, selected: selectable ? selectedMode == mode.id : nil)
     }
 
     // Localize only bundled examples. Device names from the service are also used for classification.
@@ -683,7 +647,9 @@ struct LaundryScanView: View {
     private func pollWaterUsage() async {
         guard let session, let account = session.credential, let selectedMode else { return }
         let service = ShowerUnlockService()
-        while !Task.isCancelled, shouldPollWaterUsage {
+        let interval = device?.isDrinkingWater == true ? WaterUsagePolling.drinkingWater : WaterUsagePolling.shower
+        await WaterUsagePolling.run(every: interval) {
+            guard shouldPollWaterUsage else { return false }
             do {
                 let usage = try await session.authorized { credential in
                     try await service.waterUsage(skuID: selectedMode, credential: credential)
@@ -691,7 +657,7 @@ struct LaundryScanView: View {
                 try Task.checkCancellation()
                 guard shouldPollWaterUsage, self.selectedMode == selectedMode,
                       session.credential?.firstVerifiedAt == account.firstVerifiedAt,
-                      session.credential?.userID == account.userID else { return }
+                      session.credential?.userID == account.userID else { return false }
                 if usage.isActive != waterUsageActive || usage.settlementNumber != nil
                     || (usage.isEnded && waterEndState != .ended) || usage.statusCode == 6 {
                     LaundryDiagnostics.record("automatic water usage: status=\(usage.statusCode), settlement available=\(usage.settlementNumber != nil)")
@@ -700,20 +666,15 @@ struct LaundryScanView: View {
                 if let number = usage.settlementNumber {
                     waterSettlementNumber = number
                     waterAction = .createAutomatically
-                    return
+                    return false
                 }
             } catch {
                 guard !Task.isCancelled, shouldPollWaterUsage,
                       session.credential?.firstVerifiedAt == account.firstVerifiedAt,
-                      session.credential?.userID == account.userID else { return }
+                      session.credential?.userID == account.userID else { return false }
                 LaundryDiagnostics.failure("automatic water usage", error)
             }
-            guard shouldPollWaterUsage else { return }
-            do {
-                try await Task.sleep(for: .seconds(3))
-            } catch {
-                return
-            }
+            return shouldPollWaterUsage
         }
     }
 
@@ -840,6 +801,9 @@ struct LaundryScanView: View {
         officialDeviceURL = nil
         device = nil
         selectedMode = nil
+        #if os(iOS)
+        dispenser = nil
+        #endif
         request = ScanRequest(source: source)
     }
 
@@ -853,7 +817,15 @@ struct LaundryScanView: View {
         do {
             let code: LaundryQRCode
             switch input.source {
+            case .pangguai(let value): code = value
             case .text(let text):
+                #if os(iOS)
+                if let water = Life798Device(text) { dispenser = water; return }
+                if let onUJing, let link = try? UJingDiscovery.washerQRCode(from: [text]) {
+                    onUJing(link)
+                    return
+                }
+                #endif
                 code = try LaundryQRCode(scannedText: text)
             #if os(macOS)
             case .file(let url):
@@ -864,7 +836,20 @@ struct LaundryScanView: View {
                     throw LaundryDeviceStartError.invalidImage
                 }
                 try Task.checkCancellation()
+                #if os(iOS)
+                let recognized = try await LaundryDeviceCode.read(data)
+                guard request?.id == input.id, !Task.isCancelled else { return }
+                switch recognized {
+                case .life798(let water): dispenser = water; return
+                case .ujing(let link):
+                    guard let onUJing else { throw LaundryDeviceStartError.invalidQRCode }
+                    onUJing(link)
+                    return
+                case .pangguai(let value): code = value
+                }
+                #else
                 code = try await Task.detached { try LaundryQRCodeReader().read(imageData: data) }.value
+                #endif
             #endif
             }
             try Task.checkCancellation()
@@ -881,6 +866,7 @@ struct LaundryScanView: View {
                 .replacingOccurrences(of: "+", with: "%2B")
             officialDeviceURL = officialURL.url
             device = found
+            if found.isWasher { onWasherResolved?() }
             LaundryDiagnostics.record("device resolved: washer=\(found.isWasher), shower=\(found.isShower), drinking water=\(found.isDrinkingWater), remote end=\(found.remoteEndGoodsID != nil), modes=\(found.modes.count)")
             if found.isWaterDevice || found.isWasher, found.modes.count == 1 { selectedMode = found.modes.first?.id }
         } catch {
@@ -920,10 +906,159 @@ struct LaundryScanView: View {
     }
     #endif
 
+}
+
+struct LaundryDeviceHeader: View {
+    let symbol: String
+    let title: Text
+    let location: Text?
+
+    var body: some View {
+        HStack(spacing: 15) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.medium))
+                .foregroundStyle(.teal)
+                .frame(width: 48, height: 48)
+                .background(.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                title.font(.headline)
+                if let location { location.font(.subheadline).foregroundStyle(.secondary) }
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct LaundryModeRow: View {
+    let name: Text
+    let detail: Text?
+    let price: String
+    let selected: Bool?
+
+    var body: some View {
+        HStack {
+            if let selected {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                name
+                if let detail { detail.font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer()
+            Text(price).monospacedDigit()
+        }
+        .foregroundStyle(.primary)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct LaundryPasteButton: View {
+    let onText: (String) -> Void
+    @State private var isPresented = false
+    @State private var pastedText = ""
+
+    var body: some View {
+        Button { isPresented = true } label: {
+            #if os(macOS)
+            Label("粘贴二维码文本", systemImage: "doc.on.clipboard")
+            #else
+            Label("粘贴二维码内容", systemImage: "doc.on.clipboard").foregroundStyle(.tint)
+            #endif
+        }
+        .alert("粘贴设备二维码", isPresented: $isPresented) {
+            TextField("二维码完整内容", text: $pastedText)
+            Button("查询") {
+                onText(pastedText)
+                pastedText = ""
+            }
+            .disabled(pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消", role: .cancel) { pastedText = "" }
+        }
+    }
+}
+
+#if !os(macOS)
+struct LaundryScanActions: View {
+    var opensCamera = true
+    let onText: (String) -> Void
+    let onPhoto: (PhotosPickerItem) -> Void
+    @State private var showsPaste = AppDebug.enabled
+    @State private var photo: PhotosPickerItem?
     #if os(iOS)
+    @State private var showsCamera = false
+    @State private var showsPhotos = false
+    @State private var openPhotosAfterCamera = false
+    @State private var attemptedCamera = false
+    @State private var issue: LocalizedStringKey?
+    #endif
+
+    var body: some View {
+        Section {
+            #if os(iOS)
+            cameraButton
+            #endif
+            PhotosPicker(selection: $photo, matching: .images) {
+                Label("从相册识别", systemImage: "photo.on.rectangle").foregroundStyle(.tint)
+            }
+            .onChange(of: photo) { _, next in
+                guard let next else { return }
+                photo = nil
+                onPhoto(next)
+            }
+            .task {
+                await AppDebug.waitForVerification()
+                showsPaste = AppDebug.enabled
+            }
+            if showsPaste { LaundryPasteButton(onText: onText) }
+        }
+    }
+
+    #if os(iOS)
+    private var cameraButton: some View {
+        Button {
+            Task { await openCamera() }
+        } label: {
+            Label("打开相机", systemImage: "qrcode.viewfinder").foregroundStyle(.tint)
+        }
+        .task {
+            guard opensCamera, !attemptedCamera else { return }
+            attemptedCamera = true
+            await openCamera()
+        }
+        .photosPicker(isPresented: $showsPhotos, selection: $photo, matching: .images)
+        .sheet(isPresented: $showsCamera, onDismiss: {
+            if openPhotosAfterCamera {
+                openPhotosAfterCamera = false
+                showsPhotos = true
+            }
+        }) {
+            LaundryCameraSheet(close: { showsCamera = false }, choosePhoto: {
+                openPhotosAfterCamera = true
+                showsCamera = false
+            }) { result in
+                guard showsCamera else { return }
+                showsCamera = false
+                switch result {
+                case .success(let text): onText(text)
+                case .failure: issue = "相机暂不可用，请从相册选图。"
+                }
+            }
+        }
+        .alert("相机不可用", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
+            Button("好", role: .cancel) { issue = nil }
+        } message: {
+            if let issue { Text(issue) }
+        }
+    }
+
     private func openCamera() async {
         guard DataScannerViewController.isSupported else {
-            issue = "此设备无法实时扫码，请从相册选图或粘贴二维码。"
+            issue = "此设备无法实时扫码，请从相册选图。"
             return
         }
         guard await AVCaptureDevice.requestAccess(for: .video) else {
@@ -931,17 +1066,49 @@ struct LaundryScanView: View {
             return
         }
         guard DataScannerViewController.isAvailable else {
-            issue = "相机暂不可用，请从相册选图或粘贴二维码。"
+            issue = "相机暂不可用，请从相册选图。"
             return
         }
+        guard !Task.isCancelled else { return }
         issue = nil
         showsCamera = true
     }
     #endif
 }
+#endif
 
 #if os(iOS)
-struct LaundryCameraSheet: View {
+// Decode once and reject photos containing more than one supported device, even across services.
+nonisolated enum LaundryDeviceCode: Hashable, Sendable {
+    case pangguai(LaundryQRCode)
+    case ujing(String)
+    case life798(Life798Device)
+
+    static func select(_ candidates: [String]) throws -> Self {
+        var codes = Set<Self>()
+        for text in candidates {
+            if let water = Life798Device(text) {
+                codes.insert(.life798(water))
+            } else if let link = try? UJingDiscovery.washerQRCode(from: [text]) {
+                codes.insert(.ujing(link))
+            } else if let code = try? LaundryQRCode(scannedText: text) {
+                codes.insert(.pangguai(code))
+            }
+        }
+        guard let code = codes.first else { throw LaundryDeviceStartError.qrCodeNotFound }
+        guard codes.count == 1 else { throw LaundryDeviceStartError.ambiguousQRCodes }
+        return code
+    }
+
+    @concurrent static func read(_ data: Data) async throws -> Self {
+        try Task.checkCancellation()
+        let candidates = try LaundryQRCodeReader().payloads(imageData: data)
+        try Task.checkCancellation()
+        return try select(candidates)
+    }
+}
+
+private struct LaundryCameraSheet: View {
     let close: () -> Void
     let choosePhoto: () -> Void
     let finish: (Result<String, Error>) -> Void

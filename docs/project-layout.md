@@ -27,7 +27,7 @@ Xcode 工程使用**同步文件夹**（`project.xcproj` 中 `"kind": "folder"`�
 
 ## UI 设计规范
 
-新增或修改弹窗时，参照 [UI 设计规范](design-guidelines.md) 中的高度规则、公共组件和真机验收清单。
+新增服务或调整界面时，参照 [UI 设计规范](design-guidelines.md) 中的页面位置、分组顺序、组件复用、弹窗高度和真机验收规则。
 
 ## 其他 target
 

@@ -31,6 +31,7 @@ final class ReviewDemoState {
     var disconnectedPlatforms: Set<CampusTool> = []
     var cloudLearning = false
     var cloudEnabled = false
+    var cloudMeters = false
     var cloudSynced = false
     var cloudTimetable = true
     var cloudCustomCourses = true
@@ -69,6 +70,7 @@ final class ReviewDemoState {
         biometricEnabled = false
         tokenConfigured = false
         cloudEnabled = false
+        cloudMeters = false
         cloudSynced = false
         cacheDate = nil
     }

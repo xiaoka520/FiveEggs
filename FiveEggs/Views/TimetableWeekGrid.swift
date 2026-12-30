@@ -29,7 +29,6 @@ struct TimetableWeekGrid: View {
     }
 
     let meetings: [CourseMeeting]
-    let termMeetings: [CourseMeeting]
     let days: [Day]
     /// 显示的是第几周：往后翻时表头日期往上滚，往前翻时往下滚
     let week: Int
@@ -248,43 +247,36 @@ struct TimetableWeekGrid: View {
         let tint = CourseTint(name: meeting.name, order: courseOrder)
         let active = meeting.weeks.contains(week)
         let location = Self.compactLocation(meeting.location)
-        // 同一时段换教室时预留各地点所需的最大高度，防止居中的课程名随行数上下移动。
-        let rooms = Set(termMeetings.lazy.filter {
-            $0.weekday == meeting.weekday && $0.name == meeting.name &&
-            $0.sections.contains { item.rows.contains(Self.slotIndex(of: $0)) }
-        }.compactMap { Self.compactLocation($0.location) })
+        #if os(macOS)
+        let centered = true
+        #else
+        let centered = compact || UIDevice.current.userInterfaceIdiom == .pad
+        #endif
 
         return Button {
             onSelect(meeting)
         } label: {
-            VStack(alignment: compact ? .center : .leading, spacing: 8) {
+            VStack(alignment: centered ? .center : .leading, spacing: 8) {
                 Text(meeting.name)
                     .font(compact ? .system(size: compactCourseText, weight: .semibold)
                                  : gridFont(.caption, size: 12, weight: .semibold))
                     .lineLimit(compact ? 6 : 4)
                     .layoutPriority(compact ? 0 : 1)
 
-                if !rooms.isEmpty {
-                    ZStack(alignment: compact ? .center : .leading) {
-                        if rooms.count > 1 || location == nil {
-                            ForEach(rooms.sorted(), id: \.self) { room in
-                                Text(verbatim: room).hidden().accessibilityHidden(true)
-                            }
-                        }
-                        Text(verbatim: location ?? "")
-                            .contentTransition(.opacity)
-                    }
-                    .font(compact ? .system(size: scaledSmallText) : gridFont(.caption2, size: 11))
-                    .lineLimit(compact ? 4 : 3)
-                    .opacity(contrast == .increased ? 1 : 0.8)
+                if let location {
+                    Text(verbatim: location)
+                        .contentTransition(.opacity)
+                        .font(compact ? .system(size: scaledSmallText) : gridFont(.caption2, size: 11))
+                        .lineLimit(compact ? 4 : 3)
+                        .opacity(contrast == .increased ? 1 : 0.8)
                 }
             }
-            .multilineTextAlignment(compact ? .center : .leading)
+            .multilineTextAlignment(centered ? .center : .leading)
             .minimumScaleFactor(compact ? 0.75 : 0.85)
             .foregroundStyle(contrast == .increased ? Color.primary : (active ? tint.text(colorScheme) : Color.primary.opacity(0.65)))
             .padding(.horizontal, compact ? 2.5 : 4 + 8 * (textScale - 1))
             .padding(.vertical, (compact ? 6 : 5) + 6 * (textScale - 1))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .center : .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: centered ? .center : .leading)
             .background { cardBackground(tint, item: item, day: day) }
             .overlay {
                 if selected == meeting {

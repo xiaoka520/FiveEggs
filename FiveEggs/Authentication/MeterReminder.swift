@@ -1,21 +1,27 @@
 import Foundation
 import UserNotifications
 
-extension MeterSample {
-    static func reminderDate(_ samples: [Self], now: Date = .now) -> Date? {
-        guard let last = samples.last, let left = last.quantity, left > 0,
-              let rate = dailyUse(samples, now: now) else { return nil }
-        let remaining = left / rate * 86400 - now.timeIntervalSince(last.date)
-        guard remaining > 0, remaining <= 48 * 3600 else { return nil }
-        return now.addingTimeInterval(max(2, remaining - 24 * 3600))
-    }
-}
-
 struct MeterReminder {
     let id: String
     let address: String
 
     var enabled: Bool { UserDefaults.standard.bool(forKey: id) }
+
+    private var modifiedKey: String { id + ".modifiedAt" }
+    typealias Preference = CloudTimetable.Version<Bool>
+
+    var preference: Preference? {
+        if let date = UserDefaults.standard.object(forKey: modifiedKey) as? Date {
+            return Preference(value: enabled, modifiedAt: date)
+        }
+        return enabled ? Preference(value: true, modifiedAt: .distantPast) : nil
+    }
+
+    func apply(_ value: Preference) {
+        UserDefaults.standard.set(value.value, forKey: id)
+        UserDefaults.standard.set(value.modifiedAt, forKey: modifiedKey)
+        if !value.value { cancel() }
+    }
 
     private var fireDateKey: String { id + ".fireDate" }
 
@@ -25,13 +31,16 @@ struct MeterReminder {
     }
 
     func disable() {
+        UserDefaults.standard.removeObject(forKey: modifiedKey)
         UserDefaults.standard.removeObject(forKey: id)
         cancel()
     }
 
     func update(_ samples: [MeterSample]) {
         guard enabled else { return }
-        guard let date = MeterSample.reminderDate(samples) else {
+        let now = Date.now
+        let kind = MeterKind(address)
+        guard let date = MeterForecast(samples, kind: kind, now: now)?.reminderDate(now: now) else {
             cancel()
             return
         }
@@ -42,7 +51,7 @@ struct MeterReminder {
         components.calendar = MeterSample.calendar
         components.timeZone = MeterSample.calendar.timeZone
         let content = UNMutableNotificationContent()
-        let name = address.contains("空调") && !address.contains("非空调") ? "空调" : (address.contains("照明") ? "照明" : "宿舍")
+        let name = kind == .airConditioner ? "空调" : (kind == .lighting ? "照明" : "宿舍")
         content.title = "\(name)电量提醒"
         content.body = "按近期用电量估算，剩余电量可能在 24 小时内用完。建议查看最新余额，按需充值。"
         content.sound = .default

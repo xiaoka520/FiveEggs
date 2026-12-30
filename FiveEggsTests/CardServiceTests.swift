@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import FiveEggs
@@ -26,6 +27,10 @@ struct CardServiceTests {
     @Test func debitCategories() {
         let classify = CardDebitCategory.classify
         #expect(classify(-1, "消费", "学生食堂") == .food)
+        #expect(classify(-4, nil, "南园一楼22号") == .food)
+        #expect(classify(-1, "持卡人消费", "北园 2 楼") == .food)
+        #expect(classify(-1, nil, "南园超市") == .shopping)
+        #expect(classify(4, "退款", "北园三楼") == nil)
         #expect(classify(-1, "宿舍电费", "超市") == .utilities)
         #expect(classify(-1, nil, "u 净") == .laundry)
         #expect(classify(-1, nil, "校园超市") == .shopping)
@@ -34,15 +39,28 @@ struct CardServiceTests {
         #expect(classify(0, nil, "学生食堂") == nil)
     }
 
+    @Test func enrichTransactions() {
+        func row(_ id: String?, _ amount: Decimal, balance: Decimal? = nil) -> CampusCardTransaction {
+            CampusCardTransaction(merchantName: "商户", date: "2026-12-29 12:00:00", amount: amount,
+                                  balance: balance, summary: nil, createdAt: nil, transactionID: id, isDelayed: nil)
+        }
+        let trades = [row("a", -4), row("b", -4), row(nil, -4), row("c", -4), row("d", -4)]
+        let detail = row("b", -4, balance: 30)
+        let details = [row("x", -4), detail, row(nil, -4, balance: 22), row("c", 4, balance: 12),
+                       row("d", -4, balance: 13), row("d", -4, balance: 14)]
+        let merged = CardLedger.enriched(trades, with: details)
+        #expect(merged == [trades[0], detail, trades[2], trades[3], trades[4]])
+        #expect(CardLedger.enriched(trades, with: []) == trades)
+    }
+
     @Test func monthlySpending() async throws {
         let session = try await fixtureSession()
         defer { session.close() }
-        let filters = try await session.cardRequestValue { try await $0.balanceFilters() }
-        let account = try #require(filters.accounts.first)
-        let trade = try #require(filters.tradeTypes.first)
+        let types = try await session.cardRequestValue { try await $0.transactionTypes() }
+        let trade = try #require(types.first)
         func fetch(_ page: Int) async throws -> CampusCardTransactionPage {
             try await session.cardRequestValue {
-                try await $0.balanceTransactions(account: account, type: trade, page: page, pageSize: 4)
+                try await $0.transactions(type: trade, page: page, pageSize: 4)
             }
         }
         let topUps = try await CardMonthlySummary.load(tradeName: "充值", page: fetch)
@@ -54,6 +72,15 @@ struct CardServiceTests {
         #expect(spending.total == 115.50)
         #expect(spending.categories == [.utilities, .food, .shopping])
         #expect(spending.amounts[.food] == 37.50)
+        let frame = CGRect(x: 10, y: 10, width: 300, height: 200)
+        #expect(spending.category(at: CGPoint(x: 250, y: 110), in: frame) == .utilities)
+        #expect(spending.category(at: CGPoint(x: 70, y: 110), in: frame) == .food)
+        #expect(spending.category(at: CGPoint(x: 120, y: 30), in: frame) == .shopping)
+        #expect(spending.category(at: CGPoint(x: 160, y: 110), in: frame) == nil)
+        #expect(spending.category(at: CGPoint(x: 15, y: 110), in: frame) == nil)
+        #expect(spending.category(at: CGPoint(x: 277, y: 110), in: frame, tracking: true) == .utilities)
+        #expect(spending.category(at: CGPoint(x: 95, y: 110), in: frame, tracking: true) == .food)
+        #expect(spending.category(at: CGPoint(x: 160, y: 110), in: frame, tracking: true) == nil)
         let calendar = CardLedger.calendar
         let march = try #require(calendar.date(from: DateComponents(year: 2024, month: 3, day: 1)))
         let february = try #require(calendar.date(byAdding: .month, value: -1, to: march))
@@ -74,7 +101,7 @@ struct CardServiceTests {
         await #expect(throws: CampusCardError.invalidResponse) {
             try await CardMonthlySummary.load(tradeName: "全部") { page in
                 try await session.cardRequestValue {
-                    try await $0.balanceTransactions(account: account, type: trade, page: page, pageSize: 50)
+                    try await $0.transactions(type: trade, page: page, pageSize: 50)
                 }
             }
         }
@@ -82,7 +109,7 @@ struct CardServiceTests {
 
     @Test func monthlyCacheAcrossLaunchAndRollover() throws {
         let id = UUID().uuidString
-        let scope = CardMonthCache.Scope(card: id, account: "01", trade: "0", topUp: false)
+        let scope = CardMonthCache.Scope(card: id, transactionType: "0", topUp: false)
         defer { try? CardMonthCache.item(for: id).remove() }
         let calendar = CardLedger.calendar
         let december = try #require(calendar.date(from: DateComponents(year: 2026, month: 12)))
@@ -97,10 +124,18 @@ struct CardServiceTests {
         let complete = CardMonthCache(studentID: id, scope: scope)
         #expect(!complete.needsFetch(december))
         #expect(complete.needsFetch(january))
+        let item = CardMonthCache.item(for: id)
+        let data = try #require(try item.read())
+        var old = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        old[0].removeValue(forKey: "categoryVersion")
+        try item.write(JSONSerialization.data(withJSONObject: old))
+        let stale = CardMonthCache(studentID: id, scope: scope)
+        #expect(stale.summary(for: december) == summary)
+        #expect(stale.needsFetch(december))
         #expect(CardMonthCache(studentID: UUID().uuidString, scope: scope).summary(for: december) == nil)
-        for other in [CardMonthCache.Scope(card: id, account: "02", trade: "0", topUp: false),
-                      CardMonthCache.Scope(card: id, account: "01", trade: "1", topUp: true),
-                      CardMonthCache.Scope(card: "other", account: "01", trade: "0", topUp: false)] {
+        for other in [CardMonthCache.Scope(card: id, transactionType: "2", topUp: false),
+                      CardMonthCache.Scope(card: id, transactionType: "1", topUp: true),
+                      CardMonthCache.Scope(card: "other", transactionType: "0", topUp: false)] {
             #expect(CardMonthCache(studentID: id, scope: other).summary(for: december) == nil)
         }
         let session = CampusCardSession(studentID: id)
@@ -179,6 +214,16 @@ nonisolated private final class CardServiceTransport: URLProtocol, @unchecked Se
             result = #"{"user":{"idSerial":"001","balance":68,"cardStatus":1,"maxAmtCard":50,"maxAmtTotalCard":200,"qrcodeStatus":true,"maxAmtQrcode":30,"maxAmtTotalQrcode":80}}"#
         case "payConfig": result = #"{"facePayEnable":false}"#
         case "tradeListConfig": result = #"{"accTypes":[{"typeCode":"01","typeName":"校园卡","balance":68}],"tradeTypes":[{"type":0,"name":"全部"}]}"#
+        case "tradeListType": result = #"[{"type":"00","name":"全部"},{"type":"01","name":"消费"}]"#
+        case "tradeListByPage":
+            result = #"""
+            {"list":[
+              {"merchantName":"学生食堂","date":"2026-12-25","amt":"-12.50"},
+              {"merchantName":"校园超市","date":"2026-12-24","amt":"-6.00"},
+              {"merchantName":"宿舍电费","date":"2026-12-24","amt":"-20"},
+              {"merchantName":"充值","date":"2026-12-24","amt":"50.00"}
+            ],"totalCount":12}
+            """#
         case "balanceTradeList":
             result = #"""
             {"list":[

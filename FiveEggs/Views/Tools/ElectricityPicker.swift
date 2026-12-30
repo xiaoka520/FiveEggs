@@ -33,7 +33,7 @@ struct MeterSelection<Location: ElectricityChoice> {
     init(defaultPath: [Location] = [], additional: [Location]? = nil) {
         guard defaultPath.last?.isMeter == true else { return }
         paths = [defaultPath]
-        if let additional, let extra = additional.last, extra.isMeter, !contains(extra) {
+        if let additional, let extra = additional.last, extra.isMeter, number(of: extra) == nil {
             paths.append(additional)
         }
     }
@@ -42,14 +42,14 @@ struct MeterSelection<Location: ElectricityChoice> {
         if full { paths.swapAt(0, 1) }
     }
 
-    func contains(_ item: Location) -> Bool {
-        paths.contains { $0.last?.id == item.id }
+    func number(of item: Location) -> Int? {
+        paths.firstIndex { $0.last?.id == item.id }.map { $0 + 1 }
     }
 
     mutating func toggle(_ path: [Location]) {
         guard let item = path.last, item.isMeter else { return }
-        if let index = paths.firstIndex(where: { $0.last?.id == item.id }) {
-            paths.remove(at: index)
+        if let number = number(of: item) {
+            paths.remove(at: number - 1)
         } else if !full {
             paths.append(path)
         }
@@ -116,12 +116,29 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
                         .font(.subheadline.weight(.medium))
                         .buttonStyle(.borderless)
                     }
+                    HStack(alignment: .center, spacing: 12) {
+                        Text(isDemo ? "1 号为默认电表，演示操作不会修改学校绑定。" : "学校只绑定 1 号电表，2 号可通过 iCloud 同步。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        if draft.full {
+                            Button("交换顺序") {
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { draft.swap() }
+                            }
+                            .font(.subheadline)
+                            .buttonStyle(.borderless)
+                            .fixedSize()
+                            .accessibilityIdentifier("card.swap")
+                        }
+                    }
+                    .frame(minHeight: 44)
                     ForEach(draft.paths, id: \.self) { selected in
-                        if selected.dropLast().last?.id != path.last?.id, let item = selected.last {
+                        if selected.dropLast().last?.id != path.last?.id, let item = selected.last,
+                           let number = draft.number(of: item) {
                             Button { toggle(selected) } label: {
                                 HStack {
-                                    if item.id == draft.primary?.id { DefaultMeterBadge() }
-                                    Text(item.address).font(.subheadline)
+                                    MeterNumber(number: number)
+                                    Text(item.address).font(.subheadline).multilineTextAlignment(.leading)
                                     Spacer()
                                     Image(systemName: "xmark.circle.fill")
                                 }
@@ -130,6 +147,7 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel("移除 \(item.address)")
+                            .accessibilityValue(Text("\(number)"))
                         }
                     }
                     if !choices.isEmpty {
@@ -148,22 +166,6 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
                     } else {
                         ProgressView("正在加载房间信息").frame(maxWidth: .infinity, minHeight: 88)
                     }
-                    HStack(alignment: .center, spacing: 12) {
-                        Text(isDemo ? "第一块为默认电表，演示操作不会修改学校绑定。" : "第一块为学校默认电表，第二块可通过 iCloud 同步。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        if draft.full {
-                            Button("交换顺序") {
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { draft.swap() }
-                            }
-                            .font(.subheadline)
-                            .buttonStyle(.borderless)
-                            .fixedSize()
-                            .accessibilityIdentifier("card.swap")
-                        }
-                    }
-                    .frame(minHeight: 44)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -354,7 +356,8 @@ private struct ElectricityLevel<Location: ElectricityChoice>: View {
     }
 
     private func row(_ item: Location) -> some View {
-        let selected = draft.contains(item)
+        let number = item.isMeter ? draft.number(of: item) : nil
+        let selected = number != nil
         let unavailable = item.isMeter && !selected && draft.full
         return Button { choose(item) } label: {
             HStack(spacing: 12) {
@@ -365,15 +368,11 @@ private struct ElectricityLevel<Location: ElectricityChoice>: View {
                         .background(style.color.opacity(0.13), in: .circle)
                 }
                 Text(item.name)
-                if item.id == draft.primary?.id { DefaultMeterBadge() }
                 Spacer()
                 if !item.isMeter {
                     Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(.tertiary)
                 } else {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    MeterNumber(number: number)
                 }
             }
             .padding(.horizontal, 16)
@@ -385,8 +384,20 @@ private struct ElectricityLevel<Location: ElectricityChoice>: View {
         .disabled(unavailable)
         .opacity(unavailable ? 0.5 : 1)
         .accessibilityLabel(item.name)
-        .accessibilityValue(item.id == draft.primary?.id ? Text("默认") : Text(""))
+        .accessibilityValue(Text(number.map { String($0) } ?? ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct MeterNumber: View {
+    let number: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: number.map { "\($0).circle.fill" } ?? "circle")
+            .font(.title3)
+            .foregroundStyle(number == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.tint))
+            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
     }
 }
 

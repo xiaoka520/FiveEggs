@@ -152,7 +152,7 @@ private struct WatchTimetable: View {
                 .font(.headline)
                 .foregroundStyle(showsCourseColors ? tint.text(colorScheme) : Color.primary)
             if let location = course.location {
-                Label(location, systemImage: "mappin")
+                Text(location)
                     .font(.caption2)
                     .foregroundStyle(showsCourseColors ? tint.text(colorScheme).opacity(0.82) : Color.secondary)
             }

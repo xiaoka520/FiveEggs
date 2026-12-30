@@ -5,6 +5,10 @@ import WUSTFoundation
 struct LaundryCardPaymentRow: View {
     @Environment(CampusCardSession.self) private var card: CampusCardSession?
 
+    static var cardLabel: some View {
+        Label("校园一卡通", systemImage: "creditcard")
+    }
+
     var body: some View {
         LabeledContent {
             if let card {
@@ -12,7 +16,7 @@ struct LaundryCardPaymentRow: View {
                 Text("余额 \(amount)").rollingValue()
             }
         } label: {
-            Text("校园一卡通")
+            Self.cardLabel
         }
         .task(id: card.map(ObjectIdentifier.init)) {
             await card?.refreshPaymentBalance()

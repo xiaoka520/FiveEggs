@@ -3,28 +3,14 @@ import SwiftUI
 
 struct CloudSyncSettingsView: View {
     let sync: CloudSync
-    var studentID: String? = nil
-    var campus: CampusSession? = nil
-    @State private var renewalEnabled = false
+    let studentID: String?
     @AppStorage(CloudSync.enabledKey) private var enabled = true
-    @State private var otpSyncEnabled = false
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.modelContext) private var modelContext
-    @State private var cardEnabled = false
-    @State private var cardError: String?
-    @State private var removeCard = false
-    @State private var hasCloudCard = false
-    @State private var learningEnabled = false
-    @State private var learningFailed = false
-    @State private var removeLearning = false
-    @State private var otpSyncFailed = false
-    @State private var passkeySyncEnabled = true
-    @State private var passkeySyncFailed = false
 
     var body: some View {
         Form {
             Section {
-                Toggle("打开iCloud同步", isOn: Binding(
+                Toggle("打开 iCloud 同步", isOn: Binding(
                     get: { enabled },
                     set: { value in
                         enabled = value
@@ -54,15 +40,79 @@ struct CloudSyncSettingsView: View {
                         get: { sync.options.customExams == true },
                         set: { sync.options.customExams = $0 }
                     ))
-                    Toggle("设置", isOn: optionBinding(\.preferences))
-                    Toggle("缓存内容", isOn: optionBinding(\.caches))
-                    Toggle("物联网设备账户（胖乖生活、U净）", isOn: optionBinding(\.laundryAccount))
                 } header: {
-                    Text("同步内容")
+                    Text("课表与考试")
                 } footer: {
-                    Text("自定义考试包含考场和座位号。设置包含界面外观、主题配色、默认作息校区和实时活动开关。缓存内容包含成绩、学分、考试等页面最近一次拉取的结果。")
+                    Text("自定义考试包含考场和座位号。")
+                }
+                Section("校园生活") {
+                    if studentID != nil { MeterSyncToggle(studentID: studentID) }
+                    Toggle("物联网设备账户（胖乖生活、U净）", isOn: optionBinding(\.laundryAccount))
+                }
+                Section("应用数据") {
+                    Toggle(isOn: optionBinding(\.preferences)) {
+                        Text("设置")
+                        Text("外观、主题配色、默认作息校区和实时活动开关")
+                    }
+                    Toggle(isOn: optionBinding(\.caches)) {
+                        Text("缓存内容")
+                        Text("最近查询的成绩、学分、考试等数据")
+                    }
                 }
             }
+        }
+        .fiveEggsSettingsForm()
+        .navigationTitle("iCloud 同步")
+        .onAppear { AppDebug.log("screen.open iCloud 同步") }
+        .fiveEggsInlineTitle()
+    }
+
+    private func optionBinding(_ keyPath: WritableKeyPath<CloudSyncOptions, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { sync.options[keyPath: keyPath] },
+            set: { value in
+                var options = sync.options
+                if keyPath == \.timetable, options.customCourses == nil { options.customCourses = options.timetable }
+                options[keyPath: keyPath] = value
+                sync.options = options
+            }
+        )
+    }
+
+    private var status: LocalizedStringKey {
+        switch sync.status {
+        case .waiting: "等待同步"
+        case .syncing: "正在同步"
+        case .current: "已同步"
+        case .unavailable: "iCloud 不可用"
+        case .accountChanged: "Apple 账户已更换，请重新开启同步"
+        case .serverRejected: "iCloud 服务器拒绝请求，稍后自动重试"
+        case .laundryKeyUnavailable: "等待 iCloud 钥匙串同步物联网账户密钥"
+        case .failed: "同步失败，稍后自动重试"
+        }
+    }
+}
+
+struct KeychainSettingsView: View {
+    let sync: CloudSync
+    var studentID: String? = nil
+    var campus: CampusSession? = nil
+    @State private var renewalEnabled = false
+    @State private var otpSyncEnabled = false
+    @Environment(\.modelContext) private var modelContext
+    @State private var cardEnabled = false
+    @State private var cardError: String?
+    @State private var removeCard = false
+    @State private var hasCloudCard = false
+    @State private var learningEnabled = false
+    @State private var learningFailed = false
+    @State private var removeLearning = false
+    @State private var otpSyncFailed = false
+    @State private var passkeySyncEnabled = true
+    @State private var passkeySyncFailed = false
+
+    var body: some View {
+        Form {
             if let studentID {
                 Section {
                     Toggle("一卡通", isOn: Binding(
@@ -90,7 +140,7 @@ struct CloudSyncSettingsView: View {
                 } header: {
                     Text("一卡通")
                 } footer: {
-                    Text("通过 iCloud 钥匙串同步已保存的密码和令牌。同步手动添加的电表还需开启上方的 iCloud 同步。余额和电量不同步。关闭后保留本机和云端记录。")
+                    Text("通过 iCloud 钥匙串同步已保存的密码和令牌。同步手动添加的电表还需开启 iCloud 同步。用电记录与提醒由单独的开关控制。关闭后保留本机和云端记录。")
                 }
                 .confirmationDialog("删除此学号在 iCloud 钥匙串中的一卡通密码和令牌？", isPresented: $removeCard, titleVisibility: .visible) {
                     Button("删除", role: .destructive) {
@@ -131,7 +181,7 @@ struct CloudSyncSettingsView: View {
             } header: {
                 Text("iCloud 钥匙串")
             } footer: {
-                Text("通行密钥和安全令牌由各自开关单独控制，不受上方同步开关影响。关闭通行密钥同步后，当前账号的密钥仅在本机保存，仍可静默登录；同步记录会被移除，其他设备可能需要重新登记。旧版本登记的本机密钥需重新登记后才能同步。")
+                Text("通行密钥和安全令牌由各自开关单独控制，不受 iCloud 同步开关影响。关闭通行密钥同步后，当前账号的密钥仅在本机保存，仍可静默登录；同步记录会被移除，其他设备可能需要重新登记。旧版本登记的本机密钥需重新登记后才能同步。")
             }
             if let studentID {
                 Section {
@@ -180,8 +230,8 @@ struct CloudSyncSettingsView: View {
             if let studentID { passkeySyncEnabled = SchoolPasskey.synchronizationEnabled(studentID: studentID) }
         }
         .fiveEggsSettingsForm()
-        .navigationTitle("iCloud 同步")
-        .onAppear { AppDebug.log("screen.open iCloud 同步") }
+        .navigationTitle("iCloud 钥匙串")
+        .onAppear { AppDebug.log("screen.open iCloud 钥匙串") }
         .fiveEggsInlineTitle()
     }
 
@@ -195,29 +245,36 @@ struct CloudSyncSettingsView: View {
             if campus?.studentID == studentID { campus?.reloadLearningSync() }
         } catch { learningFailed = true }
     }
+}
 
-    private func optionBinding(_ keyPath: WritableKeyPath<CloudSyncOptions, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { sync.options[keyPath: keyPath] },
-            set: { value in
-                var options = sync.options
-                if keyPath == \.timetable, options.customCourses == nil { options.customCourses = options.timetable }
-                options[keyPath: keyPath] = value
-                sync.options = options
-            }
-        )
+struct MeterSyncToggle: View {
+    let studentID: String?
+    @Environment(CloudSync.self) private var sync: CloudSync?
+    @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
+    @AppStorage(CloudSync.enabledKey) private var cloudEnabled = true
+
+    private var enabled: Binding<Bool> {
+        Binding {
+            if let review { return review.cloudMeters }
+            guard let studentID else { return false }
+            return sync?.options.syncsHistory(for: studentID) == true
+        } set: { value in
+            if let review { review.cloudMeters = value }
+            else if let studentID { sync?.options.setHistorySync(value, for: studentID) }
+        }
     }
 
-    private var status: LocalizedStringKey {
-        switch sync.status {
-        case .waiting: "等待同步"
-        case .syncing: "正在同步"
-        case .current: "已同步"
-        case .unavailable: "iCloud 不可用"
-        case .accountChanged: "Apple 账户已更换，请重新开启同步"
-        case .serverRejected: "iCloud 服务器拒绝请求，稍后自动重试"
-        case .laundryKeyUnavailable: "等待 iCloud 钥匙串同步物联网账户密钥"
-        case .failed: "同步失败，稍后自动重试"
+    var body: some View {
+        let available = review?.cloudEnabled ?? cloudEnabled
+        Toggle(isOn: enabled) {
+            Text("同步用电记录与提醒设置")
+            if available {
+                Text("仅同步当前学号下相同电表的实测读数和提醒开关")
+            } else {
+                Text("请先在「隐私与数据」中开启 iCloud 同步。")
+            }
         }
+        .disabled(!available && !enabled.wrappedValue)
+        .accessibilityIdentifier("cloud.meterHistory")
     }
 }

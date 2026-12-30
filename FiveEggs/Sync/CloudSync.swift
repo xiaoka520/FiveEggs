@@ -10,16 +10,30 @@ nonisolated struct CloudAccount: Codable, Equatable, Sendable {
     let lastLoginAt: Date
 }
 
-/// 哪些内容走 iCloud。自定义考试需单独开启，旧版设置缺少该项时保持关闭。
+/// 自定义考试和用电记录需主动开启，旧版设置缺少这些字段时保持关闭。
 nonisolated struct CloudSyncOptions: Codable, Equatable, Sendable {
     var timetable = true
     var customCourses: Bool?
     var customExams: Bool?
+    private(set) var meterHistoryAccounts: Set<String>?
+
     var preferences = true
     var laundryAccount = true
     var caches = true
 
     static let storageKey = "cloudSyncOptions.v1"
+
+    func syncsHistory(for studentID: String) -> Bool {
+        !studentID.isEmpty && meterHistoryAccounts?.contains(CloudPayloadCrypto.recordName(studentID: studentID)) == true
+    }
+
+    mutating func setHistorySync(_ enabled: Bool, for studentID: String) {
+        guard !studentID.isEmpty else { return }
+        var accounts = meterHistoryAccounts ?? []
+        let key = CloudPayloadCrypto.recordName(studentID: studentID)
+        if enabled { accounts.insert(key) } else { accounts.remove(key) }
+        meterHistoryAccounts = accounts
+    }
 
     static func load() -> Self {
         UserDefaults.standard.data(forKey: storageKey)
@@ -585,6 +599,11 @@ final class CloudSync {
                 if let campusCard, campusCard.syncEnabled {
                     stage = "manual electricity meter"
                     try await tasks.syncCampusMeter(campusCard, studentID: localAccount.studentID, recordName: recordName)
+                    stage = "timetable"
+                }
+                if let campusCard, context.options.syncsHistory(for: localAccount.studentID) {
+                    stage = "electricity history"
+                    try await tasks.syncMeterHistory(campusCard, studentID: localAccount.studentID, recordName: recordName)
                     stage = "timetable"
                 }
                 if context.options.customExams == true, let customExams {

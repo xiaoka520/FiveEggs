@@ -280,3 +280,120 @@ extension CloudRecordStoreTests {
         #expect(local.snapshot.count == 1)
     }
 }
+
+extension CloudRecordStoreTests {
+    @Test func meterSyncOptInIsAccountScoped() throws {
+        let old = Data(#"{"timetable":true,"preferences":false,"laundryAccount":true,"caches":true}"#.utf8)
+        var options = try JSONDecoder().decode(CloudSyncOptions.self, from: old)
+        #expect(!options.syncsHistory(for: "a"))
+        options.setHistorySync(true, for: "a")
+        options = try JSONDecoder().decode(CloudSyncOptions.self, from: JSONEncoder().encode(options))
+        #expect(options.syncsHistory(for: "a"))
+        #expect(!options.syncsHistory(for: "b"))
+        #expect(!options.preferences)
+        options.setHistorySync(false, for: "a")
+        #expect(!options.syncsHistory(for: "a"))
+    }
+
+    @Test func meterDailyMergeAndEstimates() throws {
+        let now = Date(timeIntervalSince1970: 1800000000)
+        let today = MeterSample.start(daysAgo: 0, now: now)
+        let older = MeterSample(date: today.addingTimeInterval(-1), quantity: 20, balance: 99)
+        let early = MeterSample(date: today, quantity: 19, balance: 10, measuredBalance: false)
+        let late = MeterSample(date: today.addingTimeInterval(60), quantity: 18, balance: 9, measuredBalance: true)
+        let expired = MeterSample(date: MeterSample.start(daysAgo: 30, now: now), quantity: 22, balance: nil)
+        let local = CloudMeterHistory(samples: [expired, older, early], reminder: .init(value: true, modifiedAt: today))
+        let remote = CloudMeterHistory(samples: [late], reminder: .init(value: false, modifiedAt: late.date))
+        let merged = try #require(local.merging(remote, now: now))
+        #expect(merged == remote.merging(local, now: now))
+        #expect(merged == merged.merging(local, now: now))
+        #expect(merged.samples.map(\.quantity) == [20, 18])
+        #expect(merged.samples.map(\.balance) == [nil, 9])
+        #expect(local.merging(nil, now: now)?.samples.last?.balance == nil)
+        #expect(merged.reminder?.value == false)
+    }
+
+    @Test func meterHistoryIsolatesMetersAndKeepsReadingsTakenDuringSync() async throws {
+        let id = UUID().uuidString
+        let store = MemoryRecords()
+        let tasks = CloudSyncTasks(store: store, checkActive: {})
+        let session = CampusCardSession(studentID: id)
+        defer { session.close(); try? CampusCardSync(studentID: id).clearMeters() }
+        let saved = CampusMeterPreferences.item(for: id)
+        let history = MeterHistory.item(for: id)
+        func bookmark(_ field: String) throws -> MeterHistory.Bookmark {
+            try JSONDecoder().decode(MeterHistory.Bookmark.self, from:
+                Data(#"{"address":"same-address","fields":{"room":"\#(field)"}}"#.utf8))
+        }
+        let first = try bookmark("1")
+        let second = try bookmark("2")
+        let prefs = CampusMeterPreferences(account: "card", primary: first, additional: second)
+        try saved.write(JSONEncoder().encode(prefs))
+        let yesterday = MeterSample.start(daysAgo: 1)
+        func entry(_ meter: MeterHistory.Bookmark, _ quantity: Double, _ date: Date) -> MeterHistory {
+            MeterHistory(account: "card", meter: meter, samples: [.init(date: date, quantity: quantity, balance: nil)])
+        }
+        try history.write(PropertyListEncoder().encode([entry(first, 10, yesterday), entry(second, 20, yesterday)]))
+        try await tasks.syncMeterHistory(session, studentID: id, recordName: "student")
+        #expect(store.records.count == 2)
+        try history.remove()
+        store.beforeReturn = {
+            store.beforeReturn = {}
+            try history.write(PropertyListEncoder().encode([entry(first, 9, .now)]))
+        }
+        try await tasks.syncMeterHistory(session, studentID: id, recordName: "student")
+        let result = try MeterHistory.read(id)
+        #expect(result.first { $0.meter == first }?.samples.map(\.quantity) == [10, 9])
+        #expect(result.first { $0.meter == second }?.samples.map(\.quantity) == [20])
+    }
+
+    @Test func meterSyncRestoresWithoutSharingLocalIDsAndStopsOnLogout() async throws {
+        let id = UUID().uuidString
+        let store = MemoryRecords()
+        let tasks = CloudSyncTasks(store: store, checkActive: {})
+        let session = CampusCardSession(studentID: id)
+        let saved = CampusMeterPreferences.item(for: id)
+        let history = MeterHistory.item(for: id)
+        let card = CampusCardSync(studentID: id)
+        let meter = try JSONDecoder().decode(MeterHistory.Bookmark.self, from:
+            Data(#"{"address":"private-address","fields":{"room":"private-room"}}"#.utf8))
+        let preference = CampusMeterPreferences(account: "private-card", primary: meter)
+        let sample = MeterSample(date: .now, quantity: 10, balance: 25, measuredBalance: true)
+        let local = MeterHistory(account: preference.account, meter: meter, samples: [sample], reminderID: "meter." + id)
+        defer {
+            session.close()
+            local.reminder?.disable()
+            try? card.clearMeters()
+        }
+        func sync() async throws {
+            try await tasks.syncMeterHistory(session, studentID: id, recordName: "student")
+        }
+        try saved.write(JSONEncoder().encode(preference))
+        try history.write(PropertyListEncoder().encode([local]))
+        local.reminder?.apply(.init(value: true, modifiedAt: sample.date))
+        try await sync()
+        #expect(store.records.count == 1)
+        let encoded = try #require(store.records.values.first)
+        let text = String(decoding: encoded, as: UTF8.self)
+        #expect(!text.contains("private-") && !text.contains(id))
+        try history.remove()
+        try await sync()
+        let restored = try #require(try MeterHistory.read(id).first)
+        #expect(restored.samples == [sample])
+        #expect(restored.reminderID != local.reminderID)
+        #expect(restored.reminder?.enabled == true)
+        restored.reminder?.apply(.init(value: false, modifiedAt: sample.date.addingTimeInterval(1)))
+        try await sync()
+        let changed = try JSONDecoder().decode(CloudMeterHistory.self, from: try #require(store.records.values.first))
+        #expect(changed.reminder?.value == false)
+        restored.reminder?.disable()
+        try history.remove()
+        card.explicitlySignedOut = true
+        try await sync()
+        #expect(try MeterHistory.read(id).isEmpty)
+        card.explicitlySignedOut = false
+        store.beforeReturn = { session.close() }
+        await #expect(throws: CancellationError.self) { try await sync() }
+        #expect(try MeterHistory.read(id).isEmpty)
+    }
+}

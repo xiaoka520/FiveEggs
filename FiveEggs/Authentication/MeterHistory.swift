@@ -4,10 +4,12 @@ import WUSTFoundation
 import BackgroundTasks
 #endif
 
-struct MeterSample: Codable {
+nonisolated struct MeterSample: Codable, Equatable, Sendable {
     let date: Date
     let quantity: Double?
     let balance: Double?
+    // Older records may contain estimates. Only export explicitly measured balances.
+    var measuredBalance: Bool?
 
     static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -17,20 +19,6 @@ struct MeterSample: Codable {
 
     static func start(daysAgo: Int, now: Date = .now) -> Date {
         calendar.date(byAdding: .day, value: -daysAgo, to: calendar.startOfDay(for: now))!
-    }
-
-    static func dailyUse(_ samples: [Self], now: Date = .now) -> Double? {
-        let recent = samples.filter { $0.date >= start(daysAgo: 7, now: now) }
-        var hours = 0.0
-        var used = 0.0
-        for (a, b) in zip(recent, recent.dropFirst()) {
-            let duration = b.date.timeIntervalSince(a.date) / 3600
-            guard let before = a.quantity, let after = b.quantity,
-                  before >= after, duration > 0, duration <= 48 else { continue }
-            hours += duration
-            used += before - after
-        }
-        return hours >= 48 && used > 0 ? used * 24 / hours : nil
     }
 }
 
@@ -73,7 +61,8 @@ struct MeterHistory: Codable {
             $0.date >= MeterSample.start(daysAgo: 29) && $0.date < MeterSample.start(daysAgo: 0)
         } ?? []
         samples.append(MeterSample(date: .now, quantity: reading.quantity.map { NSDecimalNumber(decimal: $0).doubleValue },
-                                   balance: (reading.balance ?? reading.estimatedBalance).map { NSDecimalNumber(decimal: $0).doubleValue }))
+                                   balance: (reading.balance ?? reading.estimatedBalance).map { NSDecimalNumber(decimal: $0).doubleValue },
+                                   measuredBalance: reading.balance != nil))
         histories.removeAll { $0.meter == meter }
         let history = Self(account: saved.account, meter: meter, samples: samples,
                            reminderID: previous?.reminderID ?? "meter." + UUID().uuidString)

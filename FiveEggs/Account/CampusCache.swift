@@ -70,7 +70,11 @@ actor CampusCache {
 
     func latestWriteDate() async -> Date? {
         guard !Task.isCancelled else { return nil }
-        return storage.latestWriteDate()
+        return storage.fileSummary()?.latest
+    }
+
+    func fileSize() -> Int64? {
+        storage.fileSummary()?.bytes
     }
 
     // MARK: - 跨设备迁移
@@ -307,27 +311,24 @@ nonisolated struct CampusCacheStorage: Sendable {
         .init(revision: revision, generation: clearGeneration)
     }
 
-    func latestWriteDate() -> Date? {
+    func fileSummary() -> (latest: Date?, bytes: Int64)? {
         guard !Task.isCancelled else { return nil }
-        return scanLatestWriteDate()
-    }
-
-    private func scanLatestWriteDate() -> Date? {
-        guard !Task.isCancelled else { return nil }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
         guard let files = FileManager.default.enumerator(
             at: accountDirectory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
         ) else { return nil }
 
+        var bytes: Int64 = 0
         var latest: Date?
         for case let file as URL in files {
             guard !Task.isCancelled else { return nil }
             guard file.pathExtension == "cache",
                   let values = try? file.resourceValues(forKeys: keys),
                   values.isRegularFile == true else { continue }
+            bytes += Int64(values.fileSize ?? 0)
             latest = max(latest ?? .distantPast, values.contentModificationDate ?? .distantPast)
         }
-        return latest
+        return (latest, bytes)
     }
 
     private var metadataURL: URL { accountDirectory.appending(path: ".cache-sync-state") }

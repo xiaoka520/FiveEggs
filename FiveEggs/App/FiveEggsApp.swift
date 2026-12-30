@@ -61,7 +61,7 @@ struct FiveEggsApp: App {
         #if os(macOS)
         Settings {
             NavigationStack {
-                SettingView(theme: $theme, cache: accountRuntime.session?.campus.cache,
+                SettingView(theme: $theme,
                             studentID: accountRuntime.session?.student.studentID, learningCampus: accountRuntime.session?.campus)
             }
             .frame(minWidth: 480, idealWidth: 540, minHeight: 460, idealHeight: 560)
@@ -478,6 +478,11 @@ final class FiveEggsRuntime {
         let campus = CampusSession(studentID: student.studentID, context: context, client: client)
         campus.campusCard.onMeterChange = { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
+                cloudSync.requestSync()
+            }
+        }
+        campus.campusCard.onHistoryChange = { [cloudSync, id = student.studentID] in
+            if cloudSync.options.syncsHistory(for: id) && UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
                 cloudSync.requestSync()
             }
         }

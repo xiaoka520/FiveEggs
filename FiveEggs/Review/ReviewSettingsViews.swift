@@ -27,17 +27,33 @@ struct ReviewCloudSettingsView: View {
                 }
             } footer: { Text("此处模拟同步状态，不访问 CloudKit 或 iCloud 钥匙串。") }
             if review.cloudEnabled {
-                Section("同步内容") {
+                Section("课表与考试") {
                     Toggle("学校课表与教学日历", isOn: $review.cloudTimetable)
                     Toggle("自定义课程", isOn: $review.cloudCustomCourses)
                     Toggle("自定义考试", isOn: $review.cloudCustomExams)
-                    Toggle("设置", isOn: $review.cloudPreferences)
-                    Toggle("缓存内容", isOn: $review.cloudCaches)
+                }
+                Section("校园生活") {
+                    MeterSyncToggle(studentID: nil)
                     #if os(iOS)
                     Toggle("物联网设备账户", isOn: $review.cloudLaundry)
                     #endif
                 }
+                Section("应用数据") {
+                    Toggle("设置", isOn: $review.cloudPreferences)
+                    Toggle("缓存内容", isOn: $review.cloudCaches)
+                }
             }
+        }
+        .fiveEggsSettingsForm()
+        .navigationTitle("iCloud 同步")
+    }
+}
+
+struct ReviewKeychainSettingsView: View {
+    @Bindable var review: ReviewDemoState
+
+    var body: some View {
+        Form {
             Section("iCloud 钥匙串") {
                 Toggle("通行密钥", isOn: $review.cloudPasskey)
                 Toggle("安全令牌（OTP）", isOn: $review.cloudOTP)
@@ -49,7 +65,7 @@ struct ReviewCloudSettingsView: View {
               footer: { Text("此处模拟同步状态，不访问 CloudKit 或 iCloud 钥匙串。") }
         }
         .fiveEggsSettingsForm()
-        .navigationTitle("iCloud 同步")
+        .navigationTitle("iCloud 钥匙串")
     }
 }
 

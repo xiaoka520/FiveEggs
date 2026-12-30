@@ -878,7 +878,6 @@ struct TimetableView: View {
             } else {
                 TimetableWeekGrid(
                     meetings: displayedMeetings,
-                    termMeetings: model.visibleTimetable?.meetings ?? [],
                     days: weekDays(today: today),
                     week: model.week,
                     campus: campus,

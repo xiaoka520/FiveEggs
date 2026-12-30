@@ -47,6 +47,11 @@ enum SchoolPasskey {
         let credentialID: Data
     }
 
+    // The settings overview must not resume a pending key migration.
+    static func synchronizationPreference(studentID: String) -> Bool? {
+        try? syncState(studentID: studentID).enabled
+    }
+
     static func synchronizationEnabled(studentID: String) -> Bool {
         let state = try? syncState(studentID: studentID)
         if let state { return (try? finishMigration(state, studentID: studentID)) ?? state.enabled }

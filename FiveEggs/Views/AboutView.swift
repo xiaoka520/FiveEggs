@@ -367,12 +367,13 @@ struct LicensesView: View {
 /// 系统设置风格的彩色圆角小图标
 struct SettingsIcon: View {
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 29
+    @ScaledMetric private var side: CGFloat
 
     private let symbol: String
     private let tint: Color
 
-    init(_ symbol: String, tint: Color) {
+    init(_ symbol: String, tint: Color, size: CGFloat = 29) {
+        _side = ScaledMetric(wrappedValue: size, relativeTo: .body)
         self.symbol = symbol
         self.tint = tint
     }

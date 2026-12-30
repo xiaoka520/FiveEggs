@@ -113,7 +113,7 @@ struct MeView: View {
         SettingView(theme: $theme, studentID: "fiveeggs-review")
     }
 
-    private enum ProfilePane { case settings, logs, about }
+    private enum ProfilePane { case settings, privacy, logs, about }
     @State private var pane: ProfilePane = .settings
 
     #if os(iOS)
@@ -276,6 +276,8 @@ struct MeView: View {
             if needsPasskeySetup { passkeySetupLink }
             Divider().padding(.vertical, 8)
             paneButton(.settings) { Label("设置", systemImage: "gearshape") }
+            paneButton(.privacy) { Label("隐私与数据", systemImage: "hand.raised") }
+                .accessibilityIdentifier("profile.privacy")
             if showsLogs { paneButton(.logs) { Label("日志", systemImage: "doc.text") } }
             paneButton(.about) {
                 Label { Text("关于五颗蛋") } icon: { appIcon(size: 22) }
@@ -334,10 +336,18 @@ struct MeView: View {
         if isDemo {
             demoSettings
         } else {
-            SettingView(theme: $theme, cache: campus?.cache ?? CampusCache(studentID: student.studentID),
-                        studentID: student.studentID, learningCampus: campus)
+            SettingView(theme: $theme, studentID: student.studentID, learningCampus: campus)
                 .onDisappear(perform: refreshPasskeySetup)
         }
+    }
+
+    private var privacyPage: some View {
+        PrivacyDataView(
+            cache: isDemo ? nil : (campus?.cache ?? CampusCache(studentID: student.studentID)),
+            studentID: isDemo ? nil : student.studentID,
+            campus: isDemo ? nil : campus
+        )
+        .onDisappear(perform: refreshPasskeySetup)
     }
 
     @ViewBuilder
@@ -347,6 +357,7 @@ struct MeView: View {
             ZStack {
                 switch pane {
                 case .settings: settingsPage
+                case .privacy: privacyPage
                 case .logs: DiagnosticsMenu()
                 case .about: AboutView()
                 }
@@ -502,10 +513,19 @@ struct MeView: View {
                 }
             }
 
+            Section {
+                NavigationLink {
+                    privacyPage.fiveEggsInlineTitle()
+                } label: {
+                    Label("隐私与数据", systemImage: "hand.raised")
+                }
+                .accessibilityIdentifier("profile.privacy")
+            }
+
             if showsLogs {
                 Section {
                     NavigationLink {
-                        DiagnosticsMenu()
+                        DiagnosticsMenu().fiveEggsInlineTitle()
                     } label: {
                         Label("日志", systemImage: "doc.text")
                     }
@@ -601,10 +621,18 @@ struct MeView: View {
                         }
                     }
                 }
+                desktopMenuCard {
+                    NavigationLink {
+                        privacyPage.fiveEggsInlineTitle()
+                    } label: {
+                        desktopRow("隐私与数据", symbol: "hand.raised", trailingSymbol: "chevron.right")
+                    }
+                    .accessibilityIdentifier("profile.privacy")
+                }
                 if showsLogs {
                     desktopMenuCard {
                         NavigationLink {
-                            DiagnosticsMenu()
+                            DiagnosticsMenu().fiveEggsInlineTitle()
                         } label: {
                             desktopRow("日志", symbol: "doc.text", trailingSymbol: "chevron.right")
                         }
