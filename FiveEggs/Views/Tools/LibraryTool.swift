@@ -11,9 +11,9 @@ struct LibraryTool: View {
     var body: some View {
         FiveEggsGroupedPage {
             ToolQuery(query: true, load: { _ in
-                try await campus?.libraryRequest { try await $0.ensureLibrarySession() } ?? ReviewSamples.libraryStatistics()
+                try await campus?.readLibraryStatistics() ?? ReviewSamples.libraryStatistics()
             }, restore: { _ in
-                await campus?.cache.read(LibraryStatistics.self, key: "library.statistics", query: true)
+                await campus?.cache.toolSnapshot(LibraryStatistics.self, key: "library.statistics", query: true)
             }, store: { _, stats, token in
                 await campus?.cache.write(stats, key: "library.statistics", query: true, expected: token)
             }, cacheState: { await campus?.cache.state() }, refreshID: attempt,
@@ -123,9 +123,9 @@ private struct LibraryLoanPreview: View {
     var body: some View {
         Section {
             ToolQuery(query: true, load: { _ in
-                try await campus?.libraryRequest { try await $0.fetchLibraryCurrentLoans(page: 1, pageSize: 20) } ?? ReviewSamples.loans(1)
+                try await campus?.currentLoans(page: 1) ?? ReviewSamples.loans(1)
             }, restore: { _ in
-                await campus?.cache.read(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
+                await campus?.cache.toolSnapshot(LibraryPage<LibraryLoan>.self, key: "library.loans", query: LibraryPageQuery(page: 1))
             }, store: { _, page, token in
                 await campus?.cache.write(page, key: "library.loans", query: LibraryPageQuery(page: 1), expected: token)
             }, cacheState: { await campus?.cache.state() }, refreshID: refresh) { page in
@@ -195,10 +195,9 @@ private struct LibraryLoansPage: View {
             emptySymbol: kind == .current ? "books.vertical" : "checkmark.circle",
             cacheKey: kind == .current ? "library.loans" : "library.due-soon",
             load: { page in
-                try await campus?.libraryRequest { [kind] client in
-                    if kind == .dueSoon { return try await client.fetchLibraryOverdueSoon(page: page, pageSize: 20) }
-                    return try await client.fetchLibraryCurrentLoans(page: page, pageSize: 20)
-                } ?? ReviewSamples.loans(page)
+                guard let campus else { return try ReviewSamples.loans(page) }
+                if kind == .current { return try await campus.currentLoans(page: page) }
+                return try await campus.libraryRequest { try await $0.fetchLibraryOverdueSoon(page: page, pageSize: 20) }
             }
         ) { loan in
             LibraryLoanRow(loan: LibraryLoanInfo(title: loan.title, author: loan.author, location: loan.location,
@@ -278,11 +277,6 @@ private struct LibraryDueBadge: View {
 
 // MARK: - 分页列表
 
-private nonisolated struct LibraryPageQuery: Hashable, Encodable, Sendable {
-    let page: Int
-    var booklistID: String? = nil
-}
-
 private struct LibraryPages<Item: Codable & Hashable & Sendable, Row: View, Header: View>: View {
     let title: String
     let emptyTitle: String
@@ -345,14 +339,15 @@ private struct LibraryBooklists: View {
                 } else {
                     Section {
                         ToolRows(items: lists) { list in
-                            if let id = list.id {
+                            if let identifier = list.identifier {
+                                let id = identifier.rawValue
                                 NavigationLink {
                                     LibraryPages(title: libraryText(list.name) ?? String(localized: "书单"), emptyTitle: String(localized: "书单里还没有书"), emptySymbol: "book.closed", cacheKey: "library.booklist-books", booklistID: id, load: { page in
-                                        try await campus?.libraryRequest { try await $0.fetchLibraryBooklistBooks(id: id, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string(String(localized: "算法导论"))]])
+                                        try await campus?.libraryRequest { try await $0.fetchLibraryBooklistBooks(identifier: identifier, page: page, pageSize: 20) } ?? ReviewSamples.page(page, items: [["title": .string(String(localized: "算法导论"))]])
                                     }, row: { LibraryRecordRow(record: $0, fallbackTitle: String(localized: "图书")) }) {
                                         Section {
-                                            CachedToolQuery(key: "library.booklist-info", query: id, load: { id in
-                                                try await campus?.libraryRequest { try await $0.fetchLibraryBooklistInfo(id: id) } ?? ReviewSamples.booklist()
+                                            CachedToolQuery(key: "library.booklist-info", query: id, load: { _ in
+                                                try await campus?.libraryRequest { try await $0.fetchLibraryBooklistInfo(identifier: identifier) } ?? ReviewSamples.booklist()
                                             }) { info in
                                                 LibraryBooklistHeader(name: libraryText(info.name) ?? String(localized: "书单"), description: libraryText(info.description))
                                             }
@@ -852,13 +847,13 @@ struct LibraryLoginSheet: View {
                 verified()
             } catch is CancellationError {
                 return
-            } catch WUSTLoginClientError.studentIDMismatch {
+            } catch where WUSTOperation.login.failure(for: error).code == .accountMismatch {
                 failure = "登录的学号与当前账号不一致，未载入借阅信息。"
             } catch LibraryError.ssoFailed(let reason) {
                 failure = reason.libraryMessage
-            } catch AuthServerCredentialError.accountFrozen {
+            } catch where WUSTOperation.login.failure(for: error).code == .frozen {
                 failure = "学校账号已冻结或锁定，请按学校统一认证页面的提示处理。"
-            } catch LibraryError.authenticationRequired {
+            } catch where WUSTOperation.libraryPage.failure(for: error).code == .expired {
                 failure = "已核对学号，但图书馆未确认登录。请稍后再试。"
             } catch is LibraryError {
                 failure = "已核对学号，但暂时无法读取借阅信息。"

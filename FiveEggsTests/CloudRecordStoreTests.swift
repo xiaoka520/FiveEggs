@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import Testing
 import WUSTFoundation
@@ -21,6 +22,33 @@ private final class MemoryRecords: CloudRecordStore {
 
 @MainActor
 struct CloudRecordStoreTests {
+    @Test func batchFailureReportsUnderlyingCloudIssue() {
+        func batch(_ codes: [CKError.Code]) -> CKError {
+            let failures = Dictionary(uniqueKeysWithValues: codes.enumerated().map { (String($0.offset), CKError($0.element)) })
+            return CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: failures])
+        }
+        #expect(CloudSync.failureStatus(batch([.batchRequestFailed, .quotaExceeded])) == .quotaExceeded)
+        #expect(CloudSync.failureStatus(batch([.quotaExceeded, .notAuthenticated])) == .unavailable)
+        #expect(CloudSync.failureStatus(batch([.networkFailure])) == .offline)
+        #expect(CloudSync.failureStatus(CKError(.serverRejectedRequest)) == .serverRejected)
+        #expect(CloudSync.failureStatus(CKError(.partialFailure)) == .failed)
+    }
+
+    @Test func coalescesLocalChangesAndHonorsImmediateRequests() async throws {
+        let sync = CloudSync()
+        sync.localDataChanged()
+        sync.localDataChanged()
+        #expect(sync.requestID == 0)
+        for _ in 0..<100 where sync.requestID == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(sync.requestID == 1)
+        sync.localDataChanged()
+        sync.requestSync()
+        #expect(sync.requestID == 2)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(sync.requestID == 2)
+    }
+
+
     @Test func additionalMeterSyncDoesNotUploadDefaultOrReviveRemoval() async throws {
         let store = MemoryRecords()
         let tasks = CloudSyncTasks(store: store, checkActive: {})
@@ -159,7 +187,7 @@ struct CloudRecordStoreTests {
         let ujingDate = date.addingTimeInterval(1)
         let floorPreferences = Data([3, 4])
         var syncedFloors: Data?
-        let ujing = CloudSyncTasks.DeviceSnapshot<UJingCredential>(
+        let ujing = CloudSyncTasks.DeviceSnapshot<SmartLaundryCredential>(
             credential: nil, modifiedAt: ujingDate, preferences: floorPreferences, preferencesDate: ujingDate)
         var ujingSignOut: Date?
         try await tasks.syncLaundry(ujing, legacy: nil, owner: "owner", recordName: "test",

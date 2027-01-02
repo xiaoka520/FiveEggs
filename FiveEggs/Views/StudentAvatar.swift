@@ -6,7 +6,12 @@ import AppKit
 import UIKit
 #endif
 
-struct StudentAvatar {
+nonisolated struct StudentAvatar: Sendable {
+    @concurrent static func decode(_ data: Data) async -> StudentAvatar? {
+        guard !Task.isCancelled else { return nil }
+        return StudentAvatar(data: data)
+    }
+
     let image: CGImage
     let tones: [Color]
 

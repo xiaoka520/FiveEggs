@@ -11,7 +11,7 @@ struct LaundryTool: View {
 
     private typealias Provider = LaundryPreferences.Provider
     @State private var manualProvider: Provider?
-    @State private var ujing = UJingDiscovery()
+    @State private var ujing = SmartLaundryDiscovery()
     @State private var showsPicker = false
     @State private var showsSignIn = false
     @State private var showsScanner = false
@@ -243,8 +243,8 @@ struct LaundryTool: View {
     @ViewBuilder private var runningSection: some View {
         let isUJing = provider == .ujing
         let hasOrders = isUJing ? !session.ujingRunning.isEmpty : session.running?.isEmpty == false
-        let failed = isUJing ? session.ujingOrderError : session.orderError
-        if hasOrders || failed {
+        let failure = isUJing ? session.ujingOrderFailure : session.orderFailure
+        if hasOrders || failure != nil {
             Section("正在洗衣") {
                 if isUJing {
                     ForEach(session.ujingRunning) { order in
@@ -255,9 +255,17 @@ struct LaundryTool: View {
                         LaundryRunningCard(source: .pangguai(snapshot), session: session) { message = $0 }
                     }
                 }
-                if failed {
-                    Label("订单获取失败，下拉即可重试", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.secondary)
+                if let failure {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hasOrders ? "订单刷新失败，显示上次结果" : "订单获取失败")
+                            Text(campusErrorMessage(failure)).font(.footnote)
+                            if failure.isRetryable { Text("稍后下拉重试").font(.footnote) }
+                        }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                    .foregroundStyle(.secondary)
                 }
             }
         }
@@ -285,7 +293,7 @@ struct LaundryTool: View {
 #if os(iOS)
 private struct LaundryScanner: View {
     let session: LaundrySession
-    let service: UJingDiscovery
+    let service: SmartLaundryDiscovery
     let provider: LaundryPreferences.Provider
     let onWasherResolved: (LaundryPreferences.Provider) -> Void
     @State private var scannedProvider: LaundryPreferences.Provider?
@@ -330,7 +338,7 @@ private struct LaundryScanner: View {
 private struct LaundryServiceSettings: View {
     let session: LaundrySession
     @Binding var provider: LaundryPreferences.Provider
-    @Binding var ujing: UJingDiscovery
+    @Binding var ujing: SmartLaundryDiscovery
 
     var body: some View {
         FiveEggsGroupedPage {
@@ -366,7 +374,7 @@ private struct LaundryServiceSettings: View {
 private struct LaundryAccountSection: View {
     let session: LaundrySession
     let provider: LaundryPreferences.Provider
-    @Binding var ujing: UJingDiscovery
+    @Binding var ujing: SmartLaundryDiscovery
     @State private var showsSignIn = false
     @State private var signingOut = false
     @State private var signOutFailed = false
@@ -386,7 +394,7 @@ private struct LaundryAccountSection: View {
                             switch provider {
                             case .ujing:
                                 try session.setUJingCredential(nil)
-                                ujing = UJingDiscovery()
+                                ujing = SmartLaundryDiscovery()
                             case .pangguai:
                                 try await session.signOut()
                             }
@@ -494,15 +502,16 @@ enum LaundryDiagnostics {
         switch error {
         case is CancellationError: reason = "cancelled"
         case let error as URLError where error.code == .cancelled: reason = "cancelled"
-        case UJingError.http(let status): reason = "failed HTTP=\(status)"
-        case UJingError.rejected(let code): reason = "failed serviceCode=\(code)"
-        case UJingError.invalidInput: reason = "invalidInput"
-        case UJingError.loginRequired: reason = "loginRequired"
-        case UJingError.verificationRequired: reason = "verificationRequired"
-        case UJingError.invalidResponse: reason = "invalidResponse"
+        case SmartLaundryError.http(let status): reason = "failed HTTP=\(status)"
+        case SmartLaundryError.rejected(let code): reason = "failed serviceCode=\(code)"
+        case SmartLaundryError.invalidInput: reason = "invalidInput"
+        case SmartLaundryError.loginRequired: reason = "loginRequired"
+        case SmartLaundryError.verificationRequired: reason = "verificationRequired"
+        case SmartLaundryError.response(let failure), let failure as WUSTFailure:
+            reason = "failed code=\(failure.code.rawValue) diagnostic=\(failure.diagnosticID)"
         case let error as URLError: reason = "failed networkCode=\(error.errorCode)"
-        case let error as UJingCheckoutError: reason = "checkout.\(error)"
-        case let error as UJingBluetoothError: reason = "bluetooth.\(error)"
+        case let error as SmartLaundryCheckoutError: reason = "checkout.\(error)"
+        case let error as SmartLaundryBluetoothError: reason = "bluetooth.\(error)"
         default: reason = "failed type=\(type(of: error))"
         }
         ujingLine("\(step) \(reason)")
@@ -731,12 +740,12 @@ private struct LaundryFollowRow: View {
     }
 }
 
-private extension UJingStore {
+private extension SmartLaundryStore {
     var floorRef: LaundryMachineRef { .init(id: id, name: name) }
 }
 
 private struct UJingFollowedFloors: View {
-    let floors: [UJingStore]
+    let floors: [SmartLaundryStore]
     let preferences: LaundryPreferences
 
     var body: some View {
@@ -1201,7 +1210,7 @@ private struct LaundryBuildingHeader: View {
 }
 
 private struct UJingRooms: View {
-    let service: UJingDiscovery
+    let service: SmartLaundryDiscovery
     let session: LaundrySession
     let refresh: Int
     let selection: LaundryShopSelection?
@@ -1212,8 +1221,8 @@ private struct UJingRooms: View {
     private struct Listing: Sendable {
         let coordinate: LaundryCoordinate?
         let refresh: Int
-        let stores: [UJingStore]
-        let last: UJingStorePage
+        let stores: [SmartLaundryStore]
+        let last: SmartLaundryStorePage
     }
 
     @State private var previous: Listing?
@@ -1329,7 +1338,7 @@ private struct UJingRooms: View {
         }
     }
 
-    @ViewBuilder private func buildingSections(_ stores: [UJingStore], isNearby: Bool, page: Int) -> some View {
+    @ViewBuilder private func buildingSections(_ stores: [SmartLaundryStore], isNearby: Bool, page: Int) -> some View {
         let rooms = stores.map {
             LaundryRoomOrder(name: $0.name, distance: $0.distanceMeters, idle: $0.idleWashers, total: $0.totalWashers)
         }
@@ -1379,7 +1388,7 @@ private struct UJingRooms: View {
 }
 
 private struct UJingFloorSection: View {
-    let floors: [UJingStore]
+    let floors: [SmartLaundryStore]
     let preferences: LaundryPreferences
     @State private var selectedID: String?
 
@@ -1430,7 +1439,7 @@ private struct UJingFloorSection: View {
 }
 
 private struct UJingFloorLabel: View {
-    let store: UJingStore
+    let store: SmartLaundryStore
     let expanded: Bool?
 
     var body: some View {
@@ -1647,7 +1656,7 @@ private struct LaundryMachineGroup: Identifiable {
 private struct LaundryRunningCard: View {
     enum Source {
         case pangguai(LaundryOrderSnapshot)
-        case ujing(UJingOrder)
+        case ujing(SmartLaundryOrder)
     }
     let source: Source
 
@@ -1781,7 +1790,7 @@ struct LaundrySignInSheet: View {
         case life798(LaundrySession)
         #endif
         case pangguai(LaundrySession)
-        case ujing(UJingDiscovery, (UJingCredential) throws -> Void)
+        case ujing(SmartLaundryDiscovery, (SmartLaundryCredential) throws -> Void)
     }
     let target: Target
     private var loginTitle: LocalizedStringKey {
@@ -1959,8 +1968,8 @@ struct LaundrySignInSheet: View {
                     let data = try await session.life798.captcha(key: key)
                     let answer: String
                     do {
-                        answer = try await Life798CaptchaRecognizer().recognize(imageData: data)
-                    } catch is Life798CaptchaRecognitionError {
+                        answer = try await UtilityCaptchaRecognizer().recognize(imageData: data)
+                    } catch is UtilityCaptchaRecognitionError {
                         message = String(localized: "验证未完成，请重新获取短信验证码。")
                         return
                     }
@@ -1976,12 +1985,13 @@ struct LaundrySignInSheet: View {
                     smsSentAt = .now
                     focus = .code
                 }
-            } catch LaundryAuthError.captchaRequired {
+            } catch where WUSTOperation.deviceLogin.failure(for: error).code == .captchaRequired {
                 showsWebLogin = true
-            } catch LaundryAuthError.responseFailure(let reason) {
-                message = campusErrorMessage(reason)
+            } catch let failure as WUSTFailure {
+                message = campusErrorMessage(failure)
             } catch {
-                message = !supportsWebLogin ? error.localizedDescription : String(localized: "验证码发送失败，请检查手机号或改用物联网设备账户网页登录")
+                guard !campusReadCancelled(error) else { return }
+                message = !supportsWebLogin ? campusErrorMessage(error) : String(localized: "验证码发送失败，请检查手机号或改用物联网设备账户网页登录")
             }
         }
     }
@@ -2012,12 +2022,13 @@ struct LaundrySignInSheet: View {
                 }
                 code = ""
                 smsSentAt = nil
-            } catch LaundryAuthError.captchaRequired {
+            } catch where WUSTOperation.deviceLogin.failure(for: error).code == .captchaRequired {
                 showsWebLogin = true
-            } catch LaundryAuthError.responseFailure(let reason) {
-                message = campusErrorMessage(reason)
+            } catch let failure as WUSTFailure {
+                message = campusErrorMessage(failure)
             } catch {
-                message = !supportsWebLogin ? error.localizedDescription : String(localized: "登录失败，请检查验证码或改用物联网设备账户网页登录")
+                guard !campusReadCancelled(error) else { return }
+                message = !supportsWebLogin ? campusErrorMessage(error) : String(localized: "登录失败，请检查验证码或改用物联网设备账户网页登录")
             }
         }
     }
@@ -2134,39 +2145,67 @@ struct ToolLoginBrowser: FiveEggsPlatformBrowser {
 
 // MARK: - 历史订单
 
+struct OrderHistoryPage: Sendable {
+    struct Preview: Sendable {
+        let page: Int
+        let version: Date
+        let orders: [SmartLaundryOrder]
+        let fetched = ContinuousClock.now
+    }
+
+    let orders: [SmartLaundryOrder]
+    let hasMore: Bool?
+    let next: Preview?
+
+    static func load(_ page: Int, version: Date, candidate: Preview?,
+                     fetch: (Int, Int) async throws -> [SmartLaundryOrder]) async throws -> Self {
+        let size = 10
+        let items: [SmartLaundryOrder]
+        if !CampusSession.isManualRefresh, let candidate, candidate.page == page,
+           candidate.version == version, candidate.fetched.duration(to: .now) < .seconds(60) {
+            items = candidate.orders
+        } else {
+            items = try await fetch(page, size)
+        }
+        var nextPage: Preview?
+        var seen = Set<String>()
+        let unique = items.filter { seen.insert($0.id).inserted }
+        var more: Bool? = false
+        if items.count == size {
+            do {
+                let next = try await fetch(page + 1, size)
+                more = next.contains { !seen.contains($0.id) }
+                if more == true { nextPage = Preview(page: page + 1, version: version, orders: next) }
+            } catch where WUSTOperation.laundryLogin.failure(for: error).code == .expired {
+                throw SmartLaundryError.loginRequired
+            } catch {
+                LaundryDiagnostics.ujingFailure("historyNextPage", error)
+                try Task.checkCancellation()
+                more = nil
+            }
+        }
+        return Self(orders: unique, hasMore: more, next: nextPage)
+    }
+}
+
 private struct UJingOrders: View {
-    let service: UJingDiscovery
+    let service: SmartLaundryDiscovery
     let session: LaundrySession
     let version: Date
     @State private var page = 1
 
     @State private var retry = 0
 
-    private struct History: Sendable {
-        let orders: [UJingOrder]
-        let hasMore: Bool?
-    }
+    @State private var preview: OrderHistoryPage.Preview?
 
-    private func history(_ page: Int) async throws -> History {
-        let size = 10
+    private func history(_ page: Int) async throws -> OrderHistoryPage {
+        guard session.ujingModifiedAt == version else { throw CancellationError() }
+        let candidate = preview
+        preview = nil
         return try await session.authorizedUJing("history") { credential in
-            let items = try await service.fetchHistoryOrders(credential: credential, page: page, size: size)
-            var seen = Set<String>()
-            let unique = items.filter { seen.insert($0.id).inserted }
-            var more: Bool? = false
-            if items.count == size {
-                do {
-                    let next = try await service.fetchHistoryOrders(credential: credential, page: page + 1, size: size)
-                    more = next.contains { !seen.contains($0.id) }
-                } catch UJingError.loginRequired {
-                    throw UJingError.loginRequired
-                } catch {
-                    LaundryDiagnostics.ujingFailure("historyNextPage", error)
-                    try Task.checkCancellation()
-                    more = nil
-                }
+            try await OrderHistoryPage.load(page, version: version, candidate: candidate) { number, size in
+                try await service.fetchHistoryOrders(credential: credential, page: number, size: size)
             }
-            return History(orders: unique, hasMore: more)
         }
     }
 
@@ -2181,7 +2220,10 @@ private struct UJingOrders: View {
                                 if session.ujingCredential != nil, session.ujingModifiedAt == version {
                                     ToolQuery(query: order.id, load: { id in
                                         try await session.authorizedUJing("orderDetail") {
-                                            try await service.fetchOrderDetail(orderID: id, credential: $0)
+                                            guard let identifier = WUSTIdentifier<SmartLaundryOrder>(id) else {
+                                                throw WUSTOperation.laundryOrder.failure(for: WUSTFailureReason.format)
+                                            }
+                                            return try await service.fetchOrderDetail(identifier: identifier, credential: $0)
                                         }
                                     }) { detail in
                                         Section {
@@ -2218,7 +2260,10 @@ private struct UJingOrders: View {
                             Button("重试") { retry += 1 }
                         }
                     }
-                    ToolPageLinks(previous: page > 1 ? { page -= 1 } : nil, next: result.hasMore == true ? { page += 1 } : nil)
+                    ToolPageLinks(previous: page > 1 ? { page -= 1 } : nil, next: result.hasMore == true ? {
+                        preview = result.next
+                        page += 1
+                    } : nil)
                 }
             } else { Text("请重新登录 U净") }
         }
@@ -2239,7 +2284,10 @@ struct LaundryOrders: View {
                     NavigationLink {
                         FiveEggsGroupedPage {
                             ToolQuery(query: order.id, load: { id in try await session.authorized {
-                                try await LaundryOrderService().fetchOrderDetail(orderID: id, credential: $0)
+                                guard let identifier = WUSTIdentifier<LaundryOrder>(id) else {
+                                    throw WUSTOperation.deviceRead.failure(for: WUSTFailureReason.format)
+                                }
+                                return try await LaundryOrderService().fetchOrderDetail(identifier: identifier, credential: $0)
                             } }) { snapshot in
                                 LaundryOrderInfo(order: snapshot.order, listCreatedAt: order.createdAt, listPrice: order.payPrice,
                                                  estimatedCompletionTime: snapshot.estimatedCompletionTime)

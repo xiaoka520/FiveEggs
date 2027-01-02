@@ -18,7 +18,7 @@ struct GradesTool: View {
     var body: some View {
         VStack(spacing: 0) {
             AcademicFilterBar {
-                CachedToolQuery(key: "grades.options.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchGradeQueryOptions() } ?? ReviewSamples.gradeOptions }) { options in
+                CachedToolQuery(key: "grades.options.v2", query: true, load: { _ in try await campus?.readGradeOptions() ?? ReviewSamples.gradeOptions }) { options in
                     HStack(spacing: 8) {
                         AcademicFilterMenu(
                             title: "学期", systemImage: "calendar", allTitle: "全部学期",
@@ -36,6 +36,11 @@ struct GradesTool: View {
                             term = ""
                         }
                     }
+                    .onChange(of: options.courseNatures, initial: true) {
+                        if !nature.isEmpty && !options.courseNatures.contains(where: { $0.id == nature }) {
+                            nature = ""
+                        }
+                    }
                 }
                 AcademicToggleChip(title: "只看最好成绩", isOn: $bestOnly)
                 AcademicToggleChip(title: "包含补重", isOn: $includesRetakes)
@@ -45,17 +50,8 @@ struct GradesTool: View {
                 CachedToolQuery(metricKey: "grades.results", query: GradeQuery(
                     termID: term.isEmpty ? nil : term, courseNatureID: nature.isEmpty ? nil : nature,
                     courseName: submittedName, displayMode: bestOnly ? .best : .all, includesRetakes: includesRetakes
-                ), load: { query in try await campus?.request(replay: .readOnly) { try await $0.fetchGrades(query: query) } ?? ReviewSamples.grades(query) }) { report in
-                    let entries: [GradeEntry] = report?.records.map { record in
-                        GradeEntry(
-                            course: record.courseName,
-                            score: academicText("\(record.score)") ?? "—",
-                            gradePoint: record.gradePoint.flatMap(academicText),
-                            term: academicText(record.termID),
-                            fields: record.fields.map { (name: $0.name, value: $0.value) }
-                        )
-                    } ?? []
-                    GradeBoard(entries: entries, isDemo: campus == nil, loading: report == nil)
+                ), load: { query in try await campus?.readGrades(query) ?? ReviewSamples.grades(query) }) { report in
+                    GradeResults(report: report, isDemo: campus == nil).equatable()
                 }
                 .padding(16)
                 .desktopToolWidth(1040)
@@ -81,7 +77,7 @@ struct GradesTool: View {
 // MARK: - 数据
 
 /// 一条成绩记录的中立描述，屏蔽 WUSTFoundation 的具体类型
-private struct GradeEntry {
+struct GradeEntry {
     let course: String
     let score: String
     /// 教务系统给出的课程绩点（原样文本，可能缺失）
@@ -96,12 +92,15 @@ private struct GradeEntry {
     }
     var tone: AcademicTone { AcademicTone(score: score) }
     var creditText: String? { field("学分") }
-    var credits: Double? { creditText.flatMap { Double($0) } }
+    var credits: Double? {
+        guard let text = creditText, let value = Double(text), value.isFinite, value > 0 else { return nil }
+        return value
+    }
     var nature: String? { field("课程性质", "课程属性") }
 
     /// 课程绩点：优先用教务系统的“绩点”字段，缺失时按武科大学籍管理规定换算
     var point: Double? {
-        if let gradePoint, let value = Double(gradePoint) { return value }
+        if let gradePoint, let value = Double(gradePoint), (0...GradePointTable.maxPoint).contains(value) { return value }
         return GradePointTable.point(forScore: score)
     }
 
@@ -128,21 +127,19 @@ private struct GradeEntry {
 }
 
 /// 绩点段：既决定表盘颜色，也是顶部分布图的分组（4 分制）
-private enum ScoreBand: Int, CaseIterable, Identifiable {
+enum ScoreBand: Int, CaseIterable, Identifiable {
     case fail, pass, fair, good, excellent
 
     var id: Int { rawValue }
 
     init?(score: String) {
-        if let value = Double(score) {
-            self.init(score: value)
-        } else if Self.mentions(score, ["不及格", "不合格", "缺考", "作弊", "取消", "未通过"]) {
+        if Self.mentions(score, ["不及格", "不合格", "缺考", "作弊", "取消", "未通过", "不通过"]) {
             self = .fail
         } else if Self.mentions(score, ["优"]) {
             self = .excellent
         } else if Self.mentions(score, ["良"]) {
             self = .good
-        } else if Self.mentions(score, ["中"]) {
+        } else if score == "中" || Self.mentions(score, ["中等"]) {
             self = .fair
         } else if Self.mentions(score, ["及格", "合格", "通过"]) {
             self = .pass
@@ -158,16 +155,6 @@ private enum ScoreBand: Int, CaseIterable, Identifiable {
         else if point >= 2.7 { self = .fair }
         else if point > 0 { self = .pass }
         else { self = .fail }
-    }
-
-    init(score value: Double) {
-        switch value {
-        case ..<60: self = .fail
-        case ..<70: self = .pass
-        case ..<80: self = .fair
-        case ..<90: self = .good
-        default: self = .excellent
-        }
     }
 
     private static func mentions(_ text: String, _ keywords: [String]) -> Bool {
@@ -193,10 +180,10 @@ private enum ScoreBand: Int, CaseIterable, Identifiable {
     }
 }
 
-private struct GradeSummary {
+struct GradeSummary {
     /// 平均学分绩点：Σ(课程绩点 × 学分) / Σ学分（只算有绩点且有学分的课程）
     let gpa: Double?
-    /// 未挂科课程的学分合计
+    /// 仅统计已明确通过的课程，未出分和缓考不算已获学分
     let earnedCredits: Double?
     let failCount: Int
     let bandCounts: [ScoreBand: Int]
@@ -210,9 +197,10 @@ private struct GradeSummary {
         var hasCredits = false
         var counts: [ScoreBand: Int] = [:]
         for entry in entries {
-            if let band = entry.band { counts[band, default: 0] += 1 }
-            guard let credits = entry.credits, credits > 0 else { continue }
-            if entry.band != .fail {
+            guard let band = entry.band else { continue }
+            counts[band, default: 0] += 1
+            guard let credits = entry.credits else { continue }
+            if band != .fail {
                 creditSum += credits
                 hasCredits = true
             }
@@ -228,24 +216,12 @@ private struct GradeSummary {
     }
 }
 
-/// 平均学分绩点：Σ(绩点 × 学分) / Σ学分；没有可算的课程时为 nil
-private func gradePointAverage(_ entries: [GradeEntry]) -> Double? {
-    var weightSum = 0.0
-    var pointSum = 0.0
-    for entry in entries {
-        guard let credits = entry.credits, credits > 0, let point = entry.point else { continue }
-        weightSum += credits
-        pointSum += point * credits
-    }
-    return weightSum > 0 ? pointSum / weightSum : nil
-}
-
 private struct GradeTermGroup: Identifiable {
     let id: String
     let title: String
     let entries: [GradeEntry]
 
-    var average: Double? { gradePointAverage(entries) }
+    let average: Double?
 
     /// 按学期首次出现的顺序分组，保留接口返回的排序
     static func make(from entries: [GradeEntry]) -> [GradeTermGroup] {
@@ -257,7 +233,9 @@ private struct GradeTermGroup: Identifiable {
             buckets[key, default: []].append(entry)
         }
         return order.map { key in
-            GradeTermGroup(id: key, title: academicTermName(key) ?? String(localized: "未标注学期"), entries: buckets[key] ?? [])
+            let values = buckets[key] ?? []
+            return GradeTermGroup(id: key, title: academicTermName(key) ?? String(localized: "未标注学期"),
+                                  entries: values, average: GradeSummary(values).gpa)
         }
     }
 }
@@ -290,6 +268,7 @@ private enum GradePointTable {
     static func point(forScore score: String) -> Double? {
         let text = score.trimmingCharacters(in: .whitespacesAndNewlines)
         if let value = Double(text) {
+            guard (0...100).contains(value) else { return nil }
             guard value < 60 else {
                 for step in steps where value >= step.minScore { return step.point }
                 return maxPoint
@@ -302,15 +281,34 @@ private enum GradePointTable {
 
 // MARK: - 列表
 
+// Keep filtering text, geometry and accessibility changes out of the report
+// projection. A changed report (including amended scores) replaces the full board.
+struct GradeResults: View, Equatable {
+    let report: GradeReport?
+    let isDemo: Bool
+
+    var body: some View {
+        let entries = report?.records.map { record in
+            GradeEntry(course: record.courseName, score: academicText("\(record.score)") ?? "—",
+                       gradePoint: record.gradePoint.flatMap(academicText), term: academicText(record.termID),
+                       fields: record.fields.map { (name: $0.name, value: $0.value) })
+        } ?? []
+        GradeBoard(groups: GradeTermGroup.make(from: entries), summary: GradeSummary(entries),
+                   count: entries.count, isDemo: isDemo, loading: report == nil)
+    }
+}
+
 private struct GradeBoard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var twoColumns = false
-    let entries: [GradeEntry]
+    let groups: [GradeTermGroup]
+    let summary: GradeSummary
+    let count: Int
     let isDemo: Bool
     var loading = false
 
     var body: some View {
-        if entries.isEmpty && !loading {
+        if count == 0 && !loading {
             AcademicEmptyState(
                 title: "没有符合条件的成绩",
                 message: "换个学期或课程性质，或清空搜索后再试",
@@ -318,9 +316,10 @@ private struct GradeBoard: View {
             )
         } else {
             LazyVStack(alignment: .leading, spacing: 24) {
-                GradeOverview(entries: entries, isDemo: isDemo, loading: loading)
-                ForEach(GradeTermGroup.make(from: entries)) { group in
-                    GradeTermSection(group: group, twoColumns: twoColumns && typeSize <= .xLarge)
+                let wide = twoColumns && typeSize <= .xLarge
+                GradeOverview(summary: summary, count: count, isDemo: isDemo, loading: loading, wide: wide)
+                ForEach(groups) { group in
+                    GradeTermSection(group: group, twoColumns: wide)
                 }
             }
             .academicColumns($twoColumns)
@@ -330,45 +329,23 @@ private struct GradeBoard: View {
 
 private struct GradeOverview: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    let entries: [GradeEntry]
+    let summary: GradeSummary
+    let count: Int
     let isDemo: Bool
     let loading: Bool
+    let wide: Bool
     @ScaledMetric(relativeTo: .largeTitle) private var figureSize: CGFloat = 52
 
     var body: some View {
-        let summary = GradeSummary(entries)
-        VStack(alignment: .leading, spacing: 20) {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-            layout {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("平均学分绩点")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(gradePointText(summary.gpa)).rollingValue()
-                            .font(.system(size: figureSize, weight: .bold, design: .rounded))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                        Text("/ 4.0")
-                            .font(.subheadline.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 6) {
-                    GradeOverviewFact(value: loading ? "—" : "\(entries.count)", label: "门课程")
-                    if let earned = summary.earnedCredits {
-                        GradeOverviewFact(value: gradeNumber(earned, digits: 1), label: "学分")
-                    }
-                    if summary.failCount > 0 {
-                        GradeOverviewFact(value: "\(summary.failCount)", label: "门不及格", tint: .red)
-                    }
-                }
-                .padding(.top, 4)
+        let layout = wide
+            ? AnyLayout(HStackLayout(spacing: 28))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+        layout {
+            VStack(alignment: .leading, spacing: 12) {
+                metrics(summary)
+                if wide { sourceNote }
             }
+            .frame(maxWidth: wide ? 272 : .infinity, alignment: .leading)
             if loading {
                 EmptyView()
             } else if typeSize.isAccessibilitySize {
@@ -382,16 +359,61 @@ private struct GradeOverview: View {
                     }
                 }
             } else {
-                GradeHistogram(counts: summary.bandCounts)
+                GradeHistogram(counts: summary.bandCounts, wide: wide)
+                    .frame(maxWidth: wide ? 620 : .infinity)
+                    .frame(maxWidth: .infinity)
             }
-            let source: LocalizedStringKey = isDemo
-                ? "示例成绩按学校 4 分制换算"
-                : "按当前筛选结果统计，绩点取自教务系统，缺失时按学校 4 分制换算"
-            Text(source)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            if !wide { sourceNote }
         }
         .academicCard(padding: 18, radius: 22)
+    }
+
+    private func metrics(_ summary: GradeSummary) -> some View {
+        let stacked = wide || typeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return layout {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("平均学分绩点")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(gradePointText(summary.gpa)).rollingValue()
+                        .font(.system(size: figureSize, weight: .bold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text("/ 4.0")
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            if !stacked { Spacer(minLength: 8) }
+            let facts = wide
+                ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+                : AnyLayout(VStackLayout(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 6))
+            facts {
+                GradeOverviewFact(value: loading ? "—" : "\(count)", label: "门课程")
+                if let earned = summary.earnedCredits {
+                    GradeOverviewFact(value: gradeNumber(earned, digits: 1), label: "学分")
+                }
+                if summary.failCount > 0 {
+                    GradeOverviewFact(value: "\(summary.failCount)", label: "门不及格", tint: .red)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private var sourceNote: some View {
+        let source: LocalizedStringKey = isDemo
+            ? "示例成绩按学校 4 分制换算"
+            : "按当前筛选结果统计，绩点取自教务系统，缺失时按学校 4 分制换算"
+        return Text(source)
+            .font(.caption2)
+            .foregroundStyle(wide ? .secondary : .tertiary)
+            .transition(.asymmetric(insertion: .opacity, removal: .identity))
     }
 }
 
@@ -416,11 +438,12 @@ private struct GradeOverviewFact: View {
 /// 五个绩点段的柱状分布；这一页唯一的入场动画
 private struct GradeHistogram: View {
     let counts: [ScoreBand: Int]
+    let wide: Bool
 
     @State private var grown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let barArea: CGFloat = 64
+    private var barArea: CGFloat { wide ? 96 : 64 }
 
     var body: some View {
         let peak = max(counts.values.max() ?? 0, 1)
@@ -435,15 +458,18 @@ private struct GradeHistogram: View {
                         .fill(band.color.gradient)
                         .opacity(count > 0 ? 1 : 0.22)
                         .frame(height: grown ? max(6, barArea * CGFloat(count) / CGFloat(peak)) : 6)
-                        .frame(height: barArea, alignment: .bottom)
+                        .frame(maxWidth: wide ? 48 : .infinity)
+                        .frame(height: wide ? nil : barArea, alignment: .bottom)
                     Text(band.range)
-                        .font(.caption2.weight(.medium))
+                        .font(wide ? .caption.weight(.medium) : .caption2.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
-                .frame(maxWidth: .infinity)
+                // 柱子和刻度作为整体移动，避免重排时相互穿过。
+                .animation(nil, value: wide)
+                .frame(maxWidth: .infinity, minHeight: wide ? barArea + 52 : nil, alignment: .bottom)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(band.title) \(count) 门")
             }
@@ -495,17 +521,21 @@ private struct GradeTermSection: View {
                     }
                 }
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(group.entries.indices, id: \.self) { index in
-                        if index > 0 {
-                            AcademicHairline().padding(.leading, 74)
+                        VStack(spacing: 0) {
+                            if index > 0 {
+                                AcademicHairline().padding(.leading, 74)
+                            }
+                            GradeRow(entry: group.entries[index])
                         }
-                        GradeRow(entry: group.entries[index])
                     }
                 }
                 .academicCard(padding: 0)
             }
         }
+        .id(twoColumns)
+        .transition(.asymmetric(insertion: .opacity, removal: .identity))
     }
 }
 

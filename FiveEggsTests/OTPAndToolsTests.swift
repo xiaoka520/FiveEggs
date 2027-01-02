@@ -60,6 +60,20 @@ struct OTPAndToolsTests {
     }
     #endif
 
+    @Test @MainActor func loginReturnIsOneShotAndNeverReplaysActions() {
+        var path = FiveEggsRuntime.LoginReturn()
+        path.remember(.grades, studentID: "A")
+        #expect(path.consume(studentID: "A") == .grades)
+        #expect(path.consume(studentID: "A") == nil)
+        path.remember(.exams, studentID: "A")
+        #expect(path.consume(studentID: "B") == nil)
+        #expect(path.consume(studentID: "A") == nil)
+        for tool in [CampusTool.laundry, .campusCard, .evaluation] {
+            path.remember(tool, studentID: "A")
+            #expect(path.consume(studentID: "A") == nil)
+        }
+    }
+
     @Test @MainActor func toolSwitchWaitsForBothReturnEvents() {
         for gridFirst in [true, false] {
             var selection = ToolSelection()
@@ -186,7 +200,7 @@ struct OTPAndToolsTests {
     }
 
     @Test @MainActor func meterSelectionLimitsAndReplaces() {
-        struct Choice: ElectricityChoice {
+        nonisolated struct Choice: ElectricityChoice {
             let name: String
             var id: Self { self }
             var address: String { name }

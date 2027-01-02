@@ -58,6 +58,22 @@ struct MeterForecastTests {
         #expect(MeterForecast(old, kind: .airConditioner, now: end) == nil)
     }
 
+    @Test func reminderWindowAndExtendedAbsence() throws {
+        let now = date(7, 16, 12)
+        // One unit per hour. Only the 48 h window can schedule, at depletion minus 24 h.
+        for left in [49.0, 48, 36, 24, 1] {
+            let samples = readings(now, [left + 48, left + 24, left])
+            let forecast = try #require(MeterForecast(samples, kind: .airConditioner, now: now))
+            let expected: Date? = left > 48 ? nil : now.addingTimeInterval(max(2, (left - 24) * 3600))
+            #expect(forecast.reminderDate(now: now) == expected)
+        }
+        let absence = readings(now, [97, 73, 49, 25] + Array(repeating: 25, count: 8))
+        #expect(MeterForecast(absence, kind: .airConditioner, now: now) == nil)
+        let returned = readings(now, [97, 73, 49] + Array(repeating: 49, count: 8) + [25, 1])
+        let resumed = try #require(MeterForecast(returned, kind: .airConditioner, now: now))
+        #expect(resumed.reminderDate(now: now) == now.addingTimeInterval(2))
+    }
+
     @Test func overnightDepletion() throws {
         let end = date(12, 24, 23)
         let samples = readings(end, [2260, 1190, 120])

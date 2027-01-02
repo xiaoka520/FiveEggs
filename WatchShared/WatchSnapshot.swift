@@ -77,6 +77,25 @@ nonisolated struct WatchSnapshot: Codable, Equatable, Sendable {
     }
 
     var ticketColor: TicketColor? = nil
+    // Phone state only. Never sufficient to authorize a Watch login by itself.
+    struct AcademicAccess: Codable, Equatable, Sendable {
+        let binding: Data
+        let campus: String
+        let termID: String?
+        let customCourses: Int
+        let customExams: Int
+        var loginPausedUntil: Date? = nil
+
+        static let validity: TimeInterval = 24 * 60 * 60
+    }
+    struct CardAccess: Codable, Equatable, Sendable {
+        let binding: Data
+        let modifiedAt: Date
+        var meterBookmarks: Data? = nil
+    }
+    var cardAccess: CardAccess? = nil
+    var academicAccess: AcademicAccess? = nil
+    var academicRefreshAt: Date? = nil
     let sentAt: Date
     // A missing payload clears the paired watch after campus sign-out.
     let content: Content?

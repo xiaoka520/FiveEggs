@@ -146,7 +146,7 @@ struct LaundryScanView: View {
     private var onWasherResolved: (() -> Void)?
     private var opensCamera = true
     #if os(iOS)
-    @State private var dispenser: Life798Device?
+    @State private var dispenser: UtilityDevice?
     #endif
     private let onUJing: ((String) -> Void)?
     private let resolve: ((LaundryQRCode) async throws -> LaundryScanDevice)?
@@ -170,6 +170,9 @@ struct LaundryScanView: View {
     @State private var unlockTaskID: UUID?
     @State private var unlockReceipt: ShowerUnlockReceipt?
     @State private var unlockAttempted = false
+    @State private var pendingWater: DeviceAttempt.Record?
+    @State private var checkingWater = false
+    @State private var recoveredWaterOrder: String?
     @State private var unlockConfirmed = false
     @State private var waterEndState: WaterEndState?
     @State private var waterAction: WaterAction?
@@ -376,7 +379,7 @@ struct LaundryScanView: View {
     }
 
     private var scanBusy: Bool {
-        request != nil || unlockTaskID != nil || waterAction != nil || createsWasherOrder
+        checkingWater || request != nil || unlockTaskID != nil || waterAction != nil || createsWasherOrder
     }
 
     @ViewBuilder
@@ -422,7 +425,7 @@ struct LaundryScanView: View {
             Section(device.isShower ? "热水设备" : "直饮水设备") {
                 if session.credential == nil {
                     Text("请返回物联网设备账户页面重新登录。")
-                } else if unlockTaskID != nil {
+                } else if unlockTaskID != nil && pendingWater == nil {
                     ProgressView("正在确认设备解锁")
                         .frame(maxWidth: .infinity)
                 } else if waterEndState == .ended || waterEndState == .expired {
@@ -436,8 +439,38 @@ struct LaundryScanView: View {
                 } else if unlockConfirmed {
                     Label("已解锁，请在设备上按出水", systemImage: "lock.open")
                         .foregroundStyle(.teal)
-                } else if unlockReceipt != nil {
-                    Button("再查解锁结果") { unlockTaskID = UUID() }
+                } else if recoveredWaterOrder != nil {
+                    Text("请核对上次结算订单。")
+                } else if let pendingWater {
+                    if unlockTaskID != nil {
+                        ProgressView("正在确认设备解锁")
+                    } else {
+                        DeviceAttemptWarning(record: pendingWater) {
+                            guard !checkingWater, waterAction == nil, unlockTaskID == nil,
+                                  let mode = pendingWater.mode, self.pendingWater == pendingWater else {
+                                throw DeviceAttempt.Failure.changed
+                            }
+                            try waterSlot(device, session: session, mode: mode).releaseAfterReview(pendingWater)
+                            clearUnlock()
+                        }
+                    }
+                    Button("查询设备状态") {
+                        unlockTaskID = nil
+                        Task {
+                            do { try await reviewWater(device, record: pendingWater) }
+                            catch { unlockMessage = "暂时无法核实设备状态，请稍后再查。" }
+                        }
+                    }.disabled(checkingWater)
+                    if device.remoteEndGoodsID != nil {
+                        TwoTapConfirmationButton("结束用水并结算", confirmation: "再次点击结束并结算") {
+                            guard !checkingWater, waterAction == nil else { return }
+                            unlockTaskID = nil
+                            waterAction = .endAndSettle
+                        }.disabled(checkingWater || waterAction != nil)
+                    }
+                    if unlockReceipt != nil {
+                        Button("再查解锁结果") { unlockTaskID = UUID() }.disabled(checkingWater || unlockTaskID != nil)
+                    }
                 } else if device.modes.isEmpty {
                     Text("设备未返回可用的用水配置，请重新扫码。")
                         .foregroundStyle(.secondary)
@@ -450,11 +483,16 @@ struct LaundryScanView: View {
                     Text(unlockMessage).foregroundStyle(.secondary)
                 }
             }
-            if let orderID = waterOrder?.orderID {
+            if let orderID = waterOrder?.orderID ?? recoveredWaterOrder {
                 ShowerSettlementView(session: session, orderID: orderID,
-                                     initialStatus: waterOrder?.orderStatus, title: settlementTitle, showsPaymentMethod: false)
-                    .id(orderID)
-            } else if unlockConfirmed {
+                                     initialStatus: waterOrder?.orderStatus, title: settlementTitle, showsPaymentMethod: false) {
+                    guard let record = pendingWater, let mode = record.mode,
+                          let slot = try? waterSlot(device, session: session, mode: mode),
+                          let latest = try? slot.read(), latest.id == record.id, latest.order == orderID else { return }
+                    try? slot.resolve(latest)
+                }
+                .id(orderID)
+            } else if unlockConfirmed || (pendingWater != nil && waterEndState != nil) {
                 Section {
                     if waterAction == nil, device.remoteEndGoodsID != nil, waterEndState == nil {
                         TwoTapConfirmationButton("结束用水并结算", confirmation: "再次点击结束并结算",
@@ -468,7 +506,7 @@ struct LaundryScanView: View {
                             ProgressView("正在生成结算订单")
                         }
                     } else if waterSettlementNumber != nil {
-                        Button("重试生成订单") { waterAction = .retryOrder }
+                        Button("确认生成结算订单") { waterAction = .retryOrder }
                             .disabled(session.credential == nil)
                     }
                     if let waterMessage {
@@ -494,7 +532,8 @@ struct LaundryScanView: View {
                     if createsWasherOrder {
                         ProgressView("正在创建洗衣订单")
                             .frame(maxWidth: .infinity)
-                    } else if checkout != nil {
+                    } else if case .awaitingOrder(let record) = checkout, let goods = device.goodsID {
+                        DeviceAttemptWarning(record: record) { try session.reviewWasher(record, goodsID: goods) }
                         Text("请先在订单记录确认本次下单结果。")
                             .foregroundStyle(.secondary)
                     } else {
@@ -593,6 +632,39 @@ struct LaundryScanView: View {
         isExample ? Text(LocalizedStringKey(value)) : Text(verbatim: value)
     }
 
+    private func waterSlot(_ device: LaundryScanDevice, session: LaundrySession, mode: String) throws -> DeviceAttempt {
+        try session.attempt(device.isShower ? .shower : .drinking, resource: device.goodsID ?? mode)
+    }
+
+    private func reviewWater(_ device: LaundryScanDevice, record: DeviceAttempt.Record) async throws {
+        guard !checkingWater, waterAction == nil, unlockTaskID == nil, let session,
+              let mode = record.mode, pendingWater?.id == record.id else {
+            throw DeviceAttempt.Failure.changed
+        }
+        checkingWater = true
+        defer { checkingWater = false }
+        let slot = try waterSlot(device, session: session, mode: mode)
+        let usage = try await session.authorized { try await ShowerUnlockService().waterUsage(skuID: mode, credential: $0) }
+        try Task.checkCancellation()
+        guard pendingWater?.id == record.id, try slot.read()?.id == record.id else { throw DeviceAttempt.Failure.changed }
+        if usage.isActive || usage.settlementNumber != nil {
+            if let number = usage.settlementNumber,
+               let previous = try session.attempt(.settlement, resource: number).read(),
+               let order = previous.order {
+                try slot.attach(order, to: record, status: previous.status)
+                recoveredWaterOrder = order
+                return
+            }
+            unlockConfirmed = true
+            unlockMessage = nil
+            updateWaterUsage(usage, manual: false)
+            if let number = usage.settlementNumber {
+                waterSettlementNumber = number
+                waterMessage = "请核对本人订单后再结算。"
+            }
+        } else { unlockMessage = "未检测到正在用水，请核对现场和订单。" }
+    }
+
     private func unlockWaterDevice(taskID: UUID) async {
         defer {
             if unlockTaskID == taskID { unlockTaskID = nil }
@@ -609,11 +681,31 @@ struct LaundryScanView: View {
                     receipt = unlockReceipt
                 } else {
                     guard !unlockAttempted else { return }
+                    let slot = try waterSlot(device, session: session, mode: selectedMode)
+                    if let previous = try slot.read() {
+                        pendingWater = previous
+                        recoveredWaterOrder = previous.order
+                        unlockAttempted = true
+                        self.selectedMode = previous.mode
+                        return
+                    }
+                    let record = try slot.begin(mode: selectedMode)
+                    defer { slot.finishRequest(record) }
+                    pendingWater = record
                     unlockAttempted = true
-                    if device.isShower {
-                        receipt = try await service.unlock(skuID: selectedMode, credential: credential)
-                    } else {
-                        receipt = try await service.unlockDrinkingWater(skuID: selectedMode, credential: credential)
+                    do {
+                        if device.isShower {
+                            receipt = try await service.unlock(skuID: selectedMode, credential: credential)
+                        } else {
+                            receipt = try await service.unlockDrinkingWater(skuID: selectedMode, credential: credential)
+                        }
+                    } catch {
+                        if let failure = error as? WUSTFailure, failure.recovery != .checkResult,
+                           [.denied, .input, .busy].contains(failure.code) {
+                            try slot.resolve(record)
+                            if pendingWater?.id == record.id { clearUnlock() }
+                        }
+                        throw error
                     }
                     guard unlockTaskID == taskID else { return }
                     unlockReceipt = receipt
@@ -680,6 +772,12 @@ struct LaundryScanView: View {
 
     private func updateWaterUsage(_ usage: DrinkingWaterUsage, manual: Bool) {
         waterUsageActive = usage.isActive
+        if (usage.statusCode == 6 || usage.isEnded), usage.settlementNumber == nil,
+           let record = pendingWater, let session, let device, let mode = record.mode,
+           let slot = try? waterSlot(device, session: session, mode: mode) {
+            try? slot.resolve(record)
+            pendingWater = nil
+        }
         if usage.statusCode == 6 {
             waterEndState = .expired
             waterMessage = "本次用水会话已超时，可查看设备订单。"
@@ -700,7 +798,7 @@ struct LaundryScanView: View {
     private func createWaterOrder(action: WaterAction) async {
         defer { if !Task.isCancelled { waterAction = nil } }
         guard !Task.isCancelled, let session, let account = session.credential,
-              let device, device.isWaterDevice, unlockConfirmed, waterOrder?.orderID == nil,
+              let device, device.isWaterDevice, unlockConfirmed || (pendingWater != nil && action == .endAndSettle), waterOrder?.orderID == nil,
               let selectedMode else { return }
         if action == .createAutomatically {
             guard !automaticallySubmittedSettlement else { return }
@@ -718,6 +816,8 @@ struct LaundryScanView: View {
             try await session.authorized { credential in
                 let service = ShowerUnlockService()
                 if action == .endAndSettle, waterEndState == nil, let goodsID = device.remoteEndGoodsID {
+                    let wasConfirmed = unlockConfirmed
+                    unlockConfirmed = true
                     waterEndState = .unconfirmed
                     step = "remote water end"
                     LaundryDiagnostics.record("remote water end sending")
@@ -731,6 +831,7 @@ struct LaundryScanView: View {
                           session.credential?.userID == account.userID else { return }
                     guard accepted else {
                         waterEndState = nil
+                        if !wasConfirmed { unlockConfirmed = false }
                         LaundryDiagnostics.record("remote water end declined")
                         waterMessage = "设备未接受结束指令，可在机器上按「结算」。"
                         return
@@ -755,14 +856,37 @@ struct LaundryScanView: View {
                     waterSettlementNumber = settlementNumber
                 }
                 step = "water order creation"
+                let settlement = try session.attempt(.settlement, resource: number)
+                if let previous = try settlement.read() {
+                    if let id = previous.order, let pendingWater {
+                        try waterSlot(device, session: session, mode: selectedMode).attach(id, to: pendingWater, status: previous.status)
+                    }
+                    recoveredWaterOrder = previous.order
+                    waterMessage = previous.order == nil ? "结算结果尚未确认，请查看本人订单，勿重复提交。" : nil
+                    return
+                }
+                let submission = try settlement.begin()
+                defer { settlement.finishRequest(submission) }
                 LaundryDiagnostics.record("water order requested")
-                let result = try await ShowerPaymentService().createSettlement(preOrderNo: number, credential: credential)
+                let result: ShowerSettlement
+                do {
+                    result = try await ShowerPaymentService().createSettlement(preOrderNo: number, credential: credential)
+                } catch {
+                    if let failure = error as? WUSTFailure, failure.recovery != .checkResult,
+                       [.denied, .input].contains(failure.code) { try? settlement.resolve(submission) }
+                    throw error
+                }
+                if let id = result.orderID { try settlement.attach(id, to: submission, status: result.orderStatus) }
                 try Task.checkCancellation()
                 guard session.credential?.firstVerifiedAt == account.firstVerifiedAt,
                       session.credential?.userID == account.userID else { return }
                 waterOrder = result
+                if let id = result.orderID, let record = pendingWater {
+                    let slot = try waterSlot(device, session: session, mode: selectedMode)
+                    try slot.attach(id, to: record, status: result.orderStatus)
+                }
                 LaundryDiagnostics.record("water order: created=\(result.orderID != nil), status=\(result.orderStatus ?? -1)")
-                if result.orderID == nil { waterMessage = "结算订单尚未生成，可稍后重试或查看设备订单。" }
+                if result.orderID == nil { waterMessage = "结算结果尚未确认，请查看本人订单，勿重复提交。" }
             }
         } catch {
             guard !Task.isCancelled, session.credential?.firstVerifiedAt == account.firstVerifiedAt,
@@ -772,7 +896,7 @@ struct LaundryScanView: View {
             case "remote water end":
                 waterMessage = "暂未确认结束指令是否送达，可在设备上确认。"
             case "water order creation":
-                waterMessage = "暂时无法取得结算订单，可稍后重试或查看设备订单。"
+                waterMessage = "结算结果尚未确认，请查看本人订单，勿重复提交。"
             default:
                 waterMessage = "暂时无法查询设备用水状态，App 会自动重试。"
             }
@@ -789,6 +913,8 @@ struct LaundryScanView: View {
         waterMessage = nil
         unlockReceipt = nil
         unlockAttempted = false
+        pendingWater = nil
+        recoveredWaterOrder = nil
         unlockConfirmed = false
         unlockMessage = nil
     }
@@ -820,8 +946,8 @@ struct LaundryScanView: View {
             case .pangguai(let value): code = value
             case .text(let text):
                 #if os(iOS)
-                if let water = Life798Device(text) { dispenser = water; return }
-                if let onUJing, let link = try? UJingDiscovery.washerQRCode(from: [text]) {
+                if let water = UtilityDevice(text) { dispenser = water; return }
+                if let onUJing, let link = try? SmartLaundryDiscovery.washerQRCode(from: [text]) {
                     onUJing(link)
                     return
                 }
@@ -865,14 +991,29 @@ struct LaundryScanView: View {
             officialURL.percentEncodedQuery = officialURL.percentEncodedQuery?
                 .replacingOccurrences(of: "+", with: "%2B")
             officialDeviceURL = officialURL.url
+            if found.isWaterDevice, let session {
+                for mode in found.modes {
+                    let slot = try waterSlot(found, session: session, mode: mode.id)
+                    if let record = try slot.read() {
+                        pendingWater = record
+                        unlockAttempted = true
+                        selectedMode = record.mode
+                        recoveredWaterOrder = record.order
+                        break
+                    }
+                    if found.goodsID != nil { break }
+                }
+            }
             device = found
             if found.isWasher { onWasherResolved?() }
             LaundryDiagnostics.record("device resolved: washer=\(found.isWasher), shower=\(found.isShower), drinking water=\(found.isDrinkingWater), remote end=\(found.remoteEndGoodsID != nil), modes=\(found.modes.count)")
-            if found.isWaterDevice || found.isWasher, found.modes.count == 1 { selectedMode = found.modes.first?.id }
+            if pendingWater == nil, found.isWaterDevice || found.isWasher, found.modes.count == 1 { selectedMode = found.modes.first?.id }
         } catch {
             guard request?.id == input.id, !Task.isCancelled, !(error is CancellationError) else { return }
             LaundryDiagnostics.failure(step, error)
             switch error {
+            case let failure as WUSTFailure:
+                issue = LocalizedStringKey(failure.localizedDescription)
             case LaundryAuthError.loginRequired:
                 issue = "物联网设备账户登录已失效，请返回洗衣页重新登录。"
             case LaundryDeviceStartError.invalidQRCode, LaundryDeviceStartError.qrCodeNotFound:
@@ -1082,14 +1223,14 @@ struct LaundryScanActions: View {
 nonisolated enum LaundryDeviceCode: Hashable, Sendable {
     case pangguai(LaundryQRCode)
     case ujing(String)
-    case life798(Life798Device)
+    case life798(UtilityDevice)
 
     static func select(_ candidates: [String]) throws -> Self {
         var codes = Set<Self>()
         for text in candidates {
-            if let water = Life798Device(text) {
+            if let water = UtilityDevice(text) {
                 codes.insert(.life798(water))
-            } else if let link = try? UJingDiscovery.washerQRCode(from: [text]) {
+            } else if let link = try? SmartLaundryDiscovery.washerQRCode(from: [text]) {
                 codes.insert(.ujing(link))
             } else if let code = try? LaundryQRCode(scannedText: text) {
                 codes.insert(.pangguai(code))

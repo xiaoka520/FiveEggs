@@ -36,6 +36,9 @@ enum AppTheme: String, CaseIterable {
 
 struct SettingView: View {
     @Binding var theme: AppTheme
+    #if os(macOS)
+    @AppStorage("showCampusMenuBar") private var showCampusMenuBar = false
+    #endif
     var studentID: String? = nil
     var learningCampus: CampusSession? = nil
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
@@ -164,7 +167,9 @@ struct SettingView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                #if os(iOS)
+                #if os(macOS)
+                Toggle("在菜单栏显示课程和考试", isOn: $showCampusMenuBar)
+                #elseif os(iOS)
                 if UIDevice.current.userInterfaceIdiom == .phone {
                     Toggle("自动旋转", isOn: $autoRotation)
                         .onChange(of: autoRotation) { PhoneOrientation.update() }

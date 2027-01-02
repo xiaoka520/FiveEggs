@@ -37,3 +37,6 @@
 "%@ 结束" = "Ends at %@";
 "%@ 还有%@" = "%@ in %@";
 "明天 %@" = "Tomorrow %@";
+"校园身份码" = "Campus Identity Code";
+"打开校园码" = "Open Campus Code";
+"解锁后打开五颗蛋的校园身份码。" = "Unlock to open your campus code in FiveEggs.";

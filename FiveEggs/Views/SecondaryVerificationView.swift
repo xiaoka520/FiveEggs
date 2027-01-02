@@ -13,11 +13,11 @@ struct SecondaryVerificationView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State var model: SecondaryVerificationModel
-    private var deletion: OTPDeletionPrompt
+    private var tokenPrompt: OTPActionPrompt
 
     init(model: SecondaryVerificationModel) {
         _model = State(initialValue: model)
-        deletion = OTPDeletionPrompt(account: model.account)
+        tokenPrompt = OTPActionPrompt(account: model.account)
     }
 
     @State private var deletionAuthFailed = false
@@ -90,16 +90,16 @@ struct SecondaryVerificationView: View {
         .presentationDragIndicator(.hidden)
         #endif
         .interactiveDismissDisabled(model.isBusy || model.stage == .bindToken)
-        .alert(OTPDeletionPrompt.failure, isPresented: $deletionAuthFailed) {}
+        .alert(OTPActionPrompt.failure, isPresented: $deletionAuthFailed) {}
         .task { await model.start() }
         .onDisappear {
-            deletion.cancel()
+            tokenPrompt.cancel()
             // Dismissal is a cancel only while the flow is still live. A verified model is already
             // terminal (`isActive == false`), so a successful completion is never mistaken for one.
             if model.isActive { model.cancel() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { deletion.cancel() }
+            if phase == .background { tokenPrompt.cancel() }
         }
         .onChange(of: model.method) { _, _ in
             // A code typed for one method must not be submitted under another.
@@ -213,10 +213,10 @@ struct SecondaryVerificationView: View {
                     .font(.subheadline.weight(.medium))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     TwoTapConfirmationButton("删除", confirmation: "再次点击删除", role: .destructive,
-                                             message: deletion.message) {
+                                             message: tokenPrompt.message) {
                         Task {
                             do {
-                                guard try await deletion.authorize() else { return }
+                                guard try await tokenPrompt.authorizeDeletion() else { return }
                                 await model.deleteLocalToken()
                             } catch {
                                 deletionAuthFailed = true

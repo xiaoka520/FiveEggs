@@ -190,7 +190,16 @@ final class SecondaryVerificationModel: Identifiable {
     // MARK: - State refresh
 
     func refreshLocalToken() async {
-        switch await client.otpStatus() {
+        let status: WUSTLoginClient.OTPStatus
+        do { status = try await client.checkedOTPStatus() }
+        catch {
+            hasLocalToken = false
+            issuer = nil
+            accountLabel = nil
+            self.error = LocalizedStringKey(WUSTOperation.login.failure(for: error).localizedDescription)
+            return
+        }
+        switch status {
         case .configured(let issuer, let label):
             hasLocalToken = true
             self.issuer = issuer
@@ -268,9 +277,8 @@ final class SecondaryVerificationModel: Identifiable {
             // is persisted: the school validates the six digits on the OTP method.
             await perform("安全令牌验证") {
                 try await self.ensureOTPSelected()
-                guard (try await self.client.submitReAuthCode(code)).isSignedIn else {
-                    throw WUSTLoginClientError.notAuthenticated
-                }
+                guard let pending = await self.client.pendingCodeChallenge else { throw WUSTLoginClientError.staleVerification }
+                _ = try await self.client.submitCode(code, method: self.method.reAuth, for: pending)
             } success: { self.didVerify = true }
         case .sms, .weCom:
             guard readiness(for: method) == .sent else {
@@ -278,9 +286,8 @@ final class SecondaryVerificationModel: Identifiable {
                 return
             }
             await perform("二次验证码验证") {
-                guard (try await self.client.submitReAuthCode(code)).isSignedIn else {
-                    throw WUSTLoginClientError.notAuthenticated
-                }
+                guard let pending = await self.client.pendingCodeChallenge else { throw WUSTLoginClientError.staleVerification }
+                _ = try await self.client.submitCode(code, method: self.method.reAuth, for: pending)
             } success: { self.didVerify = true }
         }
     }
@@ -315,9 +322,8 @@ final class SecondaryVerificationModel: Identifiable {
         error = nil
         await perform("发送验证码", sendFailure: "学校未确认发送验证码，请稍后重试。") {
             // The send request itself switches the school's method to the one shown.
-            let sending = target == .sms
-                ? try await self.client.sendReAuthSMSCode()
-                : try await self.client.sendReAuthWeComCode()
+            guard let pending = await self.client.pendingCodeChallenge else { throw WUSTLoginClientError.staleVerification }
+            let sending = try await self.client.requestCode(target.reAuth, for: pending)
             try Task.checkCancellation()
             await self.refreshChallenge()
             self.applySending(sending, for: target)
@@ -595,6 +601,8 @@ final class SecondaryVerificationModel: Identifiable {
         let code = (error as NSError).code
         logger.error("\(operation, privacy: .public)失败，类型 \(errorType, privacy: .public)，错误码 \(code, privacy: .public)")
         switch error {
+        case let failure as WUSTFailure:
+            self.error = LocalizedStringKey(campusErrorMessage(failure))
         case AuthServerReAuthError.rejected(.invalidCode), AuthServerReAuthError.rejected(.other):
             self.error = sendFailure ?? "验证码错误，请重新输入。"
         case AuthServerReAuthError.rejected(.unauthorized), AuthServerReAuthError.challengeExpired:

@@ -114,7 +114,8 @@ struct TwoTapConfirmationButton: View {
             }
         }
         .foregroundStyle(role == .destructive ? destructiveForeground : Color.accentColor)
-        .accessibilityHint(armed ? Text("再次点击执行，五秒后自动取消") : Text("点击后需要再次确认"))
+        .accessibilityHint(usesDialog ? Text("请在确认框中确认或取消") :
+            (armed ? Text("再次点击执行，五秒后自动取消") : Text("点击后需要再次确认")))
     }
 
     private func reset() {

@@ -24,6 +24,8 @@ struct SpotlightTests {
         #expect(exams.displayName == String(localized: "考试安排"))
         #expect(exams.alternateNames?.contains(String(localized: "考试")) == true)
         #expect(exams.keywords?.contains(String(localized: "考试")) == true)
+        #expect(exams.keywords?.contains(String(localized: "考场")) == true)
+        #expect(CampusSpotlight.item(.shuttle).attributeSet.keywords?.contains(String(localized: "班车")) == true)
         let item = CampusSpotlight.item(.pta)
         #expect(item.attributeSet.title == "PTA")
         #expect(item.attributeSet.keywords?.contains("拼题A") == true)

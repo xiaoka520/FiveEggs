@@ -5,6 +5,7 @@ struct MeterStatistics: View {
     let samples: [MeterSample]
     let kind: MeterKind
     let color: Color
+    var showsForecast = true
     @State private var expanded = false
     @State private var money = false
 
@@ -41,10 +42,10 @@ struct MeterStatistics: View {
                 .frame(height: 150)
                 .environment(\.timeZone, MeterSample.calendar.timeZone)
                 let now = Date.now
-                if let forecast = MeterForecast(samples, kind: kind, now: now) {
+                if showsForecast, let forecast = MeterForecast(samples, kind: kind, now: now) {
                     LabeledContent("近期日均用电") { Text("\(forecast.dailyUse, format: .number.precision(.fractionLength(2))) 度").rollingValue() }
-                    LabeledContent("预计还可用") { Text("\(max(0, forecast.depletion.timeIntervalSince(now)) / 86400, format: .number.precision(.fractionLength(1))) 天").rollingValue() }
-                } else {
+                    LabeledContent("预计还可用") { Text("\(MeterKind.remainingDays(until: forecast.depletion, now: now)) 天").rollingValue() }
+                } else if showsForecast {
                     Text("正在积累用电数据，暂无法预测剩余天数。").foregroundStyle(.secondary)
                 }
                 Text(money ? "每日保留最后一次读数，余额可能由电价估算。" : "每日保留最后一次读数，缺失日期留空。")

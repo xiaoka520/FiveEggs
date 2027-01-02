@@ -39,6 +39,9 @@ struct DayClassesIntent: AppIntent {
     static let description = IntentDescription("按北京时间查询已保存的课表，留空查询今天。")
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     @Parameter(title: "日期") var date: Date?
+    static var parameterSummary: some ParameterSummary {
+        Summary("查询\(\.$date)的课表")
+    }
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<[CampusEventResult]> & ProvidesDialog {
         AppDebug.log("shortcut.run \(Self.self)")
@@ -124,18 +127,6 @@ struct IdleWashersIntent: AppIntent {
               laundry.preferences.shop?.id == shop.id else { throw CampusShortcutData.Failure.inventory }
         let count = inventory.availableDevices.count
         return .result(value: count, dialog: "\(shop.name)现在有\(count)台空闲洗衣机。")
-    }
-}
-
-struct CampusCodeIntent: AppIntent {
-    static let title: LocalizedStringResource = "打开校园码"
-    static let openAppWhenRun = true
-    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
-
-    @MainActor func perform() async throws -> some IntentResult {
-        AppDebug.log("shortcut.run \(Self.self)")
-        FiveEggsRuntime.shared.shortcutDestination = .identityCode
-        return .result()
     }
 }
 

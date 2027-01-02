@@ -38,7 +38,9 @@ struct PTASignIn: View {
                     try session.signIn(result.get(), renewalPassword: nil)
                     // The containing sheet closes when the session becomes connected.
                 } catch {
-                    issue = error.localizedDescription
+                    if !campusReadCancelled(error) {
+                        issue = campusErrorMessage(WUSTOperation.ptaLogin.failure(for: error))
+                    }
                     official = false
                 }
             }
@@ -77,19 +79,21 @@ struct PTASignIn: View {
                 let client = try await PTAClient.login(account: loginName, password: password, automaticallyVerifyCaptcha: true)
                 try Task.checkCancellation()
                 try session.signIn(client, renewalPassword: automaticLogin ? password : nil)
-            } catch PTAError.captchaRequired {
+            } catch where WUSTOperation.ptaLogin.failure(for: error).code == .captchaRequired {
                 LearningLoginRetry.log("pta", "captchaRequired")
                 guard !Task.isCancelled else { return }
                 requiresVerification = true
                 issue = String(localized: "PTA 自动验证未完成，请重试或使用官方登录。")
-            } catch PTAError.mfaRequired {
+            } catch where WUSTOperation.ptaLogin.failure(for: error).code == .gateway {
                 LearningLoginRetry.log("pta", "mfaRequired")
                 guard !Task.isCancelled else { return }
                 requiresVerification = true
                 issue = String(localized: "PTA 要求多因素身份验证。请在官方页面完成登录。")
             } catch {
                 LearningLoginRetry.log("pta", "manualRequestFailed", error: error)
-                if !Task.isCancelled { issue = error.localizedDescription }
+                if !Task.isCancelled, !campusReadCancelled(error) {
+                    issue = campusErrorMessage(WUSTOperation.ptaLogin.failure(for: error))
+                }
             }
         }
     }
@@ -103,9 +107,9 @@ struct PTATool: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let failure = session.failure { Text(failure).foregroundStyle(.secondary) }
                 if session.connected, let entry = session.entry {
-                    TimelineView(.everyMinute) { context in
-                        let open = entry.rows.filter { $0.status(at: context.date) == .open }
-                        let upcoming = entry.rows.filter { $0.status(at: context.date) == .upcoming }
+                    LearningTimeline(dates: entry.rows.flatMap { [$0.startTime, $0.deadline].compactMap { $0 } }) { now in
+                        let open = entry.rows.filter { $0.status(at: now) == .open }
+                        let upcoming = entry.rows.filter { $0.status(at: now) == .upcoming }
                         VStack(alignment: .leading, spacing: 16) {
                             if open.isEmpty && upcoming.isEmpty { Text("暂无未截止的题目集。") }
                             section("进行中", open)

@@ -12,17 +12,11 @@ import WUSTFoundation
 /// 输入没变就整条跳过，不跟着每一帧把整个学期重排、重画一遍。
 struct TimetableWeekStrip: View, Equatable {
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
-    /// 某一周的周一是几月几号
-    struct WeekStart: Hashable {
-        let month: Int
-        let day: Int
-    }
-
     /// 整个学期的课；每周排哪些课在这里算
     let meetings: [CourseMeeting]
     let weekCount: Int
     /// 拿不到教学周日期（比如看的不是本学期）时为空，卡片上只写周次
-    let weekStarts: [Int: WeekStart]
+    let calendar: TeachingCalendar?
     let selectedWeek: Int
     let currentWeek: Int?
     /// 今天是周几（周一 = 0），在本周那张缩略图里给这一列铺浅色底
@@ -39,6 +33,8 @@ struct TimetableWeekStrip: View, Equatable {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var layouts = LayoutCache()
+
     private static let thumbnailSize = CGSize(width: 60, height: 50)
     private static let cornerRadius: CGFloat = 14
 
@@ -46,9 +42,10 @@ struct TimetableWeekStrip: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         let sameData = lhs.meetings == rhs.meetings
             && lhs.weekCount == rhs.weekCount
-            && lhs.weekStarts == rhs.weekStarts
+            && lhs.calendar == rhs.calendar
             && lhs.courseOrder == rhs.courseOrder
-        let sameState = lhs.selectedWeek == rhs.selectedWeek
+        // Hidden thumbnails only provide height. Reveal reads the latest selection.
+        let sameState = (!lhs.isRevealed || lhs.selectedWeek == rhs.selectedWeek)
             && lhs.currentWeek == rhs.currentWeek
             && lhs.todayColumn == rhs.todayColumn
             && lhs.isRevealed == rhs.isRevealed
@@ -59,8 +56,9 @@ struct TimetableWeekStrip: View, Equatable {
     }
 
     var body: some View {
-        let rowCount = TimetableWeekGrid.slots(for: meetings).count
-        let pages = (1...max(weekCount, 1)).map { page(for: $0) }
+        let layout = layouts.layout(meetings: meetings, weekCount: weekCount, order: courseOrder, scheme: colorScheme, calendar: calendar)
+        let rowCount = layout.rowCount
+        let pages = layout.pages
         // scrollTransition 的闭包不在主线程上下文里调用，先拷成局部常量
         let reduceMotion = self.reduceMotion
 
@@ -94,7 +92,8 @@ struct TimetableWeekStrip: View, Equatable {
                 // 上次收起前可能左右翻到了别处；重新拉出来时回到正在看的那一周
                 if revealed { jump(to: selectedWeek, with: proxy) }
             }
-            .onChange(of: selectedWeek) { _, week in
+            .onChange(of: isRevealed ? selectedWeek : nil) { previous, current in
+                guard previous != nil, let week = current else { return }
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
                     proxy.scrollTo(week, anchor: .center)
                 }
@@ -151,7 +150,7 @@ struct TimetableWeekStrip: View, Equatable {
         let number = Text(verbatim: "\(page.number)").font(.subheadline.weight(.bold))
         let week = Text("周").font(.caption2.weight(.semibold))
         let detail: Text
-        if let start = weekStarts[page.number] {
+        if let start = page.start {
             detail = Text(verbatim: "\(start.month)/\(start.day)").font(.caption2).foregroundColor(.secondary)
         } else {
             detail = Text(verbatim: "")
@@ -190,7 +189,7 @@ struct TimetableWeekStrip: View, Equatable {
 
     private func accessibilityLabel(for page: Page, isCurrent: Bool) -> String {
         var parts = [String(localized: "第 \(page.number) 周")]
-        if let start = weekStarts[page.number] {
+        if let start = page.start {
             parts.append(String(localized: "\(start.month)月\(start.day)日起"))
         }
         if isCurrent {
@@ -209,16 +208,54 @@ struct TimetableWeekStrip: View, Equatable {
 
     // MARK: - 数据
 
-    private struct Page: Identifiable {
+    struct Page: Identifiable {
         let number: Int
-        let marks: [WeekThumbnail.Mark]
+        let start: AcademicDate?
+        fileprivate let marks: [WeekThumbnail.Mark]
         /// 这周有几次课（同一时段的几门课分开算）
         let courseCount: Int
         var id: Int { number }
     }
 
-    /// 一周的课按课表网格同一套规则排进格子
-    private func page(for week: Int) -> Page {
+    // Cache only logical rows and marks for the current strip. Selection,
+    // accessibility and window geometry are applied at display time.
+    @MainActor final class LayoutCache {
+        private var last: Layout?
+
+        func layout(meetings: [CourseMeeting], weekCount: Int, order: [String: Int], scheme: ColorScheme,
+                    calendar: TeachingCalendar? = nil) -> Layout {
+            if let last, last.weekCount == weekCount, last.scheme == scheme, last.calendar == calendar,
+               last.order == order, last.meetings == meetings { return last }
+            let result = Layout(meetings: meetings, weekCount: weekCount, order: order, scheme: scheme, calendar: calendar)
+            last = result
+            return result
+        }
+    }
+
+    @MainActor final class Layout {
+        fileprivate let meetings: [CourseMeeting]
+        fileprivate let weekCount: Int
+        fileprivate let order: [String: Int]
+        fileprivate let scheme: ColorScheme
+        fileprivate let calendar: TeachingCalendar?
+        let rowCount: Int
+        let pages: [Page]
+
+        fileprivate init(meetings: [CourseMeeting], weekCount: Int, order: [String: Int], scheme: ColorScheme, calendar: TeachingCalendar?) {
+            self.meetings = meetings
+            self.weekCount = weekCount
+            self.order = order
+            self.scheme = scheme
+            self.calendar = calendar
+            rowCount = TimetableWeekGrid.slots(for: meetings).count
+            pages = (1...max(weekCount, 1)).map {
+                TimetableWeekStrip.page(for: $0, meetings: meetings, courseOrder: order, colorScheme: scheme, calendar: calendar)
+            }
+        }
+    }
+
+    private static func page(for week: Int, meetings: [CourseMeeting], courseOrder: [String: Int],
+                             colorScheme: ColorScheme, calendar: TeachingCalendar?) -> Page {
         let columns = TimetableWeekGrid.columns(
             for: meetings.filter { $0.weeks.contains(week) },
             dayCount: TimetableWeekGrid.weekdayTitles.count
@@ -234,7 +271,7 @@ struct TimetableWeekStrip: View, Equatable {
                 marks.append(WeekThumbnail.Mark(column: column, rows: block.rows, color: tint.mark(colorScheme)))
             }
         }
-        return Page(number: week, marks: marks, courseCount: courseCount)
+        return Page(number: week, start: try? calendar?.date(inWeek: week, on: .monday), marks: marks, courseCount: courseCount)
     }
 }
 

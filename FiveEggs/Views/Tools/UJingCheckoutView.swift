@@ -28,28 +28,31 @@ enum UJingAlipay {
 
 struct UJingCheckoutView: View {
     let session: LaundrySession
-    let service: UJingDiscovery
+    let service: SmartLaundryDiscovery
     let version: Date
     @State var initialCode: String? = nil
     var onWasherResolved: (() -> Void)? = nil
     var onPangguai: ((LaundryQRCode) -> Void)? = nil
     @State private var consumedCode = false
     @Environment(\.scenePhase) private var scene
-    @State private var dispenser: Life798Device?
-    @State private var washer: UJingWasher?
-    @State private var selected: UJingProgram?
+    @State private var dispenser: UtilityDevice?
+    @State private var washer: SmartLaundryWasher?
+    @State private var selected: SmartLaundryProgram?
     @State private var orderID: String?
-    @State private var bill: UJingBill?
+    @State private var bill: SmartLaundryBill?
     @State private var submitting = false
     @State private var paying = false
+    @State private var walletClaim: UUID?
     @State private var paid = false
     @State private var busy = false
     @State private var confirmOrder = false
     @State private var confirmPay = false
     @State private var confirmCancel = false
     @State private var visitingAlipay = false
+    @State private var returnPending = false
+    @State private var unresolved: DeviceAttempt.Record?
+    @State private var scannedCode: String?
     @State private var cancelled = false
-    @Environment(\.openURL) private var openURL
     @State private var issue: String?
 
     var body: some View {
@@ -60,7 +63,7 @@ struct UJingCheckoutView: View {
                 }, onPhoto: { photo in
                     run {
                         guard let data = try await photo.loadTransferable(type: Data.self) else {
-                            throw UJingCheckoutError.invalidCode
+                            throw SmartLaundryCheckoutError.invalidCode
                         }
                         try await route(LaundryDeviceCode.read(data))
                     }
@@ -91,7 +94,19 @@ struct UJingCheckoutView: View {
                     }
                 } else if let id = orderID {
                     paymentSection(id, washer)
-                } else if washer.canOrder && !washer.programs.isEmpty && !submitting {
+                } else if let unresolved, let scannedCode, !busy {
+                    Section {
+                        DeviceAttemptWarning(record: unresolved) {
+                            guard !busy else { throw DeviceAttempt.Failure.pending }
+                            try session.smartAttempt(.smartOrder, resource: washer.deviceID, version: version).releaseAfterReview(unresolved)
+                            self.unresolved = nil
+                            selected = nil
+                            submitting = false
+                            issue = nil
+                        }
+                        Button("刷新订单状态") { run { try await scan(scannedCode) } }.disabled(busy)
+                    }
+                } else if washer.canOrder && !washer.programs.isEmpty && !submitting && unresolved == nil {
                     modes(washer)
                 } else if !submitting {
                     Text(washer.reason ?? "暂无可用洗衣模式，请在 U 净中查看。")
@@ -113,12 +128,23 @@ struct UJingCheckoutView: View {
             Button("创建订单") {
                 guard let washer, let selected, !submitting, orderID == nil else { return }
                 run {
+                    let slot = try session.smartAttempt(.smartOrder, resource: washer.deviceID, version: version)
+                    if let old = try slot.read() {
+                        if let id = old.order { orderID = id; try await loadBill(id, washer) }
+                        else { unresolved = old }
+                        return
+                    }
+                    let record = try slot.begin(mode: String(selected.id))
+                    defer { slot.finishRequest(record) }
                     submitting = true
+                    unresolved = record
                     let id = try await session.authorizedUJing("createOrder") {
                         try await service.createWasherOrder(washer: washer, program: selected, credential: $0)
                     }
                     orderID = id
                     submitting = false
+                    unresolved = nil
+                    try slot.attach(id, to: record)
                     try await loadBill(id, washer)
                 }
             }
@@ -135,9 +161,13 @@ struct UJingCheckoutView: View {
                         }
                         guard session.ujingModifiedAt == version else { return }
                         cancelled = true
+                        if let washer { finishOrder(current.orderID, device: washer) }
                         await session.refreshUJingRunning()
                     } catch {
-                        issue = "未能确认取消结果，请刷新订单核对状态。"
+                        guard session.ujingModifiedAt == version, !(error is CancellationError) else { return }
+                        let failure = WUSTOperation.laundryChange.failure(for: error)
+                        issue = [.busy, .denied].contains(failure.code) ? failure.localizedDescription
+                            : "未能确认取消结果，请刷新订单核对状态。"
                     }
                 }
             }
@@ -149,16 +179,26 @@ struct UJingCheckoutView: View {
             Button("前往支付宝") {
                 guard let bill, bill.canPayDirectly, !paying, !paid else { return }
                 run {
+                    let slot = try session.smartAttempt(.wallet, resource: bill.orderID, version: version)
+                    if try slot.read() != nil { paying = true; try await verify(bill.orderID); return }
+                    guard UIApplication.shared.canOpenURL(URL(string: "alipays://")!) else {
+                        issue = "无法打开支付宝，请确认已安装并在 U净生活中核对订单。"
+                        return
+                    }
+                    let record = try slot.begin()
+                    defer { slot.finishRequest(record) }
                     paying = true
-                    let action = try await session.authorizedUJing("prepareAlipay") { try await service.prepareAlipay(bill: bill, credential: $0) }
+                    walletClaim = record.id
+                    let action = try await session.authorizedUJing("prepareWalletPayment") { try await service.prepareWalletPayment(bill: bill, credential: $0) }
                     guard session.ujingModifiedAt == version else { return }
                     switch action {
                     case .openCashier(let value): UJingAlipay.launch(value)
-                    case .openAlipayURL(let url):
+                    case .openWalletURL(let url):
                         visitingAlipay = true
-                        paying = false
                         if !(await UIApplication.shared.open(url)) {
                             visitingAlipay = false
+                            try slot.resolve(record)
+                            paying = false
                             issue = "无法打开支付宝，请确认已安装并在 U净生活中核对订单。"
                         }
                     case .checkStatus: try await verify(bill.orderID)
@@ -168,7 +208,7 @@ struct UJingCheckoutView: View {
         } message: { Text(summary) }
     }
 
-    @ViewBuilder private func modes(_ device: UJingWasher) -> some View {
+    @ViewBuilder private func modes(_ device: SmartLaundryWasher) -> some View {
         Section("洗衣模式") {
             ForEach(device.programs) { mode in
                 Button {
@@ -198,7 +238,7 @@ struct UJingCheckoutView: View {
         }
     }
 
-    private func paymentSection(_ id: String, _ device: UJingWasher) -> some View {
+    private func paymentSection(_ id: String, _ device: SmartLaundryWasher) -> some View {
         Section {
             if let bill {
                 if let mode = device.programs.first(where: { $0.id == bill.programID }) ?? selected {
@@ -212,7 +252,10 @@ struct UJingCheckoutView: View {
                 LabeledContent("订单状态", value: remark)
             }
             if paying {
-                Button("查询付款结果") { run { try await verify(id) } }
+                Button("查询付款结果") { run {
+                    try await verify(id)
+                    if !paid { try await loadBill(id, device) }
+                } }
             } else {
                 if let bill, bill.pending {
                     if bill.canPayDirectly {
@@ -220,10 +263,17 @@ struct UJingCheckoutView: View {
                     } else if bill.amountFen > 0 {
                         Button("打开支付宝 U净生活", systemImage: "arrow.up.right.square") {
                             guard let url = URL(string: "alipays://platformapi/startapp?appId=2021002174638299&page=pages/home/home") else { return }
-                            visitingAlipay = true
-                            openURL(url) { opened in
-                                if !opened {
+                            run {
+                                let slot = try session.smartAttempt(.wallet, resource: id, version: version)
+                                if try slot.read() != nil { paying = true; try await verify(id); return }
+                                let record = try slot.begin()
+                                defer { slot.finishRequest(record) }
+                                visitingAlipay = true
+                                paying = true
+                                if !(await UIApplication.shared.open(url)) {
+                                    try slot.resolve(record)
                                     visitingAlipay = false
+                                    paying = false
                                     issue = "请在支付宝搜索“U净生活”，进入我的订单付款。"
                                 }
                             }
@@ -260,17 +310,41 @@ struct UJingCheckoutView: View {
         busy = true
         issue = nil
         Task { @MainActor in
-            defer { busy = false }
+            defer {
+                busy = false
+                walletClaim = nil
+                if returnPending {
+                    returnPending = false
+                    checkReturn()
+                }
+            }
             do { try await work() }
             catch {
+                guard session.ujingModifiedAt == version, !(error is CancellationError) else { return }
                 LaundryDiagnostics.ujingFailure("checkout", error)
-                if submitting { issue = "下单结果未确认，请返回查看本人订单，勿重复下单。" }
+                if let failure = error as? WUSTFailure, failure.operation == .laundryChange,
+                   failure.recovery != .checkResult, [.busy, .denied, .input].contains(failure.code) {
+                    if submitting, let unresolved, let washer,
+                       let slot = try? session.smartAttempt(.smartOrder, resource: washer.deviceID, version: version) {
+                        try? slot.resolve(unresolved)
+                        self.unresolved = nil
+                    }
+                    if paying, let orderID,
+                       let slot = try? session.smartAttempt(.wallet, resource: orderID, version: version),
+                       let record = try? slot.read(), record.id == walletClaim {
+                        try? slot.resolve(record)
+                    }
+                    submitting = false
+                    paying = false
+                    issue = failure.localizedDescription
+                }
+                else if submitting { issue = "下单结果未确认，请返回查看本人订单，勿重复下单。" }
                 else if paying { issue = "付款结果未确认，请查询订单，勿重复支付。" }
-                else if error as? LaundryDeviceStartError == .ambiguousQRCodes {
+                else if WUSTOperation.deviceRead.failure(for: error).code == .ambiguous {
                     issue = String(localized: "照片中有多个设备码，请只保留目标机器的二维码。")
                 }
-                else if error is LaundryDeviceStartError { issue = UJingCheckoutError.invalidCode.localizedDescription }
-                else if error is UJingError || error is UJingCheckoutError { issue = error.localizedDescription }
+                else if error is LaundryDeviceStartError { issue = SmartLaundryCheckoutError.invalidCode.localizedDescription }
+                else if error is SmartLaundryError || error is SmartLaundryCheckoutError { issue = error.localizedDescription }
                 else { issue = "操作未完成，请检查网络或二维码。" }
             }
         }
@@ -285,12 +359,12 @@ struct UJingCheckoutView: View {
             dispenser = water
         case .ujing(let link): try await scan(link)
         case .pangguai(let value):
-            guard let onPangguai else { throw UJingCheckoutError.invalidCode }
+            guard let onPangguai else { throw SmartLaundryCheckoutError.invalidCode }
             onPangguai(value)
         }
     }
 
-    func scanAndRecord(_ code: String, preferences: LaundryPreferences) async throws -> UJingWasher {
+    func scanAndRecord(_ code: String, preferences: LaundryPreferences) async throws -> SmartLaundryWasher {
         guard session.ujingModifiedAt == version else { throw CancellationError() }
         let device = try await session.authorizedUJing("scanWasher") { try await service.scanWasher(qrCode: code, credential: $0) }
         guard session.ujingModifiedAt == version else { throw CancellationError() }
@@ -301,28 +375,71 @@ struct UJingCheckoutView: View {
     private func scan(_ code: String) async throws {
         washer = nil
         selected = nil
+        scannedCode = code
+        unresolved = nil
         let device = try await scanAndRecord(code, preferences: session.ujingPreferences)
         try Task.checkCancellation()
         onWasherResolved?()
         washer = device
         LaundryDiagnostics.ujing("washer.saved")
-        if let id = device.existingOrderID {
+        let slot = try session.smartAttempt(.smartOrder, resource: device.deviceID, version: version)
+        let pending = try slot.read()
+        if let id = device.existingOrderID ?? pending?.order {
+            if let pending, pending.order == nil { try slot.attach(id, to: pending) }
+            submitting = false
             orderID = id
             try await loadBill(id, device)
-        }
+        } else { unresolved = pending }
     }
 
-    private func loadBill(_ id: String, _ device: UJingWasher) async throws {
+    private func finishOrder(_ id: String, device: SmartLaundryWasher) {
+        if let slot = try? session.smartAttempt(.smartOrder, resource: device.deviceID, version: version),
+           let record = try? slot.read(), record.order == id { try? slot.resolve(record) }
+        if let slot = try? session.smartAttempt(.wallet, resource: id, version: version),
+           let record = try? slot.read() { try? slot.resolve(record) }
+    }
+
+    private func loadBill(_ id: String, _ device: SmartLaundryWasher) async throws {
         guard session.ujingModifiedAt == version else { return }
         bill = nil
         let current = try await session.authorizedUJing("bill") { try await service.fetchBill(orderID: id, washer: device, credential: $0) }
-        if let selected, let mode = current.programID, mode != selected.id { throw UJingCheckoutError.mismatch }
+        if let selected, let mode = current.programID, mode != selected.id { throw SmartLaundryCheckoutError.mismatch }
         guard session.ujingModifiedAt == version else { return }
         bill = current
-        paid = current.paid
+        paid = paid || current.paid
+        if paid {
+            paying = false
+            finishOrder(id, device: device)
+        } else if !current.pending {
+            // "Not payable" alone also covers a pending server transition.
+            let detail = try await session.authorizedUJing("orderDetail") { credential in
+                guard let identifier = WUSTIdentifier<SmartLaundryOrder>(id) else {
+                    throw SmartLaundryCheckoutError.mismatch
+                }
+                return try await service.fetchOrderDetail(identifier: identifier, credential: credential)
+            }
+            guard detail.id == id, detail.deviceID == device.deviceID else { throw SmartLaundryCheckoutError.mismatch }
+            if detail.status == 53 {
+                cancelled = true
+                paying = false
+                finishOrder(id, device: device)
+            } else {
+                issue = "付款结果未确认，请查询订单，勿重复支付。"
+            }
+        } else {
+            let slot = try session.smartAttempt(.wallet, resource: id, version: version)
+            paying = try slot.read() != nil
+            if paying { issue = "付款结果未确认，请查询订单，勿重复支付。" }
+        }
+        if let failure = current.paymentMethodFailure {
+            LaundryDiagnostics.ujingFailure("paymentMethods", failure)
+            issue = "未能读取付款方式，请刷新订单。"
+        }
     }
 
     private func checkReturn() {
+        guard !paid, !cancelled, paying || visitingAlipay else { return }
+        if busy { returnPending = true; return }
         if visitingAlipay, let orderID, let washer {
             visitingAlipay = false
             run {
@@ -342,6 +459,7 @@ struct UJingCheckoutView: View {
             if try await session.authorizedUJing("paymentStatus", { try await service.isPaymentConfirmed(orderID: id, credential: $0) }) {
                 LaundryDiagnostics.ujing("payment.confirmed")
                 paid = true
+                if let washer { finishOrder(id, device: washer) }
                 await session.refreshUJingRunning()
                 return
             }
@@ -353,9 +471,9 @@ struct UJingCheckoutView: View {
 
 private struct UJingStartSection: View {
     let session: LaundrySession
-    let service: UJingDiscovery
+    let service: SmartLaundryDiscovery
     let version: Date
-    let washer: UJingWasher
+    let washer: SmartLaundryWasher
     let orderID: String
     @Environment(\.scenePhase) private var scene
     @State private var status: Int?
@@ -364,6 +482,7 @@ private struct UJingStartSection: View {
     @State private var starting = false
     @State private var checking = false
     @State private var sent = false
+    @State private var pendingStart: DeviceAttempt.Record?
     @State private var operation: Task<Void, Never>?
 
     var body: some View {
@@ -376,6 +495,15 @@ private struct UJingStartSection: View {
                       systemImage: "washer")
             } else if !washer.supportsBluetoothStart {
                 Text("无法确认这台机器的蓝牙模块，请在 U 净官方应用中启动。")
+            } else if status == 20, let pendingStart {
+                DeviceAttemptWarning(record: pendingStart) {
+                    guard !checking, !starting else { throw DeviceAttempt.Failure.pending }
+                    guard status == 20, self.pendingStart == pendingStart else { throw DeviceAttempt.Failure.changed }
+                    try session.smartAttempt(.bluetooth, resource: orderID, version: version).releaseAfterReview(pendingStart)
+                    self.pendingStart = nil
+                    sent = false
+                    message = nil
+                }
             } else if status == 20 && !sent {
                 Button("蓝牙启动洗衣机", systemImage: "play.fill") { confirm = true }
                     .disabled(checking)
@@ -415,15 +543,21 @@ private struct UJingStartSection: View {
         defer { checking = false }
         do {
             let detail = try await session.authorizedUJing("orderDetail") {
-                try await service.fetchOrderDetail(orderID: orderID, credential: $0)
+                guard let identifier = WUSTIdentifier<SmartLaundryOrder>(orderID) else {
+                    throw WUSTOperation.laundryOrder.failure(for: WUSTFailureReason.format)
+                }
+                return try await service.fetchOrderDetail(identifier: identifier, credential: $0)
             }
-            guard detail.deviceID == washer.deviceID else { throw UJingBluetoothError.notReady }
+            guard detail.id == orderID, detail.deviceID == washer.deviceID else { throw SmartLaundryBluetoothError.notReady }
+            let slot = try session.smartAttempt(.bluetooth, resource: orderID, version: version)
+            pendingStart = try slot.read()
             status = detail.status
             if let status, [21, 22, 24, 30, 40].contains(status) {
                 sent = true
+                if let pendingStart { try? slot.resolve(pendingStart); self.pendingStart = nil }
                 message = nil
             } else if sent {
-                message = UJingBluetoothError.uncertain.localizedDescription
+                message = SmartLaundryBluetoothError.uncertain.localizedDescription
             } else {
                 message = status == 20 ? nil : (detail.statusRemark ?? "当前订单暂不可启动。")
             }
@@ -438,17 +572,30 @@ private struct UJingStartSection: View {
         do {
             try Task.checkCancellation()
             guard version == session.ujingModifiedAt else { return }
+            let slot = try session.smartAttempt(.bluetooth, resource: orderID, version: version)
+            if let record = try slot.read() { pendingStart = record; sent = true; return }
+            let record = try slot.begin()
+            pendingStart = record
+            defer { slot.finishRequest(record) }
             let detail = try await session.authorizedUJing("bluetoothStart") {
                 try await service.startBluetoothWasher(washer, orderID: orderID, credential: $0)
             }
             sent = true
+            if let status = detail.status, [21, 22, 24, 30, 40].contains(status) {
+                try? slot.resolve(record)
+                pendingStart = nil
+            }
             status = detail.status
             await session.refreshUJingRunning()
-        } catch let error as UJingBluetoothError {
+        } catch let failure as WUSTFailure {
+            if failure.recovery == .checkResult { sent = true }
+            if failure.code == .inconsistent { status = nil }
+            message = failure.localizedDescription
+        } catch let error as SmartLaundryBluetoothError {
             if error == .uncertain { sent = true }
             if error == .notReady { status = nil }
             message = error.localizedDescription
-        } catch let error as UJingError {
+        } catch let error as SmartLaundryError {
             message = error.localizedDescription
         } catch {
             message = "连接未完成，请核对机身和订单状态后再操作。"

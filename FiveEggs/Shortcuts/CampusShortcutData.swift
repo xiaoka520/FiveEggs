@@ -9,6 +9,10 @@ enum CampusShortcutData {
         let location: String?
         let sections: String?
 
+        var datedDescription: String {
+            [start.map(CampusShortcutData.dayLabel), description].compactMap { $0 }.joined(separator: "\n")
+        }
+
         var description: String {
             let time = start.map { date in
                 var format = Date.FormatStyle(date: .omitted, time: .shortened)

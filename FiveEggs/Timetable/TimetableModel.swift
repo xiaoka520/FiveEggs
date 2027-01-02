@@ -1,11 +1,13 @@
 import Foundation
 import Observation
+import OSLog
 import WUSTFoundation
 
 @Observable
 final class TimetableModel {
     private let fetchTerms: () async throws -> AcademicTermList
     private let fetchTimetable: (AcademicTerm) async throws -> Timetable
+    private let recheckFullTerm: ((AcademicTerm) async throws -> Timetable)?
     private let fetchCalendar: () async throws -> TeachingCalendar
     private let retryFailedRecovery: () -> Void
     private let store: TimetableStore
@@ -22,12 +24,14 @@ final class TimetableModel {
     private var requestID: UUID?
     private var didFetchTerms = false
     private var lastLoadDay: AcademicDate?
+    private var lastScheduleRead: Date?
     // The portal may offer a future term while its date-based calendar still describes this one.
     private var portalTermID: String?
     private var previousCalendarStart: AcademicDate?
     private var lastFetchedTermID: String?
     private(set) var calendar: TeachingCalendar?
     private(set) var problem: Problem?
+    private(set) var loadInterrupted = false
     private(set) var chosenTermID: String?
     // Only the visible timetable should start network work after a cloud-only term change.
     private(set) var loadTrigger = UUID()
@@ -43,6 +47,15 @@ final class TimetableModel {
 
     private static func loadProblem(_ error: Error) -> Problem {
         switch error {
+        case let failure as WUSTFailure:
+            switch failure.code {
+            case .expired: return .signInRequired
+            case .teachingUnavailable, .maintenance: return .teachingUnavailable
+            case .input, .inconsistent: return .queryMismatch
+            default:
+                if failure.category == .network { return .network }
+                return failure.category == .data ? .unreadable : .unavailable
+            }
         case WUSTLoginClientError.notAuthenticated, TimetableError.authenticationRequired:
             return .signInRequired
         case WUSTLoginClientError.teachingSessionUnavailable:
@@ -68,6 +81,7 @@ final class TimetableModel {
         fetchTerms: @escaping () async throws -> AcademicTermList,
         fetchTimetable: @escaping (AcademicTerm) async throws -> Timetable,
         fetchCalendar: @escaping () async throws -> TeachingCalendar,
+        recheckFullTerm: ((AcademicTerm) async throws -> Timetable)? = nil,
         retryFailedRecovery: @escaping () -> Void = {},
         cache: CampusCache? = nil,
         onLocalChange: @escaping () -> Void = {},
@@ -76,6 +90,7 @@ final class TimetableModel {
         self.fetchTerms = fetchTerms
         self.fetchTimetable = fetchTimetable
         self.fetchCalendar = fetchCalendar
+        self.recheckFullTerm = recheckFullTerm
         self.retryFailedRecovery = retryFailedRecovery
         store = TimetableStore(cache: cache)
         self.onLocalChange = onLocalChange
@@ -93,11 +108,39 @@ final class TimetableModel {
         }
     }
 
+    // Scope diagnostics to the WF read. Account recovery and interactive challenges
+    // stay outside the error mapper and retain their existing control flow.
+    static func diagnosedRead<Value: Sendable>(_ stage: StaticString,
+                                              _ read: () async throws -> Value) async throws -> Value {
+        try await WUSTOperation.timetable.perform(diagnostics: { event in
+            guard event.status != nil || event.failure != nil else { return }
+            AppDebug.log("timetable.\(stage) id=\(event.id.uuidString.prefix(8)) ms=\(event.elapsedMilliseconds) status=\(event.status ?? 0) code=\(event.failure?.code.rawValue ?? "ok") retries=\(event.retryCount)")
+        }, read)
+    }
+
     convenience init(session: CampusSession, onLocalChange: @escaping () -> Void = {}) {
         self.init(
-            fetchTerms: { try await session.request(replay: .readOnly) { try await $0.fetchAcademicTerms() } },
-            fetchTimetable: { term in try await session.request(replay: .readOnly) { try await $0.fetchTimetable(term: term) } },
-            fetchCalendar: { try await session.request(replay: .readOnly) { try await $0.fetchTeachingCalendar() } },
+            fetchTerms: {
+                try await session.request(replay: .readOnly) { client in
+                    try await Self.diagnosedRead("terms") { try await client.fetchAcademicTerms() }
+                }
+            },
+            fetchTimetable: { term in
+                try await session.request(replay: .readOnly) { client in
+                    try await Self.diagnosedRead("schedule") { try await client.fetchTimetable(term: term) }
+                }
+            },
+            fetchCalendar: {
+                try await session.request(replay: .readOnly) { client in
+                    try await Self.diagnosedRead("calendar") { try await client.fetchTeachingCalendar() }
+                }
+            },
+            recheckFullTerm: { term in
+                try await session.request(replay: .existingOnly) { client in
+                    // WF verifies term, unfiltered week, template and all seven weekday columns.
+                    try await Self.diagnosedRead("confirmSchedule") { try await client.fetchTimetable(term: term) }
+                }
+            },
             retryFailedRecovery: { session.retryFailedRecovery() },
             cache: session.cache,
             onLocalChange: onLocalChange
@@ -113,22 +156,47 @@ final class TimetableModel {
             ?? terms.first { $0.id == termList?.selectedTermID }
     }
 
-    var visibleTimetable: Timetable? {
+    // Read observed inputs before checking the cache so that even a hit keeps
+    // SwiftUI subscribed to replacements and custom edits for the visible term.
+    private struct VisibleTerm {
+        let term: AcademicTerm
+        let imported: Timetable?
+        let custom: [String: CloudTimetable.CustomCourse]?
+        let value: Timetable?
+        let lastWeek: Int
+        let order: [String: Int]
+    }
+    @ObservationIgnored private var lastVisibleTerm: VisibleTerm?
+
+    private var visibleTerm: VisibleTerm? {
         guard let term = selectedTerm else { return nil }
         let imported = timetable?.term.id == term.id ? timetable : nil
+        let entries = customCourses[term.id]
+        if let lastVisibleTerm, lastVisibleTerm.term == term, lastVisibleTerm.imported == imported,
+           lastVisibleTerm.custom == entries { return lastVisibleTerm }
         let custom = customMeetings(termID: term.id)
-        guard imported != nil || !custom.isEmpty else { return nil }
-        return Timetable(term: term, meetings: (imported?.meetings ?? []) + custom)
+        let meetings = (imported?.meetings ?? []) + custom
+        let value = imported == nil && meetings.isEmpty ? nil : Timetable(term: term, meetings: meetings)
+        let updated = VisibleTerm(term: term, imported: imported, custom: entries, value: value,
+                                  lastWeek: meetings.lazy.flatMap(\.weeks).max() ?? 1,
+                                  order: CourseTint.order(for: meetings.map(\.name)))
+        lastVisibleTerm = updated
+        return updated
     }
 
-    func companionSchedule() async -> WatchSnapshot.Schedule? {
-        await currentSchedule()?.schedule
+    var visibleTimetable: Timetable? { visibleTerm?.value }
+    var courseOrder: [String: Int] { visibleTerm?.order ?? [:] }
+
+    func waitForCachedTimetable() async {
+        await cacheRestoreTask?.value
     }
 
     func currentSchedule() async -> (term: String, schedule: WatchSnapshot.Schedule, meetings: [CourseMeeting])? {
         await cacheRestoreTask?.value
         guard let termID = termList?.selectedTermID else { return nil }
-        let cached = await store.schedule(termID)
+        // A complete in-memory pair already has priority over both fields on disk.
+        let needsDisk = timetable?.term.id != termID || !isCurrentTerm || calendar == nil
+        let cached = needsDisk ? await store.schedule(termID) : nil
         let current = timetable?.term.id == termID ? timetable : cached?.timetable
         let teachingCalendar = (isCurrentTerm ? calendar : nil) ?? cached?.calendar
         guard let teachingCalendar, let current, termList?.selectedTermID == termID,
@@ -136,9 +204,14 @@ final class TimetableModel {
         let campus = UserDefaults.standard.string(forKey: TimetableCampus.storageKey)
             .flatMap(TimetableCampus.init(rawValue:)) ?? .huangjiahu
         let meetings = current.meetings + customMeetings(termID: termID)
-        guard let schedule = WatchScheduleBuilder.make(meetings: meetings, calendar: teachingCalendar, campus: campus)
+        guard let result = WatchScheduleBuilder.build(meetings: meetings, calendar: teachingCalendar, campus: campus)
         else { return nil }
-        return (termID, schedule, meetings)
+        return (termID, result.schedule, result.meetings)
+    }
+
+    var watchCustomCourseCount: Int {
+        guard let term = termList?.selectedTermID else { return 0 }
+        return customMeetings(termID: term).reduce(0) { $0 + max(1, TimetableCampus.runs($1.sections).count) }
     }
 
     private func customMeetings(termID: String) -> [CourseMeeting] {
@@ -246,6 +319,7 @@ final class TimetableModel {
         requestID = request
         selectionVersion = UUID()
         problem = nil
+        loadInterrupted = false
         lastFetchedTermID = nil
         timetable = nil
         calendar = nil
@@ -302,7 +376,7 @@ final class TimetableModel {
     }
 
     var weekCount: Int {
-        max(calendar?.totalWeeks ?? 1, visibleTimetable?.meetings.flatMap(\.weeks).max() ?? 1)
+        max(calendar?.totalWeeks ?? 1, visibleTerm?.lastWeek ?? 1)
     }
 
     func currentWeek(at date: Date) -> Int? {
@@ -344,12 +418,14 @@ final class TimetableModel {
 
     private func restoreCachedTerms() async {
         guard let cache else { return }
+        let interval = AppDebug.performance.beginInterval("RestoreTimetable", id: AppDebug.performance.makeSignpostID())
+        defer { AppDebug.performance.endInterval("RestoreTimetable", interval) }
         let token = await cache.state()
         guard let terms = await store.terms(),
               await cache.state().generation == token.generation, !Task.isCancelled else { return }
         guard termList == nil else { return }
         replaceTerms(terms)
-        await showCachedSchedule()
+        await showCachedSchedule(expectedVersion: selectionVersion, expectedCache: token)
     }
 
     private func showCachedSchedule(expectedVersion: UUID? = nil, expectedCache: CampusCache.State? = nil) async {
@@ -384,14 +460,27 @@ final class TimetableModel {
         timetable = cached.timetable
         calendar = isCurrentTerm ? cached.calendar : nil
         week = currentWeek(at: clock(.now)) ?? cached.timetable.meetings.flatMap(\.weeks).min() ?? 1
+        AppDebug.performance.emitEvent("CachedScheduleApplied")
     }
 
     func load(refresh: Bool = false) async {
+        await load(refresh: refresh, automaticCompanion: false)
+    }
+
+    func refreshForCompanion(manual: Bool) async {
+        await load(refresh: manual, automaticCompanion: !manual)
+    }
+
+    private func load(refresh: Bool, automaticCompanion: Bool) async {
         await cacheRestoreTask?.value
         guard !Task.isCancelled, !isLoading else { return }
         let today = try? AcademicDate(date: clock(.now))
         let newDay = lastLoadDay != today
-        if !refresh && !newDay && problem == nil && didFetchTerms && lastFetchedTermID == selectedTerm?.id { return }
+        if !refresh && !newDay && problem == nil && didFetchTerms && lastFetchedTermID == selectedTerm?.id {
+            // The visible timetable may already have completed while the Watch read its cache.
+            if !automaticCompanion { return }
+            if let lastScheduleRead, (0..<900).contains(clock(.now).timeIntervalSince(lastScheduleRead)) { return }
+        }
 
         if refresh { retryFailedRecovery() }
 
@@ -399,10 +488,10 @@ final class TimetableModel {
         var version = selectionVersion
         var trace = AppDebug.Trace("timetable.load manual=\(refresh)", id: id)
         defer { trace?.finish() }
-        // Only report fixed stages and WF's timetable error cases (the only payload is HTTP status).
+        // Log stable codes without parsed course content.
         func report(_ stage: StaticString, _ error: Error) {
             guard AppDebug.enabled else { return }
-            let reason = (error as? TimetableError).map { String(describing: $0) } ?? String(describing: type(of: error))
+            let reason = WUSTOperation.timetable.failure(for: error).code.rawValue
             AppDebug.log("[\(id.uuidString.prefix(8))] timetable.\(stage) failed reason=\(reason)")
         }
         func readSchedule(_ term: AcademicTerm, stage: StaticString) async throws -> Timetable {
@@ -417,8 +506,12 @@ final class TimetableModel {
         var didUpdateCache = false
         requestID = id
         problem = nil
+        loadInterrupted = false
         defer {
-            if requestID == id { requestID = nil }
+            if requestID == id {
+                requestID = nil
+                loadInterrupted = problem == nil && timetable == nil && (termList == nil || selectedTerm != nil)
+            }
             if didUpdateCache { onLocalChange() }
         }
 
@@ -427,9 +520,11 @@ final class TimetableModel {
 
         do {
             var refreshProblem: Problem?
-            if !didFetchTerms || refresh || newDay {
+            if !didFetchTerms || refresh || automaticCompanion || newDay {
                 do {
+                    AppDebug.performance.emitEvent("TermsQueryStarted")
                     let incoming = try await fetchTerms()
+                    guard !incoming.terms.isEmpty else { throw TimetableError.invalidTableStructure }
                     if let cacheToken, await cache?.state().generation != cacheToken.generation { return }
                     guard requestID == id, !Task.isCancelled else { return }
                     let list = retainingActiveTerm(incoming)
@@ -444,7 +539,7 @@ final class TimetableModel {
                         await showCachedSchedule(expectedVersion: version, expectedCache: cacheToken)
                     }
                     guard requestID == id, selectionVersion == version, !Task.isCancelled else { return }
-                } catch WUSTLoginClientError.notAuthenticated {
+                } catch where WUSTOperation.login.failure(for: error).code == .expired {
                     #if DEBUG
                     LoginDiagnostics.record("timetable terms require sign-in")
                     #endif
@@ -453,7 +548,7 @@ final class TimetableModel {
                     trace?.result("verificationRequired")
                     return
                 } catch {
-                    guard selectedTerm != nil, !(error is CancellationError),
+                    guard selectedTerm != nil, !campusReadCancelled(error),
                           requestID == id, !Task.isCancelled else { throw error }
                     report("terms", error)
                     refreshProblem = Self.loadProblem(error)
@@ -461,9 +556,8 @@ final class TimetableModel {
             }
             guard let term = selectedTerm else { return }
             if AppDebug.enabled {
-                let semester = Self.successor(of: term.id) == nil ? "unknown" : term.id
                 let cached = timetable?.term.id == term.id
-                AppDebug.log("[\(id.uuidString.prefix(8))] timetable.schedule term=\(semester) cached=\(cached) portalMatch=\(portalTermID == term.id)")
+                AppDebug.log("[\(id.uuidString.prefix(8))] timetable.schedule cached=\(cached) portalMatch=\(portalTermID == term.id)")
             }
             func stillSelected() -> Bool {
                 requestID == id && selectionVersion == version && selectedTerm?.id == term.id && !Task.isCancelled
@@ -472,15 +566,37 @@ final class TimetableModel {
             let weekBeforeFetch = week
             let result: Timetable
             do {
-                result = try await readSchedule(term, stage: stage)
-            } catch WUSTLoginClientError.notAuthenticated {
+                result = try await AcademicResult.confirm(hasRows: { value in
+                    guard value.term.id == term.id else { throw TimetableError.selectionNotReflected }
+                    return !value.meetings.isEmpty
+                }, previouslyPopulated: {
+                    // A failed term lookup cannot establish the scope of an empty response.
+                    guard refreshProblem == nil, didFetchTerms else { throw TimetableError.invalidTableStructure }
+                    if timetable?.term.id == term.id, timetable?.meetings.isEmpty == false { return true }
+                    let saved = await store.schedule(term.id)
+                    return saved?.timetable.term.id == term.id && saved?.timetable.meetings.isEmpty == false
+                }) { confirming in
+                    guard stillSelected() else { throw CancellationError() }
+                    guard confirming else { return try await readSchedule(term, stage: stage) }
+                    if let cacheToken, await cache?.state().generation != cacheToken.generation { throw CancellationError() }
+                    guard stillSelected() else { throw CancellationError() }
+                    stage = "confirmSchedule"
+                    if let recheckFullTerm {
+                        let checked = try await recheckFullTerm(term)
+                        if let cacheToken, await cache?.state().generation != cacheToken.generation { throw CancellationError() }
+                        return checked
+                    }
+                    let unverified = try await readSchedule(term, stage: stage)
+                    guard !unverified.meetings.isEmpty else { throw TimetableError.invalidTableStructure }
+                    return unverified
+                }
+            } catch where WUSTOperation.login.failure(for: error).code == .expired {
                 #if DEBUG
                 LoginDiagnostics.record("timetable schedule requires sign-in")
                 #endif
                 throw WUSTLoginClientError.notAuthenticated
             }
             guard stillSelected() else { return }
-            guard result.term.id == term.id else { throw TimetableError.selectionNotReflected }
 
             // The calendar endpoint is date-based and cannot be scoped to a different term.
             let isSameTerm = timetable?.term.id == term.id
@@ -497,13 +613,16 @@ final class TimetableModel {
                     if fetched.firstMonday != previousCalendarStart {
                         updatedCalendar = fetched
                     }
-                } catch WUSTLoginClientError.notAuthenticated {
+                } catch where WUSTOperation.login.failure(for: error).code == .expired {
                     #if DEBUG
                     LoginDiagnostics.record("timetable calendar requires sign-in")
                     #endif
                     refreshProblem = .signInRequired
                 } catch is SecondaryVerificationRequired {
                     // Keep the cached calendar until the user refreshes.
+                } catch where campusReadCancelled(error) {
+                    // A cancelled optional calendar lookup is not a schedule failure.
+                    if Task.isCancelled { return }
                 } catch {
                     report("calendar", error)
                     if updatedCalendar == nil { refreshProblem = Self.loadProblem(error) }
@@ -521,6 +640,7 @@ final class TimetableModel {
             trace?.result(refreshProblem == nil ? "success" : "partial")
             lastFetchedTermID = term.id
             lastLoadDay = today
+            lastScheduleRead = now
             if await store.save(CachedSchedule(timetable: result, calendar: updatedCalendar), expected: cacheToken) {
                 didUpdateCache = true
             }
@@ -576,8 +696,11 @@ final class TimetableModel {
             trace?.result("verificationRequired")
             return
         } catch {
+            guard requestID == id, !Task.isCancelled, !campusReadCancelled(error) else {
+                trace?.result("cancelled")
+                return
+            }
             trace?.failure(error)
-            guard requestID == id, !Task.isCancelled, !(error is CancellationError) else { return }
             #if DEBUG
             LoginDiagnostics.record("timetable load failed manual=\(refresh) \(LoginDiagnostics.failure(error))")
             #endif

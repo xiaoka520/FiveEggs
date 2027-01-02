@@ -3,6 +3,29 @@ import Foundation
 import Observation
 import WUSTFoundation
 
+/// Serialize only local model work. Fetching challenges and submitting credentials stay independent.
+@MainActor
+final class CaptchaModelQueue {
+    static let shared = CaptchaModelQueue()
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func recognize(_ work: @MainActor () async throws -> String) async throws -> String {
+        try Task.checkCancellation()
+        if busy {
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            busy = true
+        }
+        defer {
+            if waiting.isEmpty { busy = false }
+            else { waiting.removeFirst().resume() }
+        }
+        try Task.checkCancellation()
+        return try await work()
+    }
+}
+
 nonisolated struct EducgTaskCache {
     struct Entry: Codable {
         let tasks: [EducgTask]
@@ -57,7 +80,7 @@ final class EducgSession {
     private(set) var storageFailure = false
     private(set) var expired = false
     private(set) var loading = false
-    @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var request: LearningRequest?
     @ObservationIgnored private var closed = false
 
     private let renew: @MainActor (String, String) async throws -> EducgClient
@@ -105,7 +128,6 @@ final class EducgSession {
         do {
             snapshot = try store.read()
             if snapshot != nil {
-                entry = try? cache?.read()
                 start(restoreOnly: true)
             } else if let saved = try store.renewalCredential() {
                 start(restoreOnly: true, fallbackAccount: saved.account)
@@ -120,20 +142,27 @@ final class EducgSession {
         try Task.checkCancellation()
         let challenge = try await EducgLogin.prepare(account: account)
         try Task.checkCancellation()
-        let code: String
-        if challenge.requiresCaptcha {
-            LearningLoginRetry.log("educg", "imageChallenge")
-            code = try await Task.detached(priority: .userInitiated) {
-                try EducgCaptchaRecognizer().recognize(imageData: challenge.captchaImage).code
-            }.value
-        } else {
-            LearningLoginRetry.log("educg", "studentFormWithoutImage")
-            code = ""
-        }
+        let code = try await suggestedCode(for: challenge)
         try Task.checkCancellation()
         let client = try await challenge.login(password: password, captchaCode: code)
         try Task.checkCancellation()
         return client
+    }
+
+    static func suggestedCode(for challenge: EducgLogin) async throws -> String {
+        let code: String
+        if challenge.requiresCaptcha {
+            LearningLoginRetry.log("educg", "imageChallenge")
+            code = try await CaptchaModelQueue.shared.recognize {
+                try await Task.detached(priority: .userInitiated) {
+                    try EducgCaptchaRecognizer().recognize(imageData: challenge.captchaImage).code
+                }.value
+            }
+        } else {
+            LearningLoginRetry.log("educg", "studentFormWithoutImage")
+            code = ""
+        }
+        return code
     }
 
     func signIn(_ candidate: EducgClient, renewalPassword: String?) {
@@ -163,24 +192,34 @@ final class EducgSession {
         }
     }
 
+    func waitForPreload() async { await request?.task.value }
+
     func refresh(force: Bool = false, preload: Bool = false) async {
-        await request?.value
+        while let request {
+            guard await request.needsFetchAfterJoining() else { return }
+        }
         guard !Task.isCancelled, connected, !closed else { return }
         if preload && (ProcessInfo.processInfo.isLowPowerModeEnabled || failure != nil) { return }
         if !force && LearningPreloader.isFresh(entry?.freshnessDate) { return }
         start()
-        await request?.value
+        await request?.task.value
     }
 
     private func start(restoreOnly: Bool = false, fallbackAccount: String? = nil) {
         guard !loading, let account = snapshot?.account ?? fallbackAccount else { return }
         loading = true
         failure = nil
-        request = Task {
+        request = LearningRequest(restoreOnly: restoreOnly, task: Task {
             defer {
                 if !Task.isCancelled { loading = false; request = nil }
             }
             do {
+                if restoreOnly, entry == nil, let cache {
+                    let cached = await LearningRequest.cached { try cache.read() }
+                    try Task.checkCancellation()
+                    guard !closed, !reloadIfChanged() else { return }
+                    entry = cached
+                }
                 LearningLoginRetry.log("educg", restoreOnly ? "restore" : "refresh")
                 var tasks: [EducgTask]?
                 do {
@@ -195,8 +234,11 @@ final class EducgSession {
                         LearningLoginRetry.log("educg", "snapshotRestored")
                         persist(restored)
                     }
+                    #if DEBUG
+                    if !restoreOnly { StartupTraffic.mark("EducgTasks") }
+                    #endif
                     if !restoreOnly { tasks = try await client?.fetchCourseTasks() }
-                } catch EducgError.loginRequired {
+                } catch where WUSTOperation.educgLogin.failure(for: error).code == .expired {
                     LearningLoginRetry.log("educg", "loginRequired")
                     try Task.checkCancellation()
                     guard !reloadIfChanged() else { return }
@@ -218,16 +260,25 @@ final class EducgSession {
                 }
                 try Task.checkCancellation()
                 guard let tasks, let client, !reloadIfChanged() else { return }
+                let confirmed = try await LearningPreloader.confirmTasks(
+                    tasks, populated: entry?.tasks.isEmpty == false, completeEmpty: { $0.isEmpty }
+                ) {
+                    guard !closed, !reloadIfChanged() else { throw CancellationError() }
+                    return try await client.fetchCourseTasks()
+                }
+                guard !closed, !reloadIfChanged() else { return }
                 persist(client)
                 LearningLoginRetry.log("educg", "tasksFetched")
-                let result = EducgTaskCache.Entry(tasks: tasks, fetchedAt: .now)
+                let result = EducgTaskCache.Entry(tasks: confirmed, fetchedAt: .now)
                 entry = result
-                do { try cache?.write(result) }
+                guard let cache else { return }
+                do { try await LearningRequest.write { try cache.write(result) } }
                 catch {
+                    guard !Task.isCancelled else { return }
                     LearningLoginRetry.log("educg", "storageFailed", error: error)
                     storageFailure = true
                 }
-            } catch is EducgCaptchaRecognitionError, is EducgLoginError {
+            } catch where [.credentials, .invalidImage, .captchaRequired, .challengeExpired].contains(WUSTOperation.educgLogin.failure(for: error).code) {
                 LearningLoginRetry.log("educg", "captchaOrLoginFailed")
                 // A rejected challenge cannot distinguish a bad code from a bad password.
                 // Stop this attempt without modifying the Keychain or the task cache.
@@ -235,7 +286,7 @@ final class EducgSession {
                 client = nil
                 expired = true
                 failure = String(localized: "希冀自动验证失败，请重试。")
-            } catch EducgError.loginRequired {
+            } catch where WUSTOperation.educgLogin.failure(for: error).code == .expired {
                 LearningLoginRetry.log("educg", "loginRequired")
                 guard !Task.isCancelled, !reloadIfChanged() else { return }
                 client = nil
@@ -249,17 +300,19 @@ final class EducgSession {
                 entry = nil
             } catch {
                 LearningLoginRetry.log("educg", "failed", error: error)
-                if !Task.isCancelled { failure = error.localizedDescription }
+                if !Task.isCancelled, !campusReadCancelled(error) {
+                    failure = campusErrorMessage(WUSTOperation.educgTasks.failure(for: error))
+                }
             }
-        }
+        })
     }
 
     func clearTasks() {
-        request?.cancel()
+        request?.task.cancel()
         request = nil
         loading = false
         entry = nil
-        do { try cache?.clear() }
+        do { try LearningRequest.clear { try cache?.clear() } }
         catch {
             LearningLoginRetry.log("educg", "storageFailed", error: error)
             storageFailure = true
@@ -294,7 +347,7 @@ final class EducgSession {
 
     func close() {
         closed = true
-        request?.cancel()
+        request?.task.cancel()
         request = nil
         loading = false
         closeConnection()

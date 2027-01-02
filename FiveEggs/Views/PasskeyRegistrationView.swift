@@ -168,8 +168,7 @@ struct PasskeyRegistrationView: View {
             try await beginRegistration(using: candidate)
         } catch is CancellationError {
             if active { issue = String(localized: "已取消学校登录验证，可重试。") }
-        } catch WUSTLoginClientError.notAuthenticated, AuthServerCredentialError.invalidCredentials,
-                PersonalCenterError.authenticationRequired {
+        } catch where [.expired, .credentials].contains(WUSTOperation.login.failure(for: error).code) {
             credential = nil
             needsPassword = true
             if !password.isEmpty { issue = String(localized: "保存的密码未通过学校验证，请输入当前密码后重试。") }
@@ -291,20 +290,17 @@ struct PasskeyRegistrationView: View {
     private func record(_ error: Error) {
         AppDebug.log("passkey.failed type=\(type(of: error)) code=\((error as NSError).code)")
         guard active else { return }
-        issue = campusErrorMessage(error)
-        if let error = error as? PasskeyRegistrationError {
-            switch error {
-            case .completionUncertain:
-                completionUncertain = true
-                registrationPrompt = nil
-            case .authenticationRequired:
-                let previous = registration
-                registration = nil
-                registrationPrompt = nil
-                stage = .account
-                Task { await previous?.cancel() }
-            default: break
-            }
+        let failure = WUSTOperation.registerPasskey.failure(for: error)
+        issue = failure.code == .unexpected ? campusErrorMessage(error) : campusErrorMessage(failure)
+        if failure.recovery == .checkResult {
+            completionUncertain = true
+            registrationPrompt = nil
+        } else if failure.code == .expired {
+            let previous = registration
+            registration = nil
+            registrationPrompt = nil
+            stage = .account
+            Task { await previous?.cancel() }
         }
     }
 }

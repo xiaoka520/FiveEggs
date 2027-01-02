@@ -135,9 +135,9 @@ struct StudentAcademicCards: View {
                 AcademicTwoColumnGrid(fields, spacing: 16) { infoCard($0) }
             }
         }
-        .onGeometryChange(for: Bool.self) { proxy in
-            proxy.size.width >= 4 * minimumCardWidth + 3 * 16
-        } action: { fitsFourCards = $0 }
+        .adaptiveLayout($fitsFourCards) { [minimumCardWidth] size in
+            size.width >= 4 * minimumCardWidth + 3 * 16
+        }
     }
 
     private func infoCard(_ field: (String, String, String)) -> some View {

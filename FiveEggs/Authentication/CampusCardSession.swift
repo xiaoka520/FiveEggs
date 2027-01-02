@@ -2,40 +2,6 @@ import Foundation
 import Observation
 import WUSTFoundation
 
-/// Keep login, rotating token pair and retry window together, including during Keychain migration.
-struct CampusCardCredential: Codable {
-    let account: String
-    let password: String
-    var snapshot: CampusCardSessionSnapshot?
-    var revision: UUID?
-    var modifiedAt: Date?
-    private(set) var pendingRetry = false
-    private(set) var lastRetry: Date?
-
-    static func item(for studentID: String, cloud: Bool = false) -> LearningItem {
-        LearningItem(service: "campusCard.renewal", studentID: studentID, cloud: cloud)
-    }
-
-    // Reserve before sending so relaunching during an attempt cannot reset the limit.
-    enum Attempt { case initial, retry }
-
-    mutating func reserve(at now: Date) -> Attempt? {
-        if let lastRetry, now.timeIntervalSince(lastRetry) >= 30 * 60 {
-            self.lastRetry = nil
-            pendingRetry = false
-        }
-        if pendingRetry {
-            guard lastRetry == nil else { return nil }
-            lastRetry = now
-            return .retry
-        }
-        pendingRetry = true
-        return .initial
-    }
-
-    mutating func succeeded() { pendingRetry = false }
-}
-
 /// Presentation and lookup data only. Readings and session credentials are not part of this record.
 struct CampusMeterPreferences: Codable, Equatable {
     let account: String
@@ -65,7 +31,14 @@ final class CampusCardSession {
     private var activeRevision: UUID?
     private let login: Login
     private let resume: (CampusCardSessionSnapshot) -> CampusCardClient
-    private var client: CampusCardClient?
+    @ObservationIgnored private var reads: CampusCardReadSession?
+    private var client: CampusCardClient? {
+        didSet {
+            if let previous = reads { Task { await previous.close() } }
+            // This model owns the account-bound Keychain transaction in remember(_:using:).
+            reads = client.map { CampusCardReadSession(client: $0, onPersistenceFailure: { _ in }) }
+        }
+    }
     private var renewalDeferred = false
     private(set) var generation = UUID()
     private(set) var submittingCardChange = false
@@ -97,7 +70,10 @@ final class CampusCardSession {
          login: @escaping Login = { account, password in
         let challenge = try await CampusCardLogin.challenge()
         try Task.checkCancellation()
-        return try await challenge.login(account: account, password: password)
+        guard CampusCardLogin.isValidPassword(password) else { throw CampusCardError.invalidCardPassword }
+        let code = try await CaptchaModelQueue.shared.recognize { try await challenge.recognizedCaptcha() }
+        try Task.checkCancellation()
+        return try await challenge.login(account: account, password: password, captcha: code)
     }) {
         account = studentID
         sync = CampusCardSync(studentID: studentID)
@@ -200,7 +176,7 @@ final class CampusCardSession {
         if selection.paths.isEmpty { restoreMeterCards() }
         recovery = Task {
             defer { if !Task.isCancelled { recovery = nil } }
-            try? await activate(client)
+            await activateOrReport(client)
         }
     }
 
@@ -323,18 +299,19 @@ final class CampusCardSession {
 
     private func recover(_ credential: CampusCardCredential) async {
         var saved = credential
-        if saved.snapshot != nil, let client {
+        if saved.snapshot != nil, let client, let reads {
             let renewed: CampusCardClient
+            let current = generation
             do {
-                renewed = try await client.renewed()
-            } catch CampusCardError.loginRequired {
+                renewed = try await reads.replacement(for: client)
+            } catch let failure as WUSTFailure where failure.code == .noRefresh || failure.code == .refreshRejected {
                 // Only a missing or rejected refresh token permits a password submission.
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, current == generation, self.reads === reads else { return }
                 saved.snapshot = nil
                 await recoverWithPassword(saved)
                 return
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, current == generation, self.reads === reads else { return }
                 // Keep the refresh token on transport, server and decoding failures.
                 expired = false
                 renewalDeferred = true
@@ -344,12 +321,13 @@ final class CampusCardSession {
                     summary.meters[index].error = issue
                     summary.meters[index].loading = false
                 }
+                restoreFailedMeterHistory()
                 notice = summary.hasReadings ? String(localized: "下方为上次查询结果。") : nil
                 return
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current == generation, self.reads === reads else { return }
             remember(renewed, using: saved)
-            try? await activate(renewed)
+            await activateOrReport(renewed)
             return
         }
         await recoverWithPassword(saved)
@@ -360,7 +338,7 @@ final class CampusCardSession {
         saved.snapshot = client.snapshot
         saved.succeeded()
         do { try store(&saved) }
-        catch { notice = String(localized: "无法更新本机钥匙串，请重新登录一卡通。") }
+        catch { notice = WUSTFailureReason.saveFailed.localizedDescription }
     }
 
     private func recoverWithPassword(_ credential: CampusCardCredential) async {
@@ -395,6 +373,12 @@ final class CampusCardSession {
             }
         }
         notice = String(localized: "自动恢复失败，请手动登录一卡通。")
+    }
+
+    private func activateOrReport(_ client: CampusCardClient) async {
+        do { try await activate(client) }
+        catch is CancellationError { return }
+        catch { notice = message(for: error) }
     }
 
     private func activate(_ newClient: CampusCardClient) async throws {
@@ -438,13 +422,13 @@ final class CampusCardSession {
         let requestedBalanceOnly = balanceOnly
         cardRequest = Task {
             do {
-                let value = try await client.cardBalance()
+                let value = try await WUSTOperation.balance.perform { try await client.fetchCardBalance().yuan }
                 guard !Task.isCancelled else { return }
                 summary.card = value
                 summary.cardError = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                if error as? CampusCardError == .loginRequired { handleExpiry(); return }
+                if isAccessExpired(error) { handleExpiry(); return }
                 summary.card = nil
                 summary.cardError = message(for: error)
             }
@@ -458,12 +442,19 @@ final class CampusCardSession {
         meterNotice = nil
         meterRequest = Task {
             await readDefault(client)
-            if !Task.isCancelled { meterRequest = nil }
+            if !Task.isCancelled {
+                restoreFailedMeterHistory()
+                meterRequest = nil
+            }
         }
     }
 
     func locations(under parent: CampusElectricityLocation?) async throws -> [CampusElectricityLocation] {
         try await cardRequestValue { try await $0.electricityLocations(under: parent) }
+    }
+
+    func cardRead<Value: Sendable>(_ kind: WUSTOperation, _ query: (CampusCardClient) async throws -> Value) async throws -> Value {
+        try await kind.perform { try await self.cardRequestValue(query) }
     }
 
     func cardRequestValue<Value: Sendable>(_ operation: (CampusCardClient) async throws -> Value) async throws -> Value {
@@ -477,7 +468,7 @@ final class CampusCardSession {
             return value
         } catch {
             guard current == generation else { throw CancellationError() }
-            if error as? CampusCardError == .loginRequired { handleExpiry() }
+            if isAccessExpired(error) { handleExpiry() }
             throw error
         }
     }
@@ -513,9 +504,9 @@ final class CampusCardSession {
                 } catch {
                     guard !Task.isCancelled else { return }
                     savingDefault = false
-                    if error as? CampusCardError == .loginRequired {
+                    if isAccessExpired(error) {
                         handleExpiry()
-                    } else if error as? CampusCardError == .bindingUnconfirmed || error is CancellationError {
+                    } else if WUSTOperation.cardChange.failure(for: error).recovery == .checkResult || error is CancellationError {
                         // Only reconcile by reading. Never retry an uncertain write.
                         await readDefault(client, reconciling: meters)
                     } else {
@@ -598,11 +589,17 @@ final class CampusCardSession {
                 }
             }
             if needsNewLocations, preferences != nil { extra = nil }
-            if needsNewLocations, !path.isEmpty,
+            // Only publish into an existing slot for the same saved primary. A changed
+            // school binding must go through saveMeterCards before recording history.
+            let early = needsNewLocations && proposed == nil && preferences?.additional != nil
+                && preferences?.primary == path.last?.bookmark && path.last?.isMeter == true
+                && summary.meters.first?.address == path.last?.address
+            async let primaryRead: Void = loadPrimaryIfNeeded(client, at: early ? path.last : nil)
+            if needsNewLocations, let primary = path.last, primary.isMeter,
                let bookmark = preferences?.additional ?? extra?.last?.bookmark {
                 do {
-                    extra = try await client.electricityPath(for: bookmark)
-                } catch CampusCardError.invalidSelection {
+                    extra = try await client.electricityPath(for: bookmark, alongside: primary)
+                } catch where WUSTOperation.cardQuery.failure(for: error).code == .input {
                     extra = nil
                     meterNotice = String(localized: "未能恢复手动添加的电表，请重新选择。")
                 }
@@ -611,10 +608,11 @@ final class CampusCardSession {
             needsNewLocations = false
             defaultKnown = true
             await showMeters(.init(defaultPath: path, additional: extra), using: client,
-                             edited: proposed != nil && proposed?.primary?.id == path.last?.id)
+                             edited: proposed != nil && proposed?.primary?.id == path.last?.id, primaryStarted: early)
+            await primaryRead
         } catch {
             guard !Task.isCancelled else { return }
-            if error as? CampusCardError == .loginRequired { handleExpiry(); return }
+            if isAccessExpired(error) { handleExpiry(); return }
             defaultKnown = false
             let issue = proposed == nil ? message(for: error) : CampusCardError.bindingUnconfirmed.localizedDescription
             if summary.meters.first?.address == nil {
@@ -629,8 +627,12 @@ final class CampusCardSession {
         }
     }
 
+    private func loadPrimaryIfNeeded(_ client: CampusCardClient, at location: CampusElectricityLocation?) async {
+        if let location { await loadMeter(client, at: location, index: 0) }
+    }
+
     private func showMeters(_ meters: MeterSelection<CampusElectricityLocation>, using client: CampusCardClient,
-                            edited: Bool) async {
+                            edited: Bool, primaryStarted: Bool = false) async {
         guard !Task.isCancelled else { return }
         let previous = selection
         let readings = summary.meters
@@ -640,16 +642,34 @@ final class CampusCardSession {
             summary.meters = [.init(error: String(localized: "尚未绑定电表，请选择第一块电表作为学校默认电表。"), loading: false)]
             return
         }
-        summary.meters = meters.paths.map { path in
+        summary.meters = meters.paths.enumerated().map { index, path in
+            if primaryStarted && index == 0 { return readings[0] }
             if let index = previous.paths.firstIndex(where: { $0.last?.bookmark == path.last?.bookmark }),
                readings.indices.contains(index) { return readings[index] }
             return .init(address: path.last?.address)
         }
-        async let first: Void = loadMeter(client, at: primary, index: 0)
+        async let first: Void = loadPrimaryIfNeeded(client, at: primaryStarted ? nil : primary)
         if let second = meters.additional?.last {
             await loadMeter(client, at: second, index: 1)
         }
         await first
+    }
+
+    // Only consult history on failure. Never copy old values into live payment
+    // or balance fields, and never identify a meter by its display name alone.
+    private func restoreFailedMeterHistory() {
+        guard visible, !closed, !item.studentID.isEmpty, let preferences, preferences.account == account,
+              summary.meters.contains(where: { $0.error != nil && $0.history == nil && !$0.hasReading }),
+              let histories = try? MeterHistory.read(item.studentID) else { return }
+        let saved = [preferences.primary, preferences.additional].compactMap { $0 }
+        for i in summary.meters.indices {
+            let row = summary.meters[i]
+            guard row.error != nil, row.history == nil, !row.hasReading else { continue }
+            let bookmark = selection.paths.indices.contains(i) ? selection.paths[i].last?.bookmark :
+                (saved.indices.contains(i) ? saved[i] : nil)
+            guard let bookmark, saved.contains(bookmark), bookmark.address == row.address else { continue }
+            summary.meters[i].history = histories.first { $0.account == account && $0.meter == bookmark }
+        }
     }
 
     private func loadMeter(_ client: CampusCardClient, at location: CampusElectricityLocation, index: Int) async {
@@ -671,14 +691,65 @@ final class CampusCardSession {
             if let value = reading.cardBalance { summary.fallback = value }
         } catch {
             guard !Task.isCancelled else { return }
-            if error as? CampusCardError == .loginRequired { handleExpiry(); return }
+            if isAccessExpired(error) { handleExpiry(); return }
             // 读数已按电表 bookmark 匹配，失败时只更新当前表的状态。
             summary.meters[index].loading = false
             summary.meters[index].error = message(for: error)
         }
     }
 
+    private func isAccessExpired(_ error: Error) -> Bool {
+        WUSTOperation.cardQuery.failure(for: error).code == .accessExpired
+    }
+
     private func message(for error: Error) -> String {
-        return (error as? CampusCardError)?.localizedDescription ?? String(localized: "查询失败，请稍后重试")
+        if let cardError = error as? CampusCardError { return cardError.localizedDescription }
+        return WUSTOperation.cardQuery.failure(for: error).localizedDescription
     }
 }
+
+#if os(iOS)
+extension CampusCardSession {
+    var watchGrant: WatchSnapshot.CardAccess? {
+        // Observe local sign-out and sync changes even when the card page isn't visible.
+        _ = generation
+        _ = activeRevision
+        guard !closed, sync.enabled, !sync.explicitlySignedOut,
+              let data = try? item.read(),
+              let saved = try? JSONDecoder().decode(CampusCardCredential.self, from: data),
+              !saved.account.isEmpty, !signedIn || account == saved.account else { return nil }
+        var grant = saved.watchGrant(studentID: studentID)
+        let stored = preferences ?? (try? CampusMeterPreferences.item(for: studentID).read())
+            .flatMap { try? JSONDecoder().decode(CampusMeterPreferences.self, from: $0) }
+        if let stored, stored.account == saved.account {
+            grant.setMeters([stored.primary, stored.additional].compactMap { $0 })
+        }
+        return grant
+    }
+
+    func readingForWatch(binding: Data) async -> WatchCardReading? {
+        guard watchGrant?.binding == binding, !savingDefault, !submittingCardChange else { return nil }
+        balanceOnly = false
+        if !restoring && !loading {
+            if signedIn && !expired { refresh() } else { restore() }
+        }
+        await cardRequest?.value
+        await meterRequest?.value
+        await recovery?.value
+        guard !closed, signedIn, !expired, !renewalDeferred, !restoring, !loading,
+              watchGrant?.binding == binding, !Task.isCancelled else { return nil }
+        let meters = summary.meters.enumerated().compactMap { index, row -> WatchCardReading.Meter? in
+            guard defaultKnown, !row.loading, row.error == nil, row.hasReading,
+                  selection.paths.indices.contains(index), let bookmark = selection.paths[index].last?.bookmark else { return nil }
+            return .init(bookmark: bookmark, quantity: row.quantity, electricity: row.balance ?? row.estimate,
+                         estimated: row.balance == nil,
+                         depletion: row.history.flatMap {
+                             MeterForecast($0.samples, kind: MeterKind($0.meter.address))?.depletion
+                         })
+        }
+        let balance = summary.cardError == nil ? summary.card : nil
+        guard balance != nil || !meters.isEmpty else { return nil }
+        return WatchCardReading(binding: binding, balance: balance, meters: meters, date: .now)
+    }
+}
+#endif

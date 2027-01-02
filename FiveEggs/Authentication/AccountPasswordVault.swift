@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import OSLog
 
 nonisolated enum AccountPasswordVault {
     static func encrypt(_ password: String, studentID: String) throws -> Data {
@@ -32,11 +33,15 @@ nonisolated enum AccountDataVault {
     }
 
     static func open(_ data: Data, authenticating identity: Data) throws -> Data {
-        try AES.GCM.open(
-            AES.GCM.SealedBox(combined: data),
-            using: key(createIfMissing: false),
-            authenticating: identity
-        )
+        try withReader { try $0(data, identity) }
+    }
+
+    // One synchronous read batch only. Never keep a key across tasks or device locks.
+    static func withReader<Value>(_ body: ((Data, Data) throws -> Data) throws -> Value) throws -> Value {
+        let localKey = try key(createIfMissing: false)
+        return try body { data, identity in
+            try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: localKey, authenticating: identity)
+        }
     }
 
     private static var keyAttributes: [String: Any] {
@@ -68,7 +73,9 @@ nonisolated enum AccountDataVault {
         var query = attributes
         query[kSecReturnData as String] = true
         var item: CFTypeRef?
+        let interval = AppDebug.performance.beginInterval("AccountKeyRead", id: AppDebug.performance.makeSignpostID())
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        AppDebug.performance.endInterval("AccountKeyRead", interval)
         if status == errSecSuccess {
             guard let data = item as? Data, data.count == 32 else {
                 throw keychainError(errSecDecode)

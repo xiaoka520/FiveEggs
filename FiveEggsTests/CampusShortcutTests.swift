@@ -20,6 +20,8 @@ struct CampusShortcutTests {
         let data = schedule([course(480), course(600, week: 3)])
         let next = try CampusShortcutData.next(data, after: monday.addingTimeInterval(8 * 3600))
         #expect(next.start == monday.addingTimeInterval(14 * 86400 + 10 * 3600))
+        #expect(next.datedDescription.contains("教三楼"))
+        #expect(next.datedDescription.hasPrefix(CampusShortcutData.dayLabel(monday.addingTimeInterval(14 * 86400))))
         let output = CampusEventResult(next)
         #expect(output.name == "高数")
         #expect(output.location == "教三楼")

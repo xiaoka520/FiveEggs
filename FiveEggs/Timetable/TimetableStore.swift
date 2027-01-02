@@ -1,30 +1,6 @@
 import Foundation
 import WUSTFoundation
 
-enum WatchScheduleBuilder {
-    static func make(meetings: [CourseMeeting], calendar teachingCalendar: TeachingCalendar,
-                     campus: TimetableCampus) -> WatchSnapshot.Schedule? {
-        guard let start = TimetableCampus.calendar.date(from: DateComponents(
-                year: teachingCalendar.firstMonday.year,
-                month: teachingCalendar.firstMonday.month,
-                day: teachingCalendar.firstMonday.day
-              )) else { return nil }
-        let courses = meetings.map { meeting in
-            let sections = meeting.sections.sorted()
-            let time = sections.first.flatMap { first in
-                sections.last.flatMap { campus.classTime(sections: first...$0, location: meeting.location) }
-            }
-            return WatchSnapshot.Course(
-                name: meeting.name, location: academicText(meeting.location),
-                weekday: meeting.weekday.rawValue, weeks: meeting.weeks,
-                sections: sections.isEmpty ? "" : String(localized: "第 \(sections.map(String.init).joined(separator: String(localized: "、"))) 节"),
-                startMinute: time?.lowerBound, time: time.map(TimetableCampus.timeLabel), endMinute: time?.upperBound
-            )
-        }
-        return WatchSnapshot.Schedule(firstMonday: start, totalWeeks: teachingCalendar.totalWeeks, courses: courses)
-    }
-}
-
 struct CustomCourseStore {
     let key: String?
     struct StoredCustomCourses: Codable {
@@ -38,13 +14,12 @@ struct CustomCourseStore {
 
     static func decode(_ data: Data?) -> StoredCustomCourses {
         let decoder = JSONDecoder()
-        let versioned = data.flatMap {
-            try? decoder.decode([String: CloudTimetable.Version<[CourseMeeting]>].self, from: $0)
-        }
-        let unversioned = data.flatMap { try? decoder.decode([String: [CourseMeeting]].self, from: $0) }
-        let legacy = versioned ?? unversioned?.mapValues { .init(value: $0, modifiedAt: .distantPast) } ?? [:]
-        let stored = data.flatMap { try? decoder.decode(StoredCustomCourses.self, from: $0) }
-        return stored ?? StoredCustomCourses(entries: CloudTimetable.migrateCourses(legacy), legacy: legacy)
+        guard let data else { return StoredCustomCourses(entries: [:], legacy: [:]) }
+        if let stored = try? decoder.decode(StoredCustomCourses.self, from: data) { return stored }
+        let legacy = (try? decoder.decode([String: CloudTimetable.Version<[CourseMeeting]>].self, from: data))
+            ?? (try? decoder.decode([String: [CourseMeeting]].self, from: data))?
+                .mapValues { .init(value: $0, modifiedAt: .distantPast) } ?? [:]
+        return StoredCustomCourses(entries: CloudTimetable.migrateCourses(legacy), legacy: legacy)
     }
 
     func save(_ value: StoredCustomCourses) throws {

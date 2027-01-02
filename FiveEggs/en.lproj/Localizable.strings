@@ -37,6 +37,7 @@
 "未配置" = "Not Configured";
 "自动" = "Automatic";
 "通行密钥" = "Passkey";
+"同步通行密钥至 Apple Watch" = "Sync Passkey to Apple Watch";
 "系统蓝" = "System Blue";
 "双色" = "Two Colors";
 "双色预设" = "Two-Color Presets";
@@ -334,7 +335,9 @@
 "物联网设备账户" = "IoT Device Account";
 "等待 iCloud 钥匙串同步物联网账户密钥" = "Waiting for iCloud Keychain to sync the IoT account key";
 "获取验证码" = "Get Verification Code";
-"订单获取失败，下拉即可重试" = "Could not load orders. Pull down to retry.";
+"订单刷新失败，显示上次结果" = "Could not refresh orders. Showing previous results.";
+"订单获取失败" = "Could not load orders";
+"稍后下拉重试" = "Pull down to retry later.";
 "订单金额" = "Order Amount";
 "订单详情" = "Order Details";
 "设为我的洗衣房" = "Set as My Laundry Room";
@@ -913,6 +916,7 @@
 "暂时无法完成请求。" = "Couldn’t complete the request right now.";
 "请求超时" = "Request Timed Out";
 "服务未能及时响应。" = "The service took too long to respond.";
+"请联网后再重新登录。你仍可查看已缓存的内容。" = "Reconnect to sign in again. You can still view cached content.";
 "网络连接中断" = "Network Connection Lost";
 "连接恢复后可以重试。" = "Try again when you’re back online.";
 "无法建立安全连接" = "Couldn’t Establish a Secure Connection";
@@ -1451,6 +1455,7 @@
 "希冀密码" = "Educg password";
 "希冀登录未通过，请核对账号和密码后重试。" = "Educg sign-in failed. Check your account and password and try again.";
 "希冀自动验证失败，请重试。" = "Automatic verification failed. Please try again.";
+"上次更新 %@" = "Last updated %@";
 "在智慧树官网处理账号问题" = "Get account help on the Zhihuishu website";
 
 "PTA 邮箱或手机号" = "PTA email or phone number";
@@ -1735,6 +1740,7 @@
 "自动恢复已暂停，30 分钟内最多重试一次。可手动登录。" = "Automatic sign-in is paused. Only one retry is allowed per 30 minutes. You can sign in manually.";
 "自动恢复失败，请手动登录一卡通。" = "Automatic sign-in failed. Sign in to Campus Card manually.";
 "一卡通登录已失效" = "Campus Card session expired";
+"历史读数" = "Historical reading";
 "下方为上次查询结果。" = "Showing the last available readings.";
 "搜索房间号" = "Search by Room Number";
 "清空搜索" = "Clear Search";
@@ -1931,3 +1937,56 @@
 "结果未确认，请检查现场设备和小程序订单，勿重复启动。" = "Result unknown. Check the dispenser and mini program orders. Do not start again.";
 "免密协议未生效，请在小程序中检查签约状态。" = "Check your auto-debit agreement in the mini program.";
 "登录凭据仅在本机加密保存。" = "Credentials are encrypted on this device only.";
+
+"学分刷新失败，显示上次结果" = "Credits could not be refreshed. Showing previous results.";
+
+"未能获取学分进度" = "Could not load credit progress";
+
+"教务会话校验页返回了无法识别的内容。" = "The teaching session check returned an unrecognized page.";
+
+"教务系统返回了 JSON，无法读取学分表格。" = "The teaching system returned JSON instead of the credit report.";
+
+"教务系统返回的内容无法识别。" = "The teaching system returned unrecognized content.";
+
+"正在刷新" = "Refreshing";
+
+"诊断报告" = "Diagnostic Report";
+"复制错误代码" = "Copy Error Code";
+"分享诊断报告" = "Share Diagnostic Report";
+"重新获取" = "Load Again";
+"无法读写本机学习数据，请稍后重试。" = "Couldn’t access learning data on this device. Try again later.";
+
+"上次操作尚未确认，再次操作可能重复扣费。" = "The previous request is unconfirmed. Trying again may charge you twice.";
+"我已了解风险，继续操作" = "I understand the risk. Continue";
+"操作状态已变化，请刷新后重试。" = "The status has changed. Refresh and try again.";
+"请先核对设备和订单，勿重复操作。" = "Check the device and your orders before trying again.";
+"请核对上次结算订单。" = "Check your previous settlement order.";
+"查询设备状态" = "Check device status";
+"暂时无法核实设备状态，请稍后再查。" = "Unable to verify device status. Check again later.";
+"确认生成结算订单" = "Confirm settlement order";
+"请核对本人订单后再结算。" = "Check your orders before settling.";
+"未检测到正在用水，请核对现场和订单。" = "No active water use detected. Check the device and your orders.";
+"结算结果尚未确认，请查看本人订单，勿重复提交。" = "Settlement is unconfirmed. Check your orders and do not submit again.";
+"服务正在维护" = "Service Under Maintenance";
+"请稍后重试。" = "Please try again later.";
+"在菜单栏显示课程和考试" = "Show Classes and Exams in the Menu Bar";
+"打开课表" = "Open Timetable";
+"打开五颗蛋登录" = "Open FiveEggs to Sign In";
+"来自已保存的日程" = "From your saved schedule";
+"暂时无法更新，显示已保存的日程" = "Unable to update. Showing your saved schedule.";
+"班车" = "Campus Bus";
+"考试时间" = "Exam Time";
+"校园卡" = "Campus Card";
+"iCloud 空间不足，请释放空间后重试" = "Free up space in iCloud and try again.";
+"暂时无法连接 iCloud，请检查网络" = "Unable to connect to iCloud. Check your network connection.";
+"请在确认框中确认或取消" = "Confirm or cancel in the dialog.";
+
+"预计还可用" = "Estimated time left";
+"%lld 天" = "%lld days";
+
+"拷贝设置 URL" = "Copy Setup URL";
+"设置 URL 包含令牌密钥。验证身份以拷贝到本机。" = "The setup URL contains your token secret. Authenticate to copy it to this device.";
+"生物识别未通过，未拷贝设置 URL。" = "Biometric authentication failed. The setup URL was not copied.";
+"无法拷贝设置 URL。" = "Unable to copy the setup URL.";
+"已拷贝设置 URL" = "Setup URL Copied";
+"请仅粘贴到可信的验证器中。" = "Paste it only into a trusted authenticator.";

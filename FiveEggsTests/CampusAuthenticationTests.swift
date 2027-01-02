@@ -64,9 +64,9 @@ struct CampusAuthenticationTests {
             cookies: cookies().compactMap(CampusCookie.init), studentID: "test-account", exchangeTicket: false
         ) { _ in try makeClient(protocolClass: MaintenanceAlignmentProtocol.self) }
         #expect(try await client.fetchStudentNickname() == "示例昵称")
-        await #expect(throws: WUSTLoginClientError.teachingSessionUnavailable) {
+        await #expect {
             try await client.fetchStudentInfo()
-        }
+        } throws: { ($0 as? WUSTFailure)?.code == .teachingUnavailable }
     }
 
     @Test func foregroundRejectionRunsRecoveryBeforeReportingSignInRequired() async throws {
@@ -88,9 +88,9 @@ struct CampusAuthenticationTests {
             try await campus.checkForegroundSession()
         }
         #endif
-        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+        await #expect {
             _ = try await campus.loadIdentityCode()
-        }
+        } throws: { ($0 as? WUSTFailure)?.code == .expired }
     }
 
     @Test func missingPersonalCenterClientTriesSchoolRecovery() async throws {
@@ -119,6 +119,11 @@ struct CampusAuthenticationTests {
         func mapped(_ error: Error) -> Error {
             CampusSession.siteRenewalError(error, destination: .personalCenter)
         }
+        for reason in [WUSTFailureReason.maintenance, .http(403), .inconsistent, .format, .loginPage] {
+            let failure = WUSTOperation.personalProfile.failure(for: reason)
+            #expect(mapped(failure) as? WUSTFailure == failure)
+        }
+        #expect((mapped(SecondaryVerificationRequired(isAutomaticOTPFailure: false)) as? WUSTFailure)?.code == .codeRequired)
         #expect(mapped(WUSTLoginClientError.notAuthenticated) as? PersonalCenterError == .authenticationRequired)
         #expect(mapped(StudentInfoParserError.tableNotFound) as? StudentInfoParserError == .tableNotFound)
         #expect(mapped(AuthServerLoginError.responseFailure(.invalidEncoding)) as? AuthServerLoginError == .responseFailure(.invalidEncoding))
@@ -154,6 +159,11 @@ struct CampusAuthenticationTests {
     }
 
     @Test func loginDiagnosticsDescribeFailuresWithoutFieldValues() {
+        let rejection = PasskeyRegistrationError.requestRejected(endpoint: "private-path", code: "private-code", reason: "private-token")
+        let failure = WUSTOperation.registerPasskey.failure(for: rejection)
+        let line = LoginDiagnostics.failure(failure)
+        #expect(line.contains(failure.code.rawValue) && line.contains(failure.diagnosticID.uuidString))
+        #expect(!line.contains("private-") && !campusErrorMessage(rejection).contains("private-"))
         #expect(LoginDiagnostics.failure(AuthServerLoginError.responseFailure(.unexpectedHost)) == "AuthServerLoginError.responseFailure.unexpectedHost")
         #expect(LoginDiagnostics.failure(WUSTLoginClientError.verificationMethodMismatch) == "WUSTLoginClientError.verificationMethodMismatch")
         #expect(LoginDiagnostics.failure(AuthServerPasskeyError.invalidChallenge) == "AuthServerPasskeyError.invalidChallenge")
@@ -184,9 +194,9 @@ struct CampusAuthenticationTests {
         let result = try await client.adoptUndergraduateWebSession(cookies())
         #expect(result.isSignedIn)
 
-        await #expect(throws: WUSTLoginClientError.teachingSessionUnavailable) {
+        await #expect {
             _ = try await CampusAuthentication.fetchVerifiedStudentInfo(using: client, studentID: "test-account")
-        }
+        } throws: { ($0 as? WUSTFailure)?.code == .teachingUnavailable }
 
         let availableClient = try makeClient(protocolClass: AlignmentProtocol.self)
         _ = try await availableClient.adoptUndergraduateWebSession(cookies())
@@ -200,9 +210,9 @@ struct CampusAuthenticationTests {
     @Test func signedOutIsNeverTreatedAsMaintenance() async throws {
         // No cookies at all: there is no school session WF could confirm.
         let client = try makeClient(protocolClass: MaintenanceAlignmentProtocol.self)
-        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+        await #expect {
             try await CampusAuthentication.checkTeachingAccountIfAvailable(using: client, studentID: "test-account")
-        }
+        } throws: { ($0 as? WUSTFailure)?.code == .expired }
     }
 
     @Test func teachingOutageWithoutConfirmedSchoolSessionDoesNotBecomeMaintenance() async throws {
@@ -212,9 +222,9 @@ struct CampusAuthenticationTests {
         await #expect(throws: (any Error).self) {
             _ = try await client.adoptUndergraduateWebSession(cookies())
         }
-        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+        await #expect {
             try await client.fetchStudentNickname()
-        }
+        } throws: { ($0 as? WUSTFailure)?.code == .expired }
     }
 
     @Test func teachingMaintenanceKeepsTheSessionAndIndependentServices() async throws {
@@ -403,12 +413,12 @@ struct CampusAuthenticationTests {
         let school = try await client.withSchoolSession { $0 }
         let result = try await reader.read(url) { $0 === school }
         #expect(result)
-        await #expect(throws: NoticeError.bodyNotFound) {
+        await #expect {
             try await reader.read(url) { transport in
                 #expect(transport === school)
                 throw NoticeError.bodyNotFound
             }
-        }
+        } throws: { ($0 as? WUSTFailure)?.code == .missing }
         let other = CampusSession(studentID: "other", context: container.mainContext, client: client)
         await #expect(throws: WUSTLoginClientError.studentIDMismatch) {
             try await NoticeReader.school(other).read(url) { _ in throw NoticeError.authenticationRequired }
@@ -440,7 +450,7 @@ struct CampusAuthenticationTests {
         }
         #expect(result)
         #expect(sites.client(for: .campusNotices) === renewed)
-        await #expect(throws: NoticeError.authenticationRequired) {
+        await #expect {
             try await sites.read(.campusNotices, using: original, authenticate: { _ in
                 Issue.record("Notice rejection must not start a second credential attempt")
                 return original
@@ -449,7 +459,7 @@ struct CampusAuthenticationTests {
                     throw NoticeError.authenticationRequired
                 }
             }
-        }
+        } throws: { ($0 as? WUSTFailure)?.code == .expired }
     }
 
     @Test func noticeTransportErrorsNeverRequestCredentials() async throws {
@@ -458,14 +468,14 @@ struct CampusAuthenticationTests {
         let sites = SchoolSiteSessions(username: "test-account")
         defer { sites.close() }
         for error in [NoticeError.bodyNotFound, .unexpectedStatusCode(403), .invalidDocument] {
-            await #expect(throws: error) {
+            await #expect {
                 try await sites.read(.campusNotices, using: client, authenticate: { _ in
                     Issue.record("A non-authentication error tried to renew the school session")
                     return client
                 }) { owner in
                     try await owner.withSchoolSession { _ in throw error }
                 }
-            }
+            } throws: { ($0 as? WUSTFailure)?.reason == WUSTOperation.notice.failure(for: error).reason }
         }
     }
 
@@ -525,8 +535,12 @@ nonisolated private class AlignmentProtocol: URLProtocol, @unchecked Sendable {
             body = #"{"loanCount":2}"#
         case "/jsxsd/framework/blankPage.jsp": body = ""; status = Self.teachingStatus
         case "/jsxsd/grxx/xsxx":
-            var rows = Array(repeating: Array(repeating: "fixture", count: 5), count: 50)
-            rows[2] = ["院系：示例院系", "专业：示例专业", "", "班级：示例班级", "学号：\(Self.returnedStudentID)"]
+            let rows = [
+                ["姓名", "测试同学", "性别", "示例"],
+                ["院系：示例院系", "专业：示例专业", "班级：示例班级", "学号：\(Self.returnedStudentID)"],
+                ["出生日期", "示例日期", "籍贯", "示例地"],
+                ["民族", "示例", "身份证编号", "fixture"]
+            ]
             body = "<table id='xjkpTable'><tbody>" + rows.map {
                 "<tr>" + $0.map { "<td>" + $0 + "</td>" }.joined() + "</tr>"
             }.joined() + "</tbody></table>"
@@ -610,6 +624,7 @@ nonisolated private final class ChaoxingLoginFormProtocol: URLProtocol, @uncheck
 @MainActor
 @Suite(.serialized)
 struct CampusSSOTests {
+    private let defaultsName = "CampusSSOTests." + UUID().uuidString
     private let container: ModelContainer
     private let id = "test-account"
 
@@ -629,13 +644,70 @@ struct CampusSSOTests {
         let context = container.mainContext
         _ = try WUSTAccount.recordLogin(profile: StudentProfile(studentID: id), password: "fixture-only", in: context)
         try WUSTAccount.cacheSessionSnapshot(.init(campus: cookies, loginUserAgent: "SavedAgent"), studentID: id, in: context)
-        return CampusSession(studentID: id, context: ModelContext(container)) { account, _ in
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        return CampusSession(studentID: id, context: ModelContext(container), recoveryDefaults: defaults) { account, _ in
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [AccountRecoveryProtocol.self]
             return try WUSTLoginClient(username: account, sessionConfiguration: configuration,
                                        allowsIPv6: true, reuseTeachingReads: true, requireMatchingStudentID: true,
                                        otpSecretStore: InMemoryOTPSecretStore())
         }
+    }
+
+    @Test func cooldownIsAccountScopedAndDoesNotSlideOnBlockedReads() throws {
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsName) }
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        try SilentLoginCooldown(studentID: id, defaults: defaults).reserve(now: start)
+        try SilentLoginCooldown(studentID: "another", defaults: defaults).reserve(now: start)
+        let reopened = SilentLoginCooldown(studentID: id, defaults: defaults)
+        #expect(throws: SilentLoginCooldown.Paused.self) {
+            try reopened.reserve(now: start.addingTimeInterval(299))
+        }
+        try reopened.reserve(now: start.addingTimeInterval(300))
+    }
+
+    @Test func reconnectCannotSubmitOrConsumeLoginBudget() async throws {
+        AccountRecoveryProtocol.state.withLock { $0.expired = true }
+        let campus = try reopen([cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")])
+        defer { campus.close(); UserDefaults.standard.removePersistentDomain(forName: defaultsName) }
+        for connected in [true, false, false, true, true] {
+            campus.updatePreloadPath(connected: connected, constrained: false, weakLink: false)
+        }
+        #expect(campus.toolReconnectID == 1)
+        await CampusSession.$isReconnectRead.withValue(true) {
+            do { try await campus.checkForegroundSession(); Issue.record("Expired CAS accepted") }
+            catch { #expect(campusReadCancelled(error)) }
+        }
+        #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 0)
+        _ = try? await campus.checkForegroundSession()
+        #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 1)
+    }
+
+    @Test func confirmationCannotStartCredentialRecovery() async throws {
+        let campus = try reopen([cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")])
+        defer { campus.close() }
+        await #expect(throws: WUSTLoginClientError.notAuthenticated) {
+            try await campus.request(replay: .existingOnly) { _ in Issue.record("Unexpected confirmation") }
+        }
+        #expect(AccountRecoveryProtocol.state.withLock { $0.paths.isEmpty && $0.logins == 0 })
+    }
+
+    @Test func interruptedLoginDoesNotRepeatAfterRestartOrManualRefresh() async throws {
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsName) }
+        AccountRecoveryProtocol.state.withLock { $0.expired = true }
+        let saved = [try cookie("CASTGC", host: "auth.wust.edu.cn", path: "/authserver")]
+        let first = try reopen(saved)
+        try? await first.checkForegroundSession()
+        first.close()
+        #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 1)
+        let second = try reopen(saved)
+        defer { second.close() }
+        second.retryFailedRecovery()
+        await #expect(throws: SilentLoginCooldown.Paused.self) {
+            try await second.checkForegroundSession()
+        }
+        #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 1)
     }
 
     @Test func loginCommitsTheSessionBeforeForegroundRefreshAndOnlyRealSwitchClearsIt() async throws {
@@ -712,12 +784,50 @@ struct CampusSSOTests {
         #expect(AccountRecoveryProtocol.state.withLock { $0.logins } == 0)
     }
 
+    @Test func emptyLibraryPageCannotContradictReaderCount() async throws {
+        let campus = try reopen([cookie("reader", host: "libsys.wust.edu.cn")])
+        defer { campus.close() }
+        await #expect(throws: LibraryError.invalidPayload) {
+            try await campus.currentLoans(page: 1)
+        }
+        let state = AccountRecoveryProtocol.state.withLock { $0 }
+        #expect(state.paths == ["/meta-local/opac/users/loans", "/meta-local/opac/users/stats"])
+        #expect(state.logins == 0 && state.tickets == 0)
+    }
+
     @Test func coldReaderUsesOnlySavedServiceCookies() async throws {
         let campus = try reopen([cookie("reader", host: "libsys.wust.edu.cn")])
         defer { campus.close() }
         let result = try await campus.libraryRequest { try await $0.ensureLibrarySession() }
         #expect(result.loanCount == 2)
         #expect(AccountRecoveryProtocol.state.withLock { $0.paths } == ["/meta-local/opac/users/stats"])
+    }
+
+    @Test func scheduledForegroundProbeReusesActiveClient() async throws {
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/")])
+        defer { campus.close() }
+        let before = try await campus.request { $0 }
+        // Directly run the same check as the foreground timer after its deadline.
+        try await campus.checkForegroundSession()
+        let after = try await campus.request { $0 }
+        #expect(before === after)
+        let state = AccountRecoveryProtocol.state.withLock { $0 }
+        #expect(state.tickets == 0 && state.logins == 0)
+    }
+
+    @Test func foregroundDoesNotRevalidateActiveSession() async throws {
+        let campus = try reopen([cookie("JSESSIONID", host: "bkjx.wust.edu.cn", path: "/jsxsd/")])
+        defer { campus.close() }
+        _ = try await campus.request { $0 }
+        let before = AccountRecoveryProtocol.state.withLock { $0.paths.count }
+        let task = Task { await campus.maintainWhileActive() }
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        await task.value
+        let state = AccountRecoveryProtocol.state.withLock { $0 }
+        #expect(state.paths.count == before)
+        #expect(state.logins == 0)
+        print("Fixture foreground additionalHTTP=\(state.paths.count - before) login=\(state.logins)")
     }
 
     @Test func restartedPagesShareTeachingAndExchangeOnlyTheRejectedSite() async throws {
@@ -744,6 +854,7 @@ struct CampusSSOTests {
         #expect(try await campus.request { $0 } === first)
         #expect(try WUSTAccount.sessionSnapshot(studentID: id, in: container.mainContext).loginUserAgent == "SavedAgent")
         let state = AccountRecoveryProtocol.state.withLock { $0 }
+        print("Fixture restart HTTP=\(state.paths.count) tickets=\(state.tickets) login=\(state.logins)")
         #expect(state.paths.filter { $0 == "/jsxsd/framework/blankPage.jsp" }.count == 1)
         #expect(state.tickets == 1)
         #expect(state.logins == 0)
@@ -765,6 +876,7 @@ struct CampusSSOTests {
         #expect(results == [false, false])
         let state = AccountRecoveryProtocol.state.withLock { $0 }
         #expect(state.tickets == 2)
+        print("Fixture concurrent expired=\(expired) HTTP=\(state.paths.count) tickets=\(state.tickets) login=\(state.logins)")
         #expect(state.logins == (expired ? 1 : 0))
     }
 
@@ -863,6 +975,7 @@ nonisolated private final class AccountRecoveryProtocol: AlignmentProtocol, @unc
             client?.urlProtocol(self, didLoad: Data(body.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
+        if url.path == "/meta-local/opac/users/loans" { return respond(url, "[]") }
         if url.host == "portal.wust.edu.cn" || url.host == "portaltest.wust.edu.cn" {
             return respond(url, "", status: 401)
         }

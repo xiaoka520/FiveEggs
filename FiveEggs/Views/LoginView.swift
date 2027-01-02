@@ -63,6 +63,7 @@ struct LoginView: View {
     @State private var agreementPage: AgreementPage?
     @State private var showsPasswordRecovery = false
     @State private var showsNetworkSettings = false
+    @State private var showsCloudSettings = false
     private enum AgreementPage: String, Identifiable {
         case terms, privacy
 
@@ -163,7 +164,7 @@ struct LoginView: View {
                 let layout = compact ? AnyLayout(HStackLayout(spacing: 20)) : AnyLayout(VStackLayout(spacing: 24))
                 ScrollView {
                     layout {
-                        header
+                        header(hideLogo: !compact && focusedField != nil && proxy.size.height < 500)
                             .frame(maxWidth: compact ? min(220, proxy.size.width * 0.33) : nil)
                             .padding(.bottom, compact ? 0 : 8)
                         loginFields(compact: compact)
@@ -183,7 +184,7 @@ struct LoginView: View {
                 #endif
                 .scrollBounceBehavior(.basedOnSize)
             }
-            if !typeSize.isAccessibilitySize {
+            if !scrollsHelpButtons {
                 helpButtons
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 8)
@@ -215,6 +216,18 @@ struct LoginView: View {
                 showsPassword = false
                 loginError = nil
                 showsPasswordRecovery = false
+            }
+        }
+        .sheet(isPresented: $showsCloudSettings) {
+            if let cloudSync {
+                ViewportNavigationSheet {
+                    CloudSyncSettingsView(sync: cloudSync, studentID: nil)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { showsCloudSettings = false }
+                            }
+                        }
+                }
             }
         }
         .sheet(isPresented: $showsNetworkSettings) {
@@ -301,6 +314,14 @@ struct LoginView: View {
         acceptedRevisions = LegalDocument.revisions
     }
 
+    private var scrollsHelpButtons: Bool {
+        #if os(iOS)
+        typeSize.isAccessibilitySize || focusedField != nil
+        #else
+        typeSize.isAccessibilitySize
+        #endif
+    }
+
     private var helpButtons: some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 8))
@@ -308,6 +329,9 @@ struct LoginView: View {
         return layout {
             helpButton("忘记密码", presenting: $showsPasswordRecovery)
             helpButton("网络设置", presenting: $showsNetworkSettings)
+            if cloudSync != nil {
+                helpButton("iCloud 同步", presenting: $showsCloudSettings)
+            }
         }
         .font(.footnote)
         .disabled(isSigningIn || isSendingCode)
@@ -406,13 +430,13 @@ struct LoginView: View {
                     .disabled(!canProceedWithAgreement || studentID.isEmpty || isSigningIn || isSendingCode)
                 }
             }
-            if typeSize.isAccessibilitySize { helpButtons }
+            if scrollsHelpButtons { helpButtons }
         }
     }
 
-    private var header: some View {
+    private func header(hideLogo: Bool) -> some View {
         VStack(spacing: 18) {
-            LoginBrandMark()
+            if !hideLogo { LoginBrandMark() }
 
             VStack(spacing: 6) {
                 Text("五颗蛋")
@@ -685,14 +709,13 @@ private extension LoginView {
         do {
             let step = try await coordinator.passwordLogin(studentID: submittedStudentID, password: submittedPassword)
             await advance(step)
-        } catch let error as WUSTLoginClient.OTPVerificationError {
+        } catch let error as WUSTFailure where error.code == .wrongCode || error.code == .otpLimit {
             LoginDiagnostics.event("otp", error: error)
             report(error, operation: "安全令牌验证", fallback: "动态口令未通过，请重试或改用短信。")
         } catch {
             LoginDiagnostics.event("password", error: error)
             switch error {
-            case AuthServerCredentialError.invalidCredentials,
-                 AuthServerLoginError.unexpectedStatusCode(401):
+            case let failure as WUSTFailure where failure.code == .credentials:
                 if password == submittedPassword {
                     password = ""
                 }
@@ -817,7 +840,7 @@ private extension LoginView {
             let attempt = try await coordinator.webLogin(studentID: studentID, password: submittedPassword, webView: webView)
             guard webLogin?.id == login.id else { return }
             await finish(attempt)
-        } catch WUSTLoginClientError.notAuthenticated {
+        } catch where WUSTOperation.login.failure(for: error).code == .expired {
             LoginDiagnostics.event("web", error: WUSTLoginClientError.notAuthenticated)
             loginError = "请先在学校页面完成登录。"
         } catch {
@@ -900,6 +923,8 @@ private extension LoginView {
 
     func offerOfficialLogin(for error: Error, studentID: String) {
         switch error {
+        case let failure as WUSTFailure where failure.recovery == .verifyInBrowser || failure.code == .incomplete:
+            webFallbackStudentID = studentID
         case AuthServerLoginError.gatewayVerificationRequired,
              AuthServerLoginError.teachingSessionNotEstablished,
              UndergraduateAuthServiceError.cookieMissing,
@@ -936,7 +961,7 @@ private extension LoginView {
             loginError = "学校认证未完成，请重新登录。"
         case WUSTLoginClientError.verificationNotPending:
             loginError = "请重新获取短信验证码。"
-        case is AuthServerLoginError, is AuthServerPasskeyError, is WUSTLoginClientError,
+        case is WUSTFailure, is AuthServerLoginError, is AuthServerPasskeyError, is WUSTLoginClientError,
              is StudentInfoServiceError, is StudentInfoParserError:
             loginError = LocalizedStringKey(campusErrorMessage(error))
         case let error as UndergraduateAuthServiceError:

@@ -22,9 +22,15 @@ enum NoticeReader {
     }
 
     func page(_ source: NoticeSource, at url: URL?) async throws -> NoticePage {
-        try await read(url ?? source.listURL) {
-            try await NoticeService().fetchPage(source: source, at: url, using: $0)
+        func fetch() async throws -> NoticePage {
+            try await read(url ?? source.listURL) {
+                try await NoticeService().fetchPage(source: source, at: url, using: $0)
+            }
         }
+        if case .school(let campus) = self {
+            return try await campus.sharedNoticePage(source: source, page: url, fetch: fetch)
+        }
+        return try await fetch()
     }
 
     func detail(_ summary: NoticeSummary) async throws -> NoticeDetail {
@@ -63,7 +69,9 @@ final class NoticeFeed {
         self.fetch = fetch
     }
 
-    func load(_ url: URL?, cache: CampusCache?) async {
+    func load(_ url: URL?, cache: CampusCache?, onAppearance: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        if onAppearance && (request != nil || hasPage) { return }
         if let url {
             guard request == nil, url == next else { return }
         }
@@ -82,25 +90,43 @@ final class NoticeFeed {
 
         let query = Query(source: source, url: url)
         let token = await cache?.state()
-        let cached = await cache?.read(NoticePage.self, key: "notices.page", query: query)
-        guard request == id, !Task.isCancelled else { return }
-        if url == nil, !hasPage, let cached {
-            accept(cached, at: nil)
-            showingCache = true
+        func canPublish() async -> Bool {
+            let current = await cache?.state().generation
+            guard request == id, !Task.isCancelled else { return false }
+            guard current == token?.generation else {
+                // A cleared first page has neither content nor a running fetch.
+                // Offer an explicit reload instead of leaving a spinner.
+                if !hasPage || url != nil { failure = CancellationError() }
+                return false
+            }
+            return true
+        }
+        let snapshot = await cache?.toolSnapshot(NoticePage.self, key: "notices.page", query: query)
+        guard await canPublish() else { return }
+        if url == nil, !hasPage, let snapshot {
+            accept(snapshot.value, at: nil)
+            if onAppearance && snapshot.fresh {
+                trace?.result("fresh")
+                return
+            }
         }
         do {
             let page = try await fetch(source, url)
             guard request == id, !Task.isCancelled else { return }
             await cache?.write(page, key: "notices.page", query: query, expected: token)
-            guard request == id, !Task.isCancelled else { return }
+            guard await canPublish() else { return }
             accept(page, at: url)
             trace?.result("success")
             if url == nil { showingCache = false }
         } catch {
             trace?.failure(error)
-            guard request == id, !Task.isCancelled else { return }
-            if url != nil, let cached {
-                accept(cached, at: url)
+            guard await canPublish() else { return }
+            if campusReadCancelled(error) {
+                if !hasPage || url != nil { failure = CancellationError() }
+                return
+            }
+            if url != nil, let snapshot {
+                accept(snapshot.value, at: url)
                 showingCache = true
             } else if url == nil, hasPage {
                 showingCache = true

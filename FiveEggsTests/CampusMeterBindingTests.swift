@@ -16,6 +16,7 @@ struct CampusMeterBindingTests {
         MeterBindingProtocol.state.withLock { $0 = .init() }
         defer {
             try? store.remove()
+            try? MeterHistory.item(for: id).remove()
             try? CampusCardCredential.item(for: id).remove()
             transport.invalidateAndCancel()
         }
@@ -47,14 +48,45 @@ struct CampusMeterBindingTests {
             #expect(Set(entry.keys) == ["address", "fields"])
         }
         first.close()
-        MeterBindingProtocol.state.withLock { $0.quantity = 21 }
+        let history = try MeterHistory.read(id)
+        try #require(history.count == 2)
+        // Include a newer-looking sample from a different account at the same address.
+        let other = MeterHistory(account: "other", meter: history[0].meter,
+                                 samples: [.init(date: .now, quantity: 999, balance: 999)])
+        try MeterHistory.item(for: id).write(PropertyListEncoder().encode([other] + history))
+        MeterBindingProtocol.state.withLock { $0.unavailable = true }
+        let offline = session()
+        offline.open()
+        try await finish(offline)
+        #expect(offline.summary.meters.map { $0.historicalSample?.quantity } == [12, 12])
+        #expect(offline.summary.meters.allSatisfy { !$0.hasReading && $0.history?.account == "card1" })
+        #expect(!offline.canEditMeters)
+        #expect(MeterBindingProtocol.state.withLock { $0.writes } == 0)
+        offline.close()
+        MeterBindingProtocol.state.withLock { $0.unavailable = false }
+        MeterBindingProtocol.state.withLock { $0.quantity = 21; $0.reads = 0; $0.checks = 0; $0.holdLocation = true }
         let second = session()
         second.open()
         #expect(second.summary.meters.map(\.address) == ["1室", "2"])
         #expect(!second.summary.hasReadings)
         #expect(second.summary.meters.allSatisfy { $0.quantity == nil && $0.balance == nil && $0.price == nil })
+        // Keep the location response pending until the primary has been published.
+        for _ in 0..<200 {
+            if second.summary.meters.first?.quantity == 21,
+               MeterBindingProtocol.state.withLock({ $0.pendingLocation != nil }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(second.summary.meters.map(\.quantity) == [21, nil])
+        let pending = MeterBindingProtocol.state.withLock { state in
+            state.holdLocation = false
+            defer { state.pendingLocation = nil }
+            return state.pendingLocation
+        }
+        try #require(pending).startLoading()
         try await finish(second)
         #expect(second.summary.meters.map(\.quantity) == [21, 21])
+        #expect(MeterBindingProtocol.state.withLock { $0.reads } == 2)
+        #expect(MeterBindingProtocol.state.withLock { $0.checks } == 1)
         #expect(second.selection.additional?.last != choices[1])
         #expect(second.selection.additional?.last?.bookmark == choices[1].bookmark)
         MeterBindingProtocol.state.withLock { $0.quantity = 30 }
@@ -74,8 +106,10 @@ struct CampusMeterBindingTests {
         try await finish(third)
         #expect(third.selection.additional == nil)
         #expect(MeterBindingProtocol.state.withLock { $0.writes } == 0)
+        let retained = try #require(try store.read())
         third.signOut()
-        #expect(try store.read() == nil)
+        #expect(try CampusCardCredential.item(for: id).read() == nil)
+        #expect(try store.read() == retained)
     }
 
     @Test func onlyConfirmedPrimaryChangesWriteOnce() async throws {
@@ -151,6 +185,10 @@ nonisolated private final class MeterBindingProtocol: URLProtocol, @unchecked Se
         var writes = 0
         var unavailable = false
         var quantity = 12
+        var reads = 0
+        var checks = 0
+        var holdLocation = false
+        var pendingLocation: MeterBindingProtocol?
     }
     static let state = Mutex(State())
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -162,7 +200,9 @@ nonisolated private final class MeterBindingProtocol: URLProtocol, @unchecked Se
         var data = "{}"
         switch url.path {
         case "/server/user/info": data = #"{"user":{"balance":5}}"#
-        case "/server/utilities/typeList": data = #"[{"utilityType":"electric","enable":true}]"#
+        case "/server/utilities/typeList":
+            Self.state.withLock { $0.checks += 1 }
+            data = #"[{"utilityType":"electric","enable":true}]"#
         case "/server/utilities/config":
             let state = Self.state.withLock { $0 }
             if state.unavailable { status = 503 }
@@ -170,9 +210,14 @@ nonisolated private final class MeterBindingProtocol: URLProtocol, @unchecked Se
                 data = #"{"location":{"room":"\#(room)","roomName":"\#(room)室"}}"#
             }
         case "/server/utilities/location":
+            if Self.state.withLock({ state in
+                guard state.holdLocation else { return false }
+                state.pendingLocation = self
+                return true
+            }) { return }
             data = #"{"locationType":"room","end":true,"locationList":[{"id":"1","name":"1"},{"id":"2","name":"2"}]}"#
         case "/server/utilities/account":
-            let quantity = Self.state.withLock { $0.quantity }
+            let quantity = Self.state.withLock { $0.reads += 1; return $0.quantity }
             data = #"{"templateList":[{"code":"quantity","value":\#(quantity),"unit":"度"}]}"#
         case "/server/utilities/bind":
             // The second write is accepted, but the client receives a gateway error.

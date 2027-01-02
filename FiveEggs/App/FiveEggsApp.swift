@@ -6,6 +6,8 @@
 //
 
 import UserNotifications
+import OSLog
+import Network
 import CloudKit
 import CoreSpotlight
 import Combine
@@ -24,13 +26,18 @@ struct FiveEggsApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appTheme") private var theme: AppTheme = .system
     @AppStorage(AppPalette.storageKey) private var palette: AppPalette = .single
-    @AppStorage(CloudSync.enabledKey) private var cloudSyncEnabled = true
     @State private var accountRuntime = FiveEggsRuntime.shared
     @State private var widgetRoute: CampusWidgetKind?
+    #if os(macOS)
+    @AppStorage("showCampusMenuBar") private var showCampusMenuBar = false
+    #endif
     @AppStorage(TimetableCampus.storageKey) private var timetableCampus: TimetableCampus = .huangjiahu
 
     init() {
         AppDebug.start()
+        #if DEBUG || FIVE_EGGS_BENCHMARK
+        if FiveEggsRuntime.isOfflineTest { return }
+        #endif
         UNUserNotificationCenter.current().delegate = MeterNotificationDelegate.shared
         CloudSync.ensureDefaultEnabled()
         #if os(iOS)
@@ -45,7 +52,7 @@ struct FiveEggsApp: App {
         let enabled: Bool
         let request: Int
         let didLoadAccount: Bool
-        let studentID: String?
+        let sessionID: ObjectIdentifier?
     }
 
     var body: some Scene {
@@ -59,6 +66,10 @@ struct FiveEggsApp: App {
             }
         #endif
         #if os(macOS)
+        MenuBarExtra("五颗蛋", systemImage: "calendar", isInserted: $showCampusMenuBar) {
+            CampusMenuBar(source: accountRuntime.session?.companionData)
+        }
+        .menuBarExtraStyle(.window)
         Settings {
             NavigationStack {
                 SettingView(theme: $theme,
@@ -75,6 +86,270 @@ struct FiveEggsApp: App {
 
     private var mainWindow: some Scene {
         WindowGroup {
+            #if DEBUG || FIVE_EGGS_BENCHMARK
+            if FiveEggsRuntime.isOfflineTest {
+                OfflineBenchmarkView()
+            } else {
+                accountWindow
+            }
+            #else
+            accountWindow
+            #endif
+        }
+        .modelContainer(accountRuntime.accountContainer)
+        #if os(macOS)
+        .defaultSize(width: 1080, height: 720)
+        #endif
+    }
+
+    #if DEBUG || FIVE_EGGS_BENCHMARK
+    private struct StartupCacheFixture: View {
+        let scenario: String
+        @State private var model: TimetableModel?
+
+        var body: some View {
+            Group {
+                if let model { TimetableView(model: model, onSignOut: {}) }
+                else { ProgressView() }
+            }
+            .task {
+                guard model == nil else { return }
+                let root = FileManager.default.temporaryDirectory.appending(path: "startup-fixture")
+                try? FileManager.default.removeItem(at: root)
+                let cache = CampusCache(studentID: "fixture", root: root)
+                let term = AcademicTerm(id: "fixture", name: "Fixture")
+                let terms = AcademicTermList(terms: [term], selectedTermID: term.id)
+                let table = Timetable(term: term, meetings: scenario == "conflicts" ? [
+                    CourseMeeting(name: "数字信号处理与系统实验", weekday: .monday, weeks: [6, 7], sections: [1, 2], location: "教三楼 101"),
+                    CourseMeeting(name: "数字信号处理与系统实验", weekday: .monday, weeks: [6], sections: [1, 2], location: "教三楼 102"),
+                    CourseMeeting(name: "课程设计", weekday: .wednesday, weeks: [6], sections: [1, 2, 5, 6])
+                ] : [
+                    CourseMeeting(name: "Fixture", weekday: .monday, weeks: [6, 7], sections: [1, 2])
+                ])
+                let calendar = try! TeachingCalendar(referenceDate: AcademicDate(date: .now), referenceWeek: 6, totalWeeks: 20)
+                if scenario != "empty" {
+                    let store = TimetableStore(cache: cache)
+                    guard await store.save(terms, expected: nil) else { return }
+                    if scenario == "corrupt" {
+                        guard await cache.write("invalid", key: "timetable.schedule", query: term.id) else { return }
+                    } else {
+                        guard await store.save(CloudTimetable.Schedule(timetable: table, calendar: calendar), expected: nil) else { return }
+                    }
+                }
+                model = TimetableModel(fetchTerms: {
+                    if scenario == "offline" { throw URLError(.notConnectedToInternet) }
+                    try await Task.sleep(for: .milliseconds(350))
+                    return terms
+                }, fetchTimetable: { _ in table }, fetchCalendar: { calendar }, cache: cache)
+            }
+        }
+    }
+
+    private struct DeviceRecoveryFixture: View {
+        let id: String
+        @State private var waiting: DeviceAttempt.Record?
+        @State private var ready: DeviceAttempt.Record?
+        @State private var wallet: DeviceAttempt.Record?
+        @State private var released = false
+
+        private func slot(_ kind: DeviceAttempt.Kind) throws -> DeviceAttempt {
+            guard UUID(uuidString: id) != nil else { throw DeviceAttempt.Failure.unavailable }
+            let storage = LaundryAccountStorage(studentID: nil, defaults: .standard)
+            return try DeviceAttempt(storage: storage, owner: id, kind: kind, resource: "fixture")
+        }
+
+        var body: some View {
+            List {
+                if let waiting {
+                    Section("直饮水设备") {
+                        DeviceAttemptWarning(record: waiting) {
+                            try slot(.drinking).releaseAfterReview(waiting)
+                            self.waiting = nil
+                        }
+                        Button("查询设备状态") {}
+                        Button("结束用水并结算", role: .destructive) {}
+                    }
+                }
+                if let ready {
+                    Section("洗衣付款") {
+                        DeviceAttemptWarning(record: ready) {
+                            try slot(.washer).releaseAfterReview(ready)
+                            self.ready = nil
+                            released = true
+                        }
+                    }
+                }
+                if let wallet { Text(verbatim: wallet.order ?? "missing") }
+                if released { Text("可重新操作") }
+            }
+            .navigationTitle("扫码用机")
+            .task {
+                do {
+                    let water = try slot(.drinking)
+                    let washer = try slot(.washer)
+                    let payment = try slot(.wallet)
+                    if ProcessInfo.processInfo.arguments.contains("-SeedDeviceFixture") {
+                        let start = try water.begin()
+                        water.finishRequest(start)
+                        let order = try washer.begin()
+                        washer.finishRequest(order)
+                        let record = try payment.begin()
+                        defer { payment.finishRequest(record) }
+                        try payment.attach("fixture-payment", to: record)
+                    }
+                    waiting = try water.read()
+                    ready = try washer.read()
+                    wallet = try payment.read()
+                    if !ProcessInfo.processInfo.arguments.contains("-SeedDeviceFixture") {
+                        if let wallet { try payment.resolve(wallet) }
+                    }
+                } catch { AppDebug.log("fixture.device.recoveryFailed") }
+            }
+        }
+    }
+
+    private struct OfflineBenchmarkView: View {
+        @State private var boundaryStart = Date.now
+        @State private var model = ProcessInfo.processInfo.arguments.contains("-FiveEggsInterruptedFixture")
+            ? TimetableModel(fetchTerms: { throw URLError(.cancelled) },
+                             fetchTimetable: { _ in throw CancellationError() },
+                             fetchCalendar: { throw CancellationError() })
+            : TimetableModel.demo
+        @State private var fixtureReads = 0
+        @State private var reconnectID = 0
+        @State private var sampleCode = ""
+        private static let gradeFixture: GradeReport = {
+            let sample = ReviewSamples.grades(GradeQuery(courseName: ""))
+            let records = (1...120).map { index in
+                GradeRecord(fields: [
+                    GradeField(name: "开课学期", value: "2026-2027-1"),
+                    GradeField(name: "课程名称", value: "Course \(index)"),
+                    GradeField(name: "成绩", value: String(70 + index % 30)),
+                    GradeField(name: "学分", value: "2"),
+                    GradeField(name: "课程性质", value: "必修")
+                ])
+            }
+            return GradeReport(query: sample.query, columns: sample.columns, records: records)
+        }()
+        var body: some View {
+            NavigationStack {
+                if ProcessInfo.processInfo.arguments.contains("-FiveEggsFreshInstall") {
+                    LoginView { _, _, _ in }
+                        .modelContainer(for: WUSTAccount.self, inMemory: true)
+                        .allowsHitTesting(ProcessInfo.processInfo.arguments.contains("-FiveEggsReviewReset"))
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsWatchSettingsFixture") {
+                    KeychainSettingsView(sync: FiveEggsRuntime.shared.cloudSync, studentID: "offline-watch-settings")
+                        .modelContainer(for: WUSTAccount.self, inMemory: true)
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsConfirmationFixture") {
+                    let accessible = ProcessInfo.processInfo.arguments.contains("-FiveEggsAccessibleConfirmation")
+                    VStack(spacing: 0) {
+                        TwoTapConfirmationButton("移除示例", confirmation: "确认移除示例",
+                                                 role: .destructive, message: accessible ? "只操作本地示例" : nil) {
+                            fixtureReads += 1
+                        }
+                        // UI automation itself enables accessibility. Isolate the normal tap path here.
+                        .environment(\.accessibilityEnabled, accessible)
+                        .frame(height: 60)
+                        Text(verbatim: "actions=\(fixtureReads)")
+                    }
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsAcademicStates") {
+                    ScrollView {
+                        GradeResults(report: GradeReport(query: GradeQuery(courseName: ""), columns: [], records: []), isDemo: true)
+                        ExamsTool.emptyFixture
+                        ToolIssueView(error: WUSTLoginClientError.teachingSessionUnavailable,
+                                      compact: true, reauthenticate: {}, retry: {})
+                        ToolIssueView(error: WUSTLoginClientError.notAuthenticated,
+                                      compact: true, reauthenticate: {}, retry: {})
+                        ToolIssueView(error: WUSTOperation.credits.failure(for: UndergraduateAuthServiceError.systemUnavailable),
+                                      compact: true, reauthenticate: {}, retry: {})
+                    }
+                    .frame(maxWidth: 320)
+                    .preferredColorScheme(.light)
+                } else if let scenario = ProcessInfo.processInfo.environment["FIVE_EGGS_CACHE_FIXTURE"] {
+                    StartupCacheFixture(scenario: scenario)
+                } else if let id = ProcessInfo.processInfo.environment["FIVE_EGGS_DEVICE_FIXTURE"] {
+                    DeviceRecoveryFixture(id: id)
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsMeterDaysFixture") {
+                    let samples = (0...6).map { day in
+                        MeterSample(date: .now.addingTimeInterval(Double(day - 6) * 86400),
+                                    quantity: 74.5 - Double(day) * 5, balance: nil)
+                    }
+                    MeterStatistics(samples: samples, kind: .airConditioner, color: .cyan).padding()
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsMeterHistoryFixture") {
+                    let bookmark = try! JSONDecoder().decode(MeterHistory.Bookmark.self, from:
+                        Data(#"{"address":"示例宿舍","fields":{"room":"1"}}"#.utf8))
+                    let history = MeterHistory(account: "fixture", meter: bookmark, samples: [
+                        MeterSample(date: .now.addingTimeInterval(-86400), quantity: 0, balance: 0, measuredBalance: true)
+                    ])
+                    let row = CampusCardResult.Meter(address: bookmark.address, error: "网络不可用", loading: false, history: history)
+                    CampusCardSummary<ReviewCampusCard.Choice>(result: .init(card: 56.78, meters: [row]), selection: .init(),
+                        canEdit: false, isDemo: true, load: { _ in [] }, select: { _, _ in })
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsCodeFixture") {
+                    #if os(iOS)
+                    let sample = UIGraphicsImageRenderer(size: CGSize(width: 142, height: 48)).pngData { ctx in
+                        UIColor.white.setFill()
+                        ctx.fill(CGRect(x: 0, y: 0, width: 142, height: 48))
+                        ("DEMO" as NSString).draw(at: CGPoint(x: 20, y: 5), withAttributes:
+                            [.font: UIFont.monospacedSystemFont(ofSize: 30, weight: .bold), .foregroundColor: UIColor.black])
+                    }
+                    LearningSignInCard(title: "希冀") {
+                        EducgCodeField(image: sample, code: $sampleCode, refresh: { sampleCode = "" }, submit: {})
+                    }.padding()
+                    #endif
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsReconnectFixture") {
+                    List {
+                        ToolQuery(query: true, load: { _ in
+                            fixtureReads += 1
+                            if fixtureReads == 1 { throw WUSTOperation.credits.failure(for: URLError(.notConnectedToInternet)) }
+                            return CampusSession.isReconnectRead && !CampusSession.isManualRefresh ? "online" : "wrong"
+                        }, restore: { _ in ("cached", false, Date.now.addingTimeInterval(-3600)) }, cacheState: { nil },
+                        content: { Text(verbatim: $0) })
+                    }
+                    .environment(\.toolReconnectID, reconnectID)
+                    .toolbar { Button("Reconnect") { reconnectID += 1 } }
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsTaskBoundaryFixture") {
+                    let task = try! JSONDecoder().decode(EducgTask.self, from: Data("""
+                    {"id":"sample","category":"示例课程","kind":"assignment","title":"时间边界测试",
+                     "startTime":\(boundaryStart.timeIntervalSinceReferenceDate - 60),
+                     "deadline":\(boundaryStart.timeIntervalSinceReferenceDate + 6)}
+                    """.utf8))
+                    ScrollView { EducgTaskList(rows: [task]).padding() }
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsExamFixture") {
+                    ExamsTool(campus: nil)
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsGradeFixture") {
+                    ScrollView { GradeResults(report: Self.gradeFixture, isDemo: true).equatable().padding() }
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsPickerFixture") {
+                    ElectricityPicker<ReviewCampusCard.Choice>(selection: .init(), isDemo: true, load: { location in
+                        guard location != nil else { return [.campus] }
+                        fixtureReads += 1
+                        guard fixtureReads > 1 else { throw URLError(.notConnectedToInternet) }
+                        return [.dorm]
+                    }, select: { _, _ in })
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsTimeoutFixture") {
+                    List {
+                        ToolQuery(query: true, load: { _ in
+                            fixtureReads += 1
+                            if fixtureReads == 1 {
+                                try await Task.sleep(for: .seconds(3))
+                                return "stale"
+                            }
+                            return "recovered"
+                        }, content: { Text(verbatim: $0) }, responseLimit: .milliseconds(500))
+                    }
+                } else if ProcessInfo.processInfo.arguments.contains("-FiveEggsDiagnosticFixture") {
+                    List {
+                        ToolIssueView(error: WUSTOperation.credits.failure(for: URLError(.timedOut)),
+                                      compact: false, reauthenticate: {}, retry: {})
+                    }
+                } else {
+                    TimetableView(model: model, onSignOut: {})
+                }
+            }
+        }
+    }
+    #endif
+
+    private var accountWindow: some View {
             Group {
                 if accountRuntime.pendingAgreementID != nil {
                     LegalUpdateView(accept: { accountRuntime.resolveAgreements(accepted: true) },
@@ -88,21 +363,28 @@ struct FiveEggsApp: App {
                         campus: session.campus,
                         laundry: session.laundry,
                         cachedAvatar: session.avatar,
-                        onReauthenticate: accountRuntime.returnToLogin
+                        onReauthenticate: { accountRuntime.requestReauthentication(owner: session.campus) }
                     ) {
                         accountRuntime.signOut()
                     }
+                    .id(ObjectIdentifier(session.campus))
                     .onChange(of: session.timetable.customCourseSnapshot()) {
                         session.calendarSync.refresh(automatic: true)
                     }
-                    .task(id: scenePhase) {
+                    .task(id: scenePhase == .active ? ObjectIdentifier(session.campus) : nil) {
                         if scenePhase == .active {
+                            await session.timetable.waitForCachedTimetable()
+                            guard !Task.isCancelled else { return }
                             session.calendarSync.refresh(automatic: true)
                             await session.campus.maintainWhileActive()
                         }
                     }
                     .task(id: scenePhase == .active ? ObjectIdentifier(session.campus) : nil) {
                         guard scenePhase == .active else { return }
+                        await session.timetable.waitForCachedTimetable()
+                        guard !Task.isCancelled else { return }
+                        // Leave the initial foreground window to the visible timetable.
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
                         repeat {
                             await session.campus.campusCard.collectDailyReadings()
                             let next = MeterSample.start(daysAgo: -1)
@@ -110,24 +392,41 @@ struct FiveEggsApp: App {
                         } while !Task.isCancelled
                     }
                     .task(id: scenePhase == .active ? ObjectIdentifier(session.campus) : nil) {
-                        if scenePhase == .active { await session.campus.awaitChaoxingSync() }
+                        guard scenePhase == .active else { return }
+                        await session.timetable.waitForCachedTimetable()
+                        guard !Task.isCancelled else { return }
+                        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                        session.campus.prepareLearningSessions()
+                        await session.campus.awaitChaoxingSync()
                     }
                     .onChange(of: scenePhase, initial: true) { _, phase in
                         if phase != .inactive { session.campus.setLearningActive(phase == .active) }
-                        if phase == .active {
-                            session.campus.reloadLearningSync()
-                            session.campus.resumeLearningPreloads()
-                        }
-                        else { session.campus.learningPreloader.pause() }
+                        if phase != .active { session.campus.pauseLearningPreloads() }
                     }
                     .onChange(of: ObjectIdentifier(session.campus)) { _, _ in
                         session.campus.setLearningActive(scenePhase == .active)
-                        if scenePhase == .active { session.campus.resumeLearningPreloads() }
+                    }
+                    .task(id: scenePhase == .active ? ObjectIdentifier(session.campus) : nil) {
+                        guard scenePhase == .active else { return }
+                        await session.timetable.waitForCachedTimetable()
+                        guard !Task.isCancelled else { return }
+                        let monitor = NWPathMonitor()
+                        defer { monitor.cancel() }
+                        for await path in monitor {
+                            guard !Task.isCancelled else { return }
+                            let weakLink: Bool
+                            if #available(iOS 26, macOS 26, visionOS 26, *) {
+                                weakLink = path.isUltraConstrained || path.linkQuality == .minimal
+                            } else {
+                                weakLink = false
+                            }
+                            session.campus.updatePreloadPath(connected: path.status == .satisfied,
+                                                             constrained: path.isConstrained, weakLink: weakLink)
+                        }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
                         .receive(on: RunLoop.main)) { _ in
-                        if ProcessInfo.processInfo.isLowPowerModeEnabled { session.campus.learningPreloader.pause() }
-                        else if scenePhase == .active { session.campus.resumeLearningPreloads() }
+                        if scenePhase == .active { session.campus.resumeLearningPreloads() }
                     }
                     #if !os(iOS)
                     .task(id: scenePhase) {
@@ -183,6 +482,12 @@ struct FiveEggsApp: App {
                 await accountRuntime.refreshCompanionData()
             }
             #endif
+            .alert("网络连接中断", isPresented: Binding(
+                get: { accountRuntime.reauthenticationOffline },
+                set: { accountRuntime.reauthenticationOffline = $0 }
+            )) {} message: {
+                Text("请联网后再重新登录。你仍可查看已缓存的内容。")
+            }
             .alert("无法退出校园账号", isPresented: Binding(
                 get: { accountRuntime.signOutFailed },
                 set: { accountRuntime.signOutFailed = $0 }
@@ -208,8 +513,12 @@ struct FiveEggsApp: App {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: CampusCache.didWrite)
-                .receive(on: RunLoop.main)) { _ in
-                Task { await accountRuntime.republishCompanionData() }
+                .receive(on: RunLoop.main)) { notification in
+                guard let account = notification.object as? String, accountRuntime.session?.student.studentID == account else { return }
+                Task {
+                    guard accountRuntime.session?.student.studentID == account else { return }
+                    await accountRuntime.republishCompanionData()
+                }
             }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -217,25 +526,36 @@ struct FiveEggsApp: App {
                 accountRuntime.watch.refreshWhenActive()
             }
             #endif
-            .task(id: CloudTaskID(
-                phase: scenePhase, enabled: cloudSyncEnabled, request: accountRuntime.cloudSync.requestID,
-                didLoadAccount: accountRuntime.didLoadAccount, studentID: accountRuntime.session?.student.studentID
-            )) {
-                guard scenePhase == .active, cloudSyncEnabled, accountRuntime.didLoadAccount else { return }
-                let session = accountRuntime.session
-                await accountRuntime.cloudSync.maintainWhileActive(
-                    localAccount: session?.cloudAccount, timetable: session?.timetable, customExams: session?.campus.customExams,
-                    laundry: session?.laundry, campusCard: session?.campus.campusCard, cache: session?.campus.cache
-                )
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
-                if cloudSyncEnabled { accountRuntime.cloudSync.appleAccountChanged() }
-            }
+            .background { CloudMaintenance(accountRuntime: accountRuntime) }
+    }
+
+    // Sync revisions should restart maintenance without rebuilding the account window.
+    private struct CloudMaintenance: View {
+        let accountRuntime: FiveEggsRuntime
+        @Environment(\.scenePhase) private var scenePhase
+        @AppStorage(CloudSync.enabledKey) private var cloudSyncEnabled = true
+
+        var body: some View {
+            Color.clear
+                .allowsHitTesting(false)
+                .task(id: CloudTaskID(
+                    phase: scenePhase, enabled: cloudSyncEnabled, request: accountRuntime.cloudSync.requestID,
+                    didLoadAccount: accountRuntime.didLoadAccount, sessionID: accountRuntime.session.map { ObjectIdentifier($0.campus) }
+                )) {
+                    guard scenePhase == .active, cloudSyncEnabled, accountRuntime.didLoadAccount else { return }
+                    let session = accountRuntime.session
+                    await session?.timetable.waitForCachedTimetable()
+                    guard !Task.isCancelled, accountRuntime.session?.campus === session?.campus else { return }
+                    AppDebug.performance.emitEvent("CloudMaintenanceStarted")
+                    await accountRuntime.cloudSync.maintainWhileActive(
+                        localAccount: session?.cloudAccount, timetable: session?.timetable, customExams: session?.campus.customExams,
+                        laundry: session?.laundry, campusCard: session?.campus.campusCard, cache: session?.campus.cache
+                    )
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                    if cloudSyncEnabled { accountRuntime.cloudSync.appleAccountChanged() }
+                }
         }
-        .modelContainer(accountRuntime.accountContainer)
-        #if os(macOS)
-        .defaultSize(width: 1080, height: 720)
-        #endif
     }
 }
 
@@ -313,6 +633,10 @@ private final class FiveEggsSceneDelegate: NSObject, UIWindowSceneDelegate {
 @MainActor
 @Observable
 final class FiveEggsRuntime {
+    #if DEBUG || FIVE_EGGS_BENCHMARK
+    static let isOfflineTest = ProcessInfo.processInfo.arguments.contains("-FiveEggsOfflineBenchmark")
+        || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    #endif
     static let shared = FiveEggsRuntime()
     private static let restoreKey = "restoreCampusSession"
     private(set) var didLoadAccount = false
@@ -349,6 +673,53 @@ final class FiveEggsRuntime {
 
     enum ShortcutDestination: Equatable { case identityCode, tool(CampusTool) }
     var shortcutDestination: ShortcutDestination?
+    // In-memory only. Store a destination, never a closure, payment or device request.
+    struct LoginReturn {
+        private var pending: (String, CampusTool)?
+
+        mutating func remember(_ tool: CampusTool, studentID: String) {
+            pending = nil
+            guard !studentID.isEmpty else { return }
+            switch tool {
+            case .grades, .exams, .credits, .training, .secondClass, .notices, .library, .shuttle:
+                pending = (studentID, tool)
+            default: break
+            }
+        }
+
+        mutating func consume(studentID: String) -> CampusTool? {
+            defer { pending = nil }
+            guard let (owner, tool) = pending, owner == studentID,
+                  CampusTool.available(signedIn: true, demo: false).contains(tool) else { return nil }
+            return tool
+        }
+    }
+    @ObservationIgnored private var loginReturn = LoginReturn()
+
+    var reauthenticationOffline = false
+    @ObservationIgnored private var checkingReauthenticationPath = false
+
+    func requestReauthentication(owner: CampusSession, tool: CampusTool? = nil) {
+        guard session?.campus === owner, !checkingReauthenticationPath else { return }
+        checkingReauthenticationPath = true
+        Task { @MainActor in
+            defer { checkingReauthenticationPath = false }
+            // Take one fresh path sample. Prefetch policy also rejects usable metered links.
+            let monitor = NWPathMonitor()
+            defer { monitor.cancel() }
+            for await path in monitor {
+                guard let session, session.campus === owner else { return }
+                guard path.status == .satisfied else {
+                    reauthenticationOffline = true
+                    return
+                }
+                if let tool { loginReturn.remember(tool, studentID: session.student.studentID) }
+                returnToLogin()
+                return
+            }
+        }
+    }
+
     #if os(iOS)
     var laundryScanRequest: UUID?
     @ObservationIgnored lazy var watch = WatchCompanion { [weak self] in self?.loadSavedAccount() }
@@ -357,7 +728,7 @@ final class FiveEggsRuntime {
     struct Session {
         let campus: CampusSession
         let student: StudentProfile
-        let avatar: StudentAvatar?
+        let avatar: Data?
         let timetable: TimetableModel
         let laundry: LaundrySession
         let cloudAccount: CloudAccount?
@@ -421,7 +792,13 @@ final class FiveEggsRuntime {
     }
 
     func loadSavedAccount() {
+        #if DEBUG || FIVE_EGGS_BENCHMARK
+        // Also cover Watch wakes, shortcuts and background tasks during benchmarks.
+        guard !Self.isOfflineTest else { return }
+        #endif
         guard !didLoadAccount, pendingAgreementID == nil else { return }
+        let interval = AppDebug.performance.beginInterval("RestoreAccount", id: AppDebug.performance.makeSignpostID())
+        defer { AppDebug.performance.endInterval("RestoreAccount", interval) }
         AppDebug.log("account.restore requested")
         let defaults = UserDefaults.standard
         let shouldRestore = defaults.object(forKey: Self.restoreKey) == nil || defaults.bool(forKey: Self.restoreKey)
@@ -460,13 +837,12 @@ final class FiveEggsRuntime {
             pendingAgreementID = id
             return
         }
-        let student = (try? WUSTAccount.cachedProfile(studentID: id, in: context))
-            ?? StudentProfile(studentID: id)
-        let avatar = try? WUSTAccount.cachedAvatar(studentID: id, in: context)
+        let (student, avatar) = account.restoredPresentation()
         openSession(student: student, avatar: avatar)
     }
 
     func openSession(student: StudentProfile, avatar: Data?, client: WUSTLoginClient? = nil) {
+        reauthenticationOffline = false
         AppDebug.log("session.open restored=\(client == nil)")
         let context = accountContainer.mainContext
         if let session {
@@ -478,38 +854,40 @@ final class FiveEggsRuntime {
         let campus = CampusSession(studentID: student.studentID, context: context, client: client)
         campus.campusCard.onMeterChange = { [cloudSync] in
             if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
-                cloudSync.requestSync()
+                cloudSync.localDataChanged()
             }
         }
         campus.campusCard.onHistoryChange = { [cloudSync, id = student.studentID] in
             if cloudSync.options.syncsHistory(for: id) && UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
-                cloudSync.requestSync()
+                cloudSync.localDataChanged()
             }
         }
         campus.customExams.onLocalChange = { [cloudSync] in
             if cloudSync.options.customExams == true && UserDefaults.standard.bool(forKey: CloudSync.enabledKey) {
-                cloudSync.requestSync()
+                cloudSync.localDataChanged()
             }
         }
-        campus.prepareLearningSessions()
         let timetable = TimetableModel(session: campus) { [cloudSync] in
-            if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
+            if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.localDataChanged() }
         }
         let laundry = LaundrySession(studentID: student.studentID) { [cloudSync] in
-            if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.requestSync() }
+            if UserDefaults.standard.bool(forKey: CloudSync.enabledKey) { cloudSync.localDataChanged() }
         }
         laundry.restore()
         let companionData = CompanionDataSource(campus: campus, timetable: timetable, laundry: laundry)
         session = Session(
             campus: campus,
             student: student,
-            avatar: StudentAvatar(data: avatar),
+            avatar: avatar,
             timetable: timetable,
             laundry: laundry,
             cloudAccount: try? WUSTAccount.cloudAccount(studentID: student.studentID, in: context),
             companionData: companionData,
             calendarSync: CalendarSync(timetable: timetable, cache: campus.cache, customExams: campus.customExams)
         )
+        if let tool = loginReturn.consume(studentID: student.studentID), client != nil, shortcutDestination == nil {
+            shortcutDestination = .tool(tool)
+        }
         if client != nil { UserDefaults.standard.set(true, forKey: Self.restoreKey) }
         widgets.setSource(companionData)
         #if os(iOS)
@@ -529,8 +907,9 @@ final class FiveEggsRuntime {
     }
 
     func republishCompanionData() async {
-        guard didLoadAccount else { return }
-        await session?.companionData.refreshCompanionCache()
+        guard didLoadAccount, let source = session?.companionData else { return }
+        await source.refreshCompanionCache()
+        guard !Task.isCancelled, session?.companionData === source else { return }
         widgets.republish()
         session?.calendarSync.refresh(automatic: true)
         #if os(iOS)
@@ -541,6 +920,7 @@ final class FiveEggsRuntime {
     var signOutFailed = false
 
     func signOut() {
+        loginReturn = LoginReturn()
         AppDebug.log("session.signOut")
         guard let session else { return }
         do {
@@ -551,7 +931,7 @@ final class FiveEggsRuntime {
         }
     }
 
-    func returnToLogin() {
+    private func returnToLogin() {
         #if DEBUG
         LoginDiagnostics.record("campus reauthentication requested")
         #endif
@@ -559,6 +939,7 @@ final class FiveEggsRuntime {
     }
 
     private func endSession(preservingZhihuishuConsent: Bool) {
+        reauthenticationOffline = false
         shortcutDestination = nil
         session?.calendarSync.stop()
         UserDefaults.standard.set(false, forKey: Self.restoreKey)
@@ -581,6 +962,7 @@ struct StudentTabs: View {
     @Binding private var theme: AppTheme
     @Binding private var widgetRoute: CampusWidgetKind?
     @State private var toolRoute: CampusToolsView.Destination?
+    private let cachedAvatar: Data?
     @State private var avatar: StudentAvatar?
     @State private var selection: Destination = .timetable
     @State private var showsIdentityCode = false
@@ -602,7 +984,7 @@ struct StudentTabs: View {
         campus: CampusSession? = nil,
         laundry: LaundrySession,
         isDemo: Bool = false,
-        cachedAvatar: StudentAvatar? = nil,
+        cachedAvatar: Data? = nil,
         onReauthenticate: (() -> Void)? = nil,
         onSignOut: @escaping () -> Void
     ) {
@@ -615,7 +997,7 @@ struct StudentTabs: View {
         self.onSignOut = onSignOut
         _theme = theme
         _widgetRoute = widgetRoute
-        _avatar = State(initialValue: cachedAvatar)
+        self.cachedAvatar = cachedAvatar
     }
 
     private struct ActivityTaskID: Equatable {
@@ -737,6 +1119,12 @@ struct StudentTabs: View {
         .onChange(of: rootVerification?.id, initial: true) {
             verification = rootVerification
         }
+        .task {
+            guard let cachedAvatar, avatar == nil else { return }
+            let image = await StudentAvatar.decode(cachedAvatar)
+            guard !Task.isCancelled, avatar == nil else { return }
+            avatar = image
+        }
         .onChange(of: widgetRoute, initial: true) {
             guard let route = widgetRoute else { return }
             switch route {
@@ -773,14 +1161,15 @@ struct StudentTabs: View {
             toolRoute = .scanLaundry(request)
             FiveEggsRuntime.shared.laundryScanRequest = nil
         }
+        .onChange(of: scenePhase) { _, phase in
+            // openSession restored the credentials. Order changes only restart polling.
+            if phase == .active, !isDemo { laundry.restore() }
+        }
         .task(id: ActivityTaskID(phase: scenePhase, orders: laundry.trackedOrderIDs)) {
             guard !isDemo else { return }
-            laundry.restore()
             if scenePhase == .background, !laundry.closed { LaundryLiveActivities.scheduleRefresh(for: laundry.storage) }
             if scenePhase == .active { await laundry.maintainActivities() }
         }
-        #else
-        .task { if !isDemo { laundry.restore() } }
         #endif
     }
 }

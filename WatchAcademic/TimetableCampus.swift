@@ -21,6 +21,19 @@ enum TimetableCampus: String, CaseIterable, Identifiable {
         return calendar
     }()
 
+    /// [1, 2, 3, 5] → [1...3, 5...5]
+    static func runs(_ values: [Int]) -> [ClosedRange<Int>] {
+        var result: [ClosedRange<Int>] = []
+        for value in Set(values).sorted() {
+            if let last = result.last, last.upperBound < Int.max, last.upperBound + 1 == value {
+                result[result.count - 1] = last.lowerBound...value
+            } else {
+                result.append(value...value)
+            }
+        }
+        return result
+    }
+
     func classTime(sections: ClosedRange<Int>, location: String?) -> Range<Int>? {
         let campus = Self.allCases.first { location?.contains($0.title) == true } ?? self
         let periods = campus.periods

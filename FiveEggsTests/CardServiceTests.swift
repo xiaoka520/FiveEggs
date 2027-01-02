@@ -53,14 +53,73 @@ struct CardServiceTests {
         #expect(CardLedger.enriched(trades, with: []) == trades)
     }
 
+    @Test func serviceFailuresPreserveCardSession() async throws {
+        let session = try await fixtureSession()
+        defer { session.close() }
+        let original = try await session.cardRequestValue { $0 }
+        for reason in [WUSTFailureReason.maintenance, .inconsistent, .format, .http(503)] {
+            await #expect {
+                try await session.cardRead(.transactions) { _ -> Bool in throw WUSTOperation.transactions.failure(for: reason) }
+            } throws: { ($0 as? WUSTFailure)?.reason == reason }
+            let current = try await session.cardRequestValue { $0 }
+            #expect(current.revision == original.revision)
+        }
+    }
+
+    @Test func ledgerFallbacksExcludeSensitiveValues() throws {
+        let secret = "not-for-ledger-logs"
+        let id = UUID().uuidString
+        let item = CardMonthCache.item(for: id)
+        defer { try? item.remove() }
+        try item.write(Data(secret.utf8))
+        let cache = CardMonthCache(studentID: id, scope: .init(card: secret, transactionType: "0", topUp: false))
+        #expect(cache.needsFetch(.now))
+        let error = URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: secret])
+        CardLedgerDiagnostic.balanceLookup.record(error)
+        CardLedgerDiagnostic.cacheWrite.record(error)
+        CardLedgerDiagnostic.balanceLookup.record(CancellationError())
+        #if DEBUG
+        let logs = AppDebug.entries.filter { $0.contains("card.ledger.") }
+        #expect(logs.contains { $0.contains("cacheRead invalidCache") })
+        #expect(logs.contains { $0.contains("balanceLookup code=net.002 diagnostic=") })
+        #expect(logs.contains { $0.contains("cacheWrite writeFailed") })
+        #expect(!logs.contains { $0.contains(secret) || $0.contains(id) })
+        #endif
+    }
+
+    @Test func transactionPageIdentityAndIncomingAdjustments() async throws {
+        func row(_ id: String?, _ amount: Decimal, _ summary: String) -> CampusCardTransaction {
+            .init(merchantName: "学生食堂", date: "2026-12-29 12:00:00", amount: amount,
+                  balance: nil, summary: summary, createdAt: nil, transactionID: id, isDelayed: nil)
+        }
+        let first = [row("a", -5, "消费"), row(nil, -5, "消费"), row("r", 5, "退款")]
+        let second = [row("b", -5, "消费"), row(nil, -5, "消费"), row("c", 5, "冲正")]
+        func load(_ next: [CampusCardTransaction]) async throws -> CardMonthlySummary {
+            try await CardMonthlySummary.load(tradeName: "全部") { number in
+                .init(records: number == 1 ? first : next, totalCount: 6, page: number, pageSize: 3)
+            }
+        }
+        let summary = try await load(second)
+        #expect(summary.count == 4)
+        #expect(summary.total == 20)
+        #expect(summary.amounts[.food] == 20)
+        do {
+            _ = try await load([first[0], second[1], second[2]])
+            Issue.record("Repeated transaction ID should invalidate the monthly total")
+        } catch let error as WUSTFailure {
+            #expect(error.code == .inconsistent)
+            #expect(!error.requiresReauthentication)
+        }
+    }
+
     @Test func monthlySpending() async throws {
         let session = try await fixtureSession()
         defer { session.close() }
-        let types = try await session.cardRequestValue { try await $0.transactionTypes() }
+        let types = try await session.cardRequestValue { try await $0.fetchTransactionTypes() }
         let trade = try #require(types.first)
         func fetch(_ page: Int) async throws -> CampusCardTransactionPage {
             try await session.cardRequestValue {
-                try await $0.transactions(type: trade, page: page, pageSize: 4)
+                try await $0.fetchTransactions(query: .init(type: trade, pageSize: 4), page: page)
             }
         }
         let topUps = try await CardMonthlySummary.load(tradeName: "充值", page: fetch)
@@ -98,12 +157,17 @@ struct CardServiceTests {
         #expect(spending.change(from: spending, month: february, now: march) == 0)
         #expect(spending.change(from: CardMonthlySummary(isTopUp: false), month: february, now: march) == nil)
         #expect(CardMonthlySummary.range(for: march, now: march).upperBound == march)
-        await #expect(throws: CampusCardError.invalidResponse) {
-            try await CardMonthlySummary.load(tradeName: "全部") { page in
-                try await session.cardRequestValue {
-                    try await $0.transactions(type: trade, page: page, pageSize: 50)
+        do {
+            _ = try await CardMonthlySummary.load(tradeName: "全部") { page in
+                try await session.cardRead(.transactions) {
+                    try await $0.fetchTransactions(query: .init(type: trade, pageSize: 50), page: page)
                 }
             }
+            Issue.record("Inconsistent page count was accepted")
+        } catch let failure as WUSTFailure {
+            #expect(failure.operation == .transactions)
+            #expect(failure.code == .inconsistent)
+            #expect(!failure.requiresReauthentication)
         }
     }
 
@@ -147,10 +211,10 @@ struct CardServiceTests {
     @Test func sharedSessionAndSingleAttempt() async throws {
         let session = try await fixtureSession()
         defer { session.close() }
-        let filters = try await session.cardRequestValue { try await $0.balanceFilters() }
+        let filters = try await session.cardRequestValue { try await $0.fetchBalanceFilters() }
         let account = try #require(filters.accounts.first)
         let trade = try #require(filters.tradeTypes.first)
-        let ledger = try await session.cardRequestValue { try await $0.balanceTransactions(account: account, type: trade) }
+        let ledger = try await session.cardRequestValue { try await $0.fetchTransactions(query: .init(type: trade, account: account, pageSize: 4)) }
         #expect(ledger.hasMore)
         #expect(ledger.records.first?.isDelayed == true)
         #expect(ledger.records.first?.balance == nil)
@@ -159,7 +223,7 @@ struct CardServiceTests {
         #expect(payments.virtualCard?.daily == 80)
         #expect(payments.physicalCard?.daily == 200)
         #expect(try await session.cardRequestValue { try await $0.lostCardNotices() }.count == 1)
-        #expect(try await session.cardRequestValue { try await $0.pickupRecords() }.first?.ownerID == "001")
+        #expect(try await session.cardRequestValue { try await $0.fetchPickupRecords() }.first?.ownerID == "001")
         for card in [CampusCardPaymentCard.physical, .virtual] {
             try await session.submitCardChange {
                 try await $0.updatePaymentLimits(for: card, perTransaction: 20, daily: 100)

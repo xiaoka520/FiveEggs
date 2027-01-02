@@ -2,7 +2,7 @@
 import SwiftUI
 import WUSTFoundation
 
-extension Life798Device {
+extension UtilityDevice {
     // The official showalipay.html maps both QR hosts to the same nested qrCode.
     static func destination(for device: Self?) -> URL? {
         var link = "alipays://platformapi/startapp?appId=2019061465519660"
@@ -16,22 +16,22 @@ extension Life798Device {
 
 struct Life798Section: View {
     let session: LaundrySession
-    var device: Life798Device? = nil
+    var device: UtilityDevice? = nil
     @Environment(\.scenePhase) private var phase
     @State private var background = WaterBackgroundTime()
     @State private var dispensing = false
-    @State private var status: Life798Client.Device?
+    @State private var status: UtilityClient.Device?
     @State private var issue: String?
     @State private var actionRevision = 0
     @State private var login = false
     @State private var checking = false
-    @State private var choice: Life798Client.Payment?
+    @State private var choice: UtilityClient.Payment?
     @State private var confirming = false
     @State private var resultMessage: String?
 
     private struct Lookup: Equatable {
-        let device: Life798Device?
-        let token: Life798Credential?
+        let device: UtilityDevice?
+        let token: UtilityCredential?
         let revision: Int
         let foreground: Bool
         let enabled: Bool
@@ -62,6 +62,16 @@ struct Life798Section: View {
         if let device, session.life798Credential != nil {
             if session.life798Pending == device {
                 Section {
+                    if !dispensing, let record = session.dispenserRecord {
+                        DeviceAttemptWarning(record: record) {
+                            guard let token = session.life798Credential, !session.life798Busy,
+                                  session.life798Pending == device else { throw CancellationError() }
+                            try session.dispenserSlot(token).releaseAfterReview(record)
+                            session.restoreDispenser()
+                            resultMessage = nil
+                            actionRevision += 1
+                        }
+                    }
                     Button("结束用水并结算", role: .destructive) { submit(device, payment: nil) }
                         .disabled(session.life798Busy)
                 }
@@ -78,7 +88,7 @@ struct Life798Section: View {
             } else if device == nil {
                 Button("退出慧生活798", role: .destructive) {
                     do { try session.setLife798Credential(nil); issue = nil }
-                    catch { issue = error.localizedDescription }
+                    catch { issue = campusErrorMessage(error) }
                 }.disabled(session.life798Busy)
             } else {
                 if status != nil {
@@ -89,7 +99,7 @@ struct Life798Section: View {
             }
             if let issue { Text(issue).foregroundStyle(.secondary) }
             Button {
-                guard let url = Life798Device.destination(for: device) else { failed = true; return }
+                guard let url = UtilityDevice.destination(for: device) else { failed = true; return }
                 openURL(url) { failed = !$0 }
             } label: {
                 Label("打开慧生活798小程序", systemImage: "arrow.up.right.square")
@@ -128,7 +138,7 @@ struct Life798Section: View {
         confirming = false
     }
 
-    private func observe(_ device: Life798Device) async {
+    private func observe(_ device: UtilityDevice) async {
         checking = false
         guard canQuery, let token = session.life798Credential else { return }
         var loadDetails = true
@@ -140,13 +150,21 @@ struct Life798Section: View {
             retryRead = false
             do {
                 let result = try await (loadDetails
-                    ? session.life798.details(device, credential: token)
-                    : session.life798.status(device, credential: token))
+                    ? session.life798.fetchDeviceDetails(device, credential: token)
+                    : session.life798.fetchDeviceStatus(device, credential: token))
                 guard !Task.isCancelled, canQuery, session.life798Credential == token else { return false }
+                guard [0, 1].contains(result.statusCode) else {
+                    status = nil
+                    choice = nil
+                    issue = "设备状态未知，请先核对现场设备。"
+                    checking = false
+                    loadDetails = true
+                    return needsPolling
+                }
                 if loadDetails {
                     status = result
                     if choice == nil || !result.payments.contains(where: { $0 == choice }) {
-                        choice = result.payments.contains(.alipayAgreement) ? .alipayAgreement : result.payments.first
+                        choice = result.payments.contains(.paymentAgreement) ? .paymentAgreement : result.payments.first
                     }
                     loadDetails = false
                 }
@@ -154,9 +172,11 @@ struct Life798Section: View {
                 issue = nil
             } catch {
                 guard !Task.isCancelled, session.life798Credential == token else { return false }
-                issue = error.localizedDescription
-                retryRead = error is URLError && phase == .active
-                if case Life798Client.Failure.rejected(-99) = error {
+                guard !campusReadCancelled(error) else { checking = false; return false }
+                let failure = WUSTOperation.utilityRead.failure(for: error)
+                issue = campusErrorMessage(failure)
+                retryRead = failure.category == .network && failure.isRetryable && phase == .active
+                if failure.code == .expired {
                     try? session.setLife798Credential(nil)
                     checking = false
                     return false
@@ -167,7 +187,7 @@ struct Life798Section: View {
         }
     }
 
-    @ViewBuilder private func payments(_ device: Life798Device, _ info: Life798Client.Device) -> some View {
+    @ViewBuilder private func payments(_ device: UtilityDevice, _ info: UtilityClient.Device) -> some View {
         Section {
             Picker(selection: $choice) {
                 ForEach(info.payments, id: \.self) { method in
@@ -194,17 +214,34 @@ struct Life798Section: View {
         }
     }
 
-    private func submit(_ device: Life798Device, payment: Life798Client.Payment?) {
+    private func submit(_ device: UtilityDevice, payment: UtilityClient.Payment?) {
         guard let credential = session.life798Credential, !session.life798Busy else { return }
-        if let payment {
-            guard session.life798Pending == nil, status?.payments.contains(payment) == true,
-                  !dispensing else { return }
-            session.life798Pending = device
-        } else if session.life798Pending != device { return }
+        let slot: DeviceAttempt
+        let record: DeviceAttempt.Record
+        do {
+            slot = try session.dispenserSlot(credential)
+            if let payment {
+                guard session.life798Pending == nil, status?.payments.contains(payment) == true,
+                      !dispensing else { return }
+                record = try slot.begin(mode: device.id)
+                session.restoreDispenser()
+            } else {
+                guard session.life798Pending == device, let pending = session.dispenserRecord else { return }
+                record = pending
+            }
+        } catch {
+            session.restoreDispenser()
+            resultMessage = String(localized: "请先核对设备和订单，勿重复操作。")
+            return
+        }
         session.life798Busy = true
         resultMessage = nil
         Task { @MainActor in
-            defer { session.life798Busy = false; actionRevision += 1 }
+            defer {
+                if payment != nil { slot.finishRequest(record) }
+                session.life798Busy = false
+                actionRevision += 1
+            }
             do {
                 if let payment {
                     guard session.life798Credential == credential, session.life798Pending == device else { return }
@@ -215,16 +252,22 @@ struct Life798Section: View {
                     // Honor an explicit stop even if the view closes while the task is queued.
                     try await session.life798.endDispensing(device, credential: credential)
                     guard session.life798Credential == credential else { return }
-                    session.life798Pending = nil
+                    let current = try await session.life798.fetchDeviceStatus(device, credential: credential)
+                    guard session.life798Credential == credential, current.statusCode == 0 else {
+                        resultMessage = String(localized: "结束请求已受理，请确认设备已停止出水。")
+                        return
+                    }
+                    try slot.resolve(record)
+                    session.restoreDispenser()
                     resultMessage = String(localized: "结束请求已受理，请确认设备已停止出水。")
                 }
-            } catch Life798Client.Failure.rejected(let code) {
+            } catch let failure as WUSTFailure where [.denied, .agreementRequired, .expired, .unavailable].contains(failure.code) {
                 guard session.life798Credential == credential else { return }
-                if payment != nil { session.life798Pending = nil }
-                resultMessage = switch code {
-                case -88, -87: String(localized: "免密协议未生效，请在小程序中检查签约状态。")
-                default: Life798Client.Failure.rejected(code).localizedDescription
+                if payment != nil, failure.recovery != .checkResult {
+                    try? slot.resolve(record)
+                    session.restoreDispenser()
                 }
+                resultMessage = failure.localizedDescription
             } catch {
                 guard session.life798Credential == credential else { return }
                 resultMessage = String(localized: "结果未确认，请检查现场设备和小程序订单，勿重复启动。")
@@ -233,11 +276,11 @@ struct Life798Section: View {
     }
 }
 
-private extension Life798Client.Payment {
+private extension UtilityClient.Payment {
     var title: String {
         switch self {
         case .wallet: String(localized: "钱包支付")
-        case .alipayAgreement: String(localized: "支付宝免密支付")
+        case .paymentAgreement: String(localized: "支付宝免密支付")
         }
     }
 }

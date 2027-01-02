@@ -3,11 +3,15 @@ import Foundation
 import WUSTFoundation
 
 struct CloudSyncTasks {
+    static let accountID = "recent-account-v1"
+    static let preferencesID = "preferences-v1"
+    static func examsID(_ recordName: String) -> String { recordName + "-custom-exams-v1" }
+
     let store: any CloudRecordStore
     let checkActive: () throws -> Void
 
     func syncAccount(_ localAccount: CloudAccount?) async throws -> CloudAccount? {
-        let account = try await store.exchange(CloudAccount.self, id: "recent-account-v1") { cloud async -> CloudAccount? in
+        let account = try await store.exchange(CloudAccount.self, id: Self.accountID) { cloud async -> CloudAccount? in
             guard let localAccount else { return cloud }
             guard let cloud, cloud.lastLoginAt >= localAccount.lastLoginAt else { return localAccount }
             return cloud
@@ -20,7 +24,7 @@ struct CloudSyncTasks {
     // Separate record so older clients and cache clears cannot discard exam edits.
     func syncCustomExams(_ exams: CustomExamStore, recordName: String) async throws {
         try checkActive()
-        let merged = try await store.exchange(CustomExamStore.Snapshot.self, id: recordName + "-custom-exams-v1") { cloud in
+        let merged = try await store.exchange(CustomExamStore.Snapshot.self, id: Self.examsID(recordName)) { cloud in
             let result = try exams.merging(cloud ?? [:])
             return result.isEmpty ? nil : result
         }
@@ -61,7 +65,7 @@ struct CloudSyncTasks {
     func syncPreferences(legacy: CloudTimetable.Version<CloudPreferences>?,
                          read: () -> CloudPreferences.Fields = CloudPreferences.localFields,
                          apply: (CloudPreferences.Fields) -> Void = CloudPreferences.apply) async throws {
-        let preferences = try await store.exchange(CloudPreferences.Fields.self, id: "preferences-v1") { cloud in
+        let preferences = try await store.exchange(CloudPreferences.Fields.self, id: Self.preferencesID) { cloud in
             read().merging(cloud ?? .init(legacy: legacy))
         }
         try checkActive()

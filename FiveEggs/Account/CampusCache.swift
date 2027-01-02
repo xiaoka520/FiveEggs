@@ -58,6 +58,25 @@ actor CampusCache {
         return value
     }
 
+    /// Only automatic reads of known tools may skip revalidation. Read the date
+    /// and decoded value in one actor turn so a concurrent write cannot mix versions.
+    func toolSnapshot<Value: Decodable & Sendable, Query: Encodable & Sendable>(
+        _ type: Value.Type, key: String, query: Query, now: Date = .now
+    ) -> (value: Value, fresh: Bool, updatedAt: Date?)? {
+        guard !Task.isCancelled, let value = storage.read(type, key: key, query: query) else { return nil }
+        let date = storage.modificationDate(key: key, query: query)
+        let lifetime: TimeInterval
+        switch key {
+        case "notices.page", "exams.schedule", "grades.results", "library.loans", "library.statistics": lifetime = 60
+        case "exams.options.v2", "grades.options.v2", "credits.v2", "second-class",
+             "library.booklists", "library.booklist-info", "notices.detail", "notices.pdf": lifetime = 300
+        case "training-plan": lifetime = 900
+        default: return (value, false, date)
+        }
+        guard let date else { return (value, false, nil) }
+        return (value, (0..<lifetime).contains(now.timeIntervalSince(date)), date)
+    }
+
     func removeChaoxingTasks() async throws {
         try storage.removeChaoxingTasks()
         await postWriteNotification()

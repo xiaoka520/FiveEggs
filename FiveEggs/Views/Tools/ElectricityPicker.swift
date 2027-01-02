@@ -74,7 +74,9 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
     @State private var loading = true
     @State private var showProgress = false
     @State private var pageOpacity = 1.0
-    @State private var errorMessage: String?
+    @Environment(\.toolReauthenticate) private var reauthenticate
+    @State private var failure: Error?
+    @State private var empty = false
     @State private var retry = false
     @State private var draft: MeterSelection<Location>
 
@@ -150,20 +152,24 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
                             .accessibilityValue(Text("\(number)"))
                         }
                     }
+                    if let failure {
+                        ToolIssueView(error: failure, compact: !choices.isEmpty,
+                                      reauthenticate: { reauthenticate() }, retry: { retry.toggle() })
+                    } else if empty {
+                        HStack {
+                            Text("暂无可选房间").foregroundStyle(.secondary)
+                            Button("重试") { retry.toggle() }
+                        }
+                    }
                     if !choices.isEmpty {
                         ElectricityLevel(choices: choices, draft: draft) { item in
                             if item.isMeter { toggle(path + [item]) }
+                            else if destination == path + [item] { retry.toggle() }
                             else { destination = path + [item] }
                         }
                         .id(path.last)
                         .opacity(pageOpacity)
-                    } else if let errorMessage {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(errorMessage).foregroundStyle(.secondary)
-                            Button("重试") { retry.toggle() }
-                        }
-                        .frame(minHeight: 88)
-                    } else {
+                    } else if failure == nil && !empty {
                         ProgressView("正在加载房间信息").frame(maxWidth: .infinity, minHeight: 88)
                     }
                 }
@@ -185,15 +191,6 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: showProgress)
             .task(id: Request(path: destination, retry: retry)) { await loadPage(destination) }
-            .alert("查询失败，请稍后重试", isPresented: Binding(
-                get: { errorMessage != nil && !choices.isEmpty },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
-                Button("重试") { retry.toggle() }
-                Button("取消", role: .cancel) { destination = path }
-            } message: {
-                Text(errorMessage ?? "")
-            }
             .scrollBounceBehavior(.basedOnSize)
             .background(AppPaletteBackground())
             .alert(isDemo ? "更换演示默认电表？" : "保存学校默认电表？", isPresented: $confirming) {
@@ -243,9 +240,13 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
 
     // Keep the visible path, list and search field together until the new page is ready.
     private func loadPage(_ target: [Location]) async {
-        guard target != path || choices.isEmpty else { return }
-        loading = true
-        errorMessage = nil
+        guard !Task.isCancelled else { return }
+        failure = nil
+        empty = false
+        pageOpacity = 1
+        showProgress = false
+        loading = target != path || choices.isEmpty
+        guard loading else { return }
         defer {
             if !Task.isCancelled {
                 showProgress = false
@@ -256,7 +257,7 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
             let items = try await load(target.last)
             guard !Task.isCancelled else { return }
             guard !items.isEmpty else {
-                errorMessage = String(localized: "暂无可选房间")
+                empty = true
                 return
             }
             // Fade the list only. Measuring both old and new rows during a layout
@@ -270,7 +271,8 @@ struct ElectricityPicker<Location: ElectricityChoice>: View {
             withAnimation(reduceMotion ? nil : .easeIn(duration: 0.14)) { pageOpacity = 1 }
         } catch {
             guard !Task.isCancelled else { return }
-            errorMessage = (error as? CampusCardError)?.localizedDescription ?? String(localized: "查询失败，请稍后重试")
+            pageOpacity = 1
+            failure = campusReadCancelled(error) ? CancellationError() : error
         }
     }
 }
@@ -412,7 +414,7 @@ struct DefaultMeterBadge: View {
 }
 
 struct ReviewCampusCard: View {
-    private enum Choice: ElectricityChoice {
+    enum Choice: ElectricityChoice {
         case campus, dorm, room(Int), light(Int), cooling(Int), general(Int)
         var id: Self { self }
 

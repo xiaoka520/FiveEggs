@@ -23,11 +23,11 @@ struct LoginCompletion {
             let profile: StudentProfile
             do {
                 profile = try await AppDebug.measure("login.fetchProfile", fetch)
-            } catch WUSTLoginClientError.teachingSessionUnavailable {
+            } catch where WUSTOperation.login.failure(for: error).code == .teachingUnavailable {
                 guard !web, let studentID, let existing = try cached(studentID) else { return .retry }
                 LoginDiagnostics.event("cachedProfile")
                 profile = existing
-            } catch let error as URLError where error.code != .cancelled {
+            } catch where WUSTOperation.teaching.failure(for: error).category == .network && (error as? URLError)?.code != .cancelled {
                 guard !web, !allowPasswordless, let studentID, let existing = try cached(studentID) else {
                     throw error
                 }
@@ -71,14 +71,11 @@ final class LoginCoordinator {
     func passwordLogin(studentID: String, password: String) async throws -> Step {
         let client = try makeCampusLoginClient(username: studentID)
         let attempt = Attempt(client: client, password: password, studentID: studentID, allowPasswordless: false)
-        do {
-            let result = try await client.loginWithAuthServer(password: password, maxSliderAttempts: 4)
-            return result.isSignedIn ? .authenticated(attempt) : .incomplete
-        } catch AuthServerLoginError.reAuthRequired(let challenge) {
-            return .challenge(attempt, challenge)
-        } catch let error as WUSTLoginClient.OTPVerificationError {
-            guard let challenge = await client.pendingReAuthChallenge else { throw error }
-            LoginDiagnostics.event("challengeFallback", error: error)
+        switch try await client.login(password: password, maxSliderAttempts: 4) {
+        case .authenticated:
+            return .authenticated(attempt)
+        case .codeRequired:
+            guard let challenge = await client.pendingReAuthChallenge else { throw WUSTLoginClientError.staleVerification }
             return .challenge(attempt, challenge)
         }
     }
@@ -108,7 +105,8 @@ final class LoginCoordinator {
         do {
             let result = try await client.loginWithSMSCode(code)
             return result.isSignedIn ? .authenticated(attempt) : .incomplete
-        } catch AuthServerLoginError.reAuthRequired(let challenge) {
+        } catch let failure as WUSTFailure where failure.code == .codeRequired {
+            guard let challenge = await client.pendingReAuthChallenge else { throw failure }
             return .challenge(attempt, challenge)
         }
     }
@@ -176,6 +174,8 @@ final class LoginCoordinator {
             completed = true
         case .retry:
             pending = attempt
+        case .failed(let failure as WUSTFailure, _) where [.accountMismatch, .expired].contains(failure.code):
+            pending = nil
         case .failed(WUSTLoginClientError.studentIDMismatch, _), .failed(WUSTLoginClientError.notAuthenticated, _):
             pending = nil
         default: break

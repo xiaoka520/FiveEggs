@@ -36,8 +36,7 @@ struct WeLearnTool: View {
         }
         if session.loading && session.tasks == nil { LearningTaskPlaceholder(title: "未完成") }
         if let tasks = session.tasks {
-            TimelineView(.explicit([Date.distantPast] + tasks.compactMap(\.deadline).sorted())) { context in
-                let now = max(context.date, Date.now)
+            LearningTimeline(dates: tasks.compactMap(\.deadline)) { now in
                 let rows = tasks.filter { ($0.deadline ?? .distantFuture) > now }
                 if !rows.isEmpty {
                     LearningTaskSection(title: "未完成", count: rows.count) {
@@ -187,7 +186,7 @@ struct WeLearnSignIn: View {
             catch {
                 LearningLoginRetry.log("welearn", "manualRequestFailed", error: error)
                 guard !Task.isCancelled else { return }
-                issue = (error as? WeLearnLoginError)?.errorDescription ?? String(localized: "WE Learn 请求失败，请重试。")
+                issue = WUSTOperation.weLearnLogin.failure(for: error).localizedDescription
             }
         }
     }
@@ -199,10 +198,10 @@ struct WeLearnSignIn: View {
         let data = try await client.loadCaptcha()
         try Task.checkCancellation()
         #if os(macOS)
-        guard let image = NSImage(data: data) else { throw WeLearnLoginError.invalidResponse }
+        guard let image = NSImage(data: data) else { throw WUSTOperation.weLearnLogin.failure(for: WUSTFailureReason.business(.invalidImage)) }
         captcha = Image(nsImage: image)
         #else
-        guard let image = UIImage(data: data) else { throw WeLearnLoginError.invalidResponse }
+        guard let image = UIImage(data: data) else { throw WUSTOperation.weLearnLogin.failure(for: WUSTFailureReason.business(.invalidImage)) }
         captcha = Image(uiImage: image)
         #endif
     }

@@ -76,11 +76,17 @@ struct TimetableWeekGrid: View {
         return font.weight(weight)
         #endif
     }
+    #if os(macOS)
+    private static let columnSpacing: CGFloat = 5
+    private static let rowSpacing: CGFloat = 5
+    private static let cornerRadius: CGFloat = 13
+    #else
     private static let columnSpacing: CGFloat = 3
     private static let rowSpacing: CGFloat = 3
+    private static let cornerRadius: CGFloat = 9
+    #endif
     private static let sessionSpacing: CGFloat = 10
     private static let minimumRowHeight: CGFloat = 56
-    private static let cornerRadius: CGFloat = 9
     /// 上午 1–4 节、下午 5–8 节、晚上 9 节以后，段与段之间留更大的间隔
     private static let sessionBreaks: Set<Int> = [4, 8]
 
@@ -110,6 +116,11 @@ struct TimetableWeekGrid: View {
 
                     ForEach(days.indices, id: \.self) { index in
                         dayColumn(index, slots: slots, blocks: columns[index], metrics: metrics, compact: compactCards)
+                            #if os(macOS)
+                            // 各列分到的零点几像素可能不同，统一排版宽度，避免同名课程换行不一致。
+                            .frame(width: max(0, floor(cardWidth)))
+                            .frame(maxWidth: .infinity)
+                            #endif
                     }
                 }
             }
@@ -274,7 +285,11 @@ struct TimetableWeekGrid: View {
             .multilineTextAlignment(centered ? .center : .leading)
             .minimumScaleFactor(compact ? 0.75 : 0.85)
             .foregroundStyle(contrast == .increased ? Color.primary : (active ? tint.text(colorScheme) : Color.primary.opacity(0.65)))
+            #if os(macOS)
+            .padding(.horizontal, compact ? 2.5 : 3 + 6 * (textScale - 1))
+            #else
             .padding(.horizontal, compact ? 2.5 : 4 + 8 * (textScale - 1))
+            #endif
             .padding(.vertical, (compact ? 6 : 5) + 6 * (textScale - 1))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: centered ? .center : .leading)
             .background { cardBackground(tint, item: item, day: day) }
@@ -366,7 +381,11 @@ struct TimetableWeekGrid: View {
 
     /// 空格子的底色。每周缩略图也用这个，两边颜色才对得上
     static func emptyCellFill(_ scheme: ColorScheme) -> Color {
+        #if os(macOS)
+        scheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.022)
+        #else
         scheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)
+        #endif
     }
 
     /// 今天那一列的底色。每周缩略图也用这个
@@ -478,19 +497,6 @@ extension TimetableWeekGrid {
         return nil
     }
 
-    /// [1, 2, 3, 5] → [1...3, 5...5]
-    static func runs(_ values: [Int]) -> [ClosedRange<Int>] {
-        var result: [ClosedRange<Int>] = []
-        for value in Set(values).sorted() {
-            if let last = result.last, last.upperBound + 1 == value {
-                result[result.count - 1] = last.lowerBound...value
-            } else {
-                result.append(value...value)
-            }
-        }
-        return result
-    }
-
     /// 网格里只留楼栋和教室，去掉末尾括号里的校区名；详情里仍显示完整地点
     static func compactLocation(_ location: String?) -> String? {
         guard var text = location?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
@@ -544,7 +550,7 @@ extension TimetableWeekGrid {
             let active = week.map { meeting.weeks.contains($0) } ?? true
             let sections = meeting.sections.filter { $0 > 0 && (active || !occupied[day].contains(slotIndex(of: $0))) }
 
-            for rows in runs(sections.map { slotIndex(of: $0) }) {
+            for rows in TimetableCampus.runs(sections.map { slotIndex(of: $0) }) {
                 let inside = sections.filter { rows.contains(slotIndex(of: $0)) }
                 guard let first = inside.min(), let last = inside.max() else { continue }
                 placements[day].append(Placement(meeting: meeting, rows: rows, sections: first...last))
@@ -565,7 +571,11 @@ extension TimetableWeekGrid {
                 let index = blocks.count - 1
                 blocks[index].rows = last.rows.lowerBound...max(last.rows.upperBound, item.rows.upperBound)
                 // 同一门课被拆成多条记录（比如多位教师）时只画一次
-                if !last.items.contains(where: { $0.meeting.name == item.meeting.name && $0.rows == item.rows }) {
+                if !last.items.contains(where: {
+                    $0.rows == item.rows && $0.sections == item.sections &&
+                    $0.meeting.name == item.meeting.name && $0.meeting.courseID == item.meeting.courseID &&
+                    $0.meeting.teachingClass == item.meeting.teachingClass && $0.meeting.location == item.meeting.location
+                }) {
                     blocks[index].items.append(item)
                 }
             } else {
@@ -599,7 +609,8 @@ private struct CardPressBody: View {
         configuration.label
             #if os(macOS)
             .brightness(isHovered ? (colorScheme == .dark ? 0.06 : -0.04) : 0)
-            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .scaleEffect(isHovered && !reduceMotion && !configuration.isPressed ? 1.018 : 1)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isHovered)
             .onHover { isHovered = $0 }
             #endif
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.95 : 1)

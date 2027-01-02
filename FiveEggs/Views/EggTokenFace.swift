@@ -1,9 +1,4 @@
 import SwiftUI
-#if !os(macOS)
-import UIKit
-import UniformTypeIdentifiers
-#endif
-
 struct StudySky: View {
     @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var scheme
@@ -139,9 +134,11 @@ struct EggTokenFace: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+        #if !os(visionOS)
         .sensoryFeedback(.impact(weight: .light), trigger: copyID) { _, newID in
             newID != nil
         }
+        #endif
     }
 
     @ViewBuilder private var copyConfirmation: some View {
@@ -195,13 +192,7 @@ struct EggTokenFace: View {
 
     private func copyCode() {
         guard let code = token.code, token.isDemo || (token.expiresAt ?? .distantPast) > .now else { return }
-        #if os(macOS)
         guard OTPClipboard.shared.copy(code, expiresAt: token.expiresAt ?? .now.addingTimeInterval(30)) else { return }
-        #else
-        var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
-        if let expiry = token.expiresAt { options[.expirationDate] = expiry }
-        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: code]], options: options)
-        #endif
         copyID = UUID()
         AccessibilityNotification.Announcement(String(localized: "已复制")).post()
     }
@@ -213,9 +204,13 @@ struct EggTokenFace: View {
             .overlay(alignment: .leading) {
                 if token.visible {
                     TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 30)) { context in
-                        Capsule()
-                            .fill(palette.accent(in: scheme))
-                            .scaleEffect(x: token.fraction(at: context.date), y: 1, anchor: .leading)
+                        GeometryReader { track in
+                            let width = track.size.width * token.fraction(at: context.date)
+                            Capsule()
+                                .fill(palette.accent(in: scheme))
+                                .frame(width: width, height: min(width, track.size.height))
+                                .frame(maxHeight: .infinity)
+                        }
                     }
                 }
             }

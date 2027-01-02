@@ -9,7 +9,7 @@ extension LaundryOrderSnapshot {
     }
 }
 
-extension UJingOrder {
+extension SmartLaundryOrder {
     var machineTitle: String {
         [deviceTypeName ?? String(localized: "洗衣机"), deviceNo].compactMap { $0 }.joined(separator: " ")
     }
@@ -143,11 +143,26 @@ private struct LaundryCredentialStore<Credential: Codable> {
 final class LaundrySession {
     private(set) var credential: LaundryCredential?
     private(set) var running: [LaundryOrderSnapshot]?
-    private(set) var orderError = false
+    private(set) var orderFailure: WUSTFailure?
     private(set) var trackedOrderIDs: Set<String> = []
     enum WasherCheckout {
-        case awaitingOrder
+        case awaitingOrder(DeviceAttempt.Record)
         case created(String, status: Int? = nil)
+    }
+
+    @ObservationIgnored private var activeCashiers: [String: UUID] = [:]
+
+    func claimCashier(_ orderID: String) throws -> UUID {
+        guard !closed, credential != nil, !orderID.isEmpty, activeCashiers[orderID] == nil else {
+            throw DeviceAttempt.Failure.pending
+        }
+        let id = UUID()
+        activeCashiers[orderID] = id
+        return id
+    }
+
+    func endCashier(_ orderID: String, claim: UUID) {
+        if activeCashiers[orderID] == claim { activeCashiers[orderID] = nil }
     }
 
     private var washerCheckouts: [String: [String: WasherCheckout]] = [:]
@@ -167,28 +182,44 @@ final class LaundrySession {
     private(set) var closed = false
     private let pangguaiStore: LaundryCredentialStore<LaundryCredential>
     #if os(iOS)
-    private let life798Store: LaundryCredentialStore<Life798Credential>
-    private(set) var life798Credential: Life798Credential?
-    let life798 = Life798Client()
-    var life798Pending: Life798Device?
+    private let life798Store: LaundryCredentialStore<UtilityCredential>
+    private(set) var life798Credential: UtilityCredential?
+    let life798 = UtilityClient()
+    private(set) var life798Pending: UtilityDevice?
+    private(set) var dispenserRecord: DeviceAttempt.Record?
+
+    func dispenserSlot(_ token: UtilityCredential) throws -> DeviceAttempt {
+        guard !closed, token == life798Credential else { throw CancellationError() }
+        return try DeviceAttempt(storage: storage, owner: DeviceAttempt.scope(token), kind: .dispenser, resource: "active")
+    }
+
+    func restoreDispenser() {
+        dispenserRecord = nil
+        life798Pending = nil
+        guard let token = life798Credential, let saved = try? dispenserSlot(token).read(),
+              let id = saved.mode, let device = UtilityDevice("https://i.ilife798.com/q/1/" + id) else { return }
+        dispenserRecord = saved
+        life798Pending = device
+    }
+
     var life798Busy = false
 
-    func setLife798Credential(_ token: Life798Credential?) throws {
+    func setLife798Credential(_ token: UtilityCredential?) throws {
         guard !closed else { throw CancellationError() }
         try life798Store.write(token, modifiedAt: .now)
-        if life798Credential != token { life798Pending = nil }
         life798Credential = token
+        restoreDispenser()
     }
     #endif
-    private let ujingStore: LaundryCredentialStore<UJingCredential>
-    private(set) var ujingCredential: UJingCredential? {
+    private let ujingStore: LaundryCredentialStore<SmartLaundryCredential>
+    private(set) var ujingCredential: SmartLaundryCredential? {
         didSet {
             lastUJingRooms = nil
             ujingRunning = []
-            ujingOrderError = false
+            ujingOrderFailure = nil
             ujingRequest = nil
             #if os(iOS)
-            let expired = trackedOrderIDs.filter { UJingOrder.isActivity($0) }
+            let expired = trackedOrderIDs.filter { SmartLaundryOrder.isActivity($0) }
             trackedOrderIDs.subtract(expired)
             if !closed, !expired.isEmpty {
                 Task { [storage] in for id in expired { await LaundryLiveActivities.stop(id, owner: storage) } }
@@ -198,17 +229,17 @@ final class LaundrySession {
     }
 
     // 只在当前登录会话内复用上次成功结果，不保存定位坐标。
-    private(set) var lastUJingRooms: (stores: [UJingStore], isNearby: Bool)?
+    private(set) var lastUJingRooms: (stores: [SmartLaundryStore], isNearby: Bool)?
 
-    func rememberUJingRooms(_ stores: [UJingStore], isNearby: Bool, version: Date) {
+    func rememberUJingRooms(_ stores: [SmartLaundryStore], isNearby: Bool, version: Date) {
         guard ujingCredential != nil, version == ujingModifiedAt else { return }
         lastUJingRooms = (stores, isNearby)
     }
 
-    private(set) var ujingRunning: [UJingOrder] = []
-    private(set) var ujingOrderError = false
+    private(set) var ujingRunning: [SmartLaundryOrder] = []
+    private(set) var ujingOrderFailure: WUSTFailure?
     private var ujingRequest: UUID?
-    private let ujingOrders = UJingDiscovery()
+    private let ujingOrders = SmartLaundryDiscovery()
     private(set) var ujingModifiedAt = Date.distantPast
     private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "Laundry")
     private let onCredentialChange: () -> Void
@@ -243,10 +274,12 @@ final class LaundrySession {
         #if os(iOS)
         life798Credential = nil
         life798Pending = nil
+        dispenserRecord = nil
         if !preservingActivities { LaundryLiveActivities.dismissOwned(by: storage) }
         #endif
         trackedOrderIDs = []
         monitors.removeAll()
+        activeCashiers.removeAll()
         washerCheckouts.removeAll()
         running = nil
     }
@@ -254,7 +287,7 @@ final class LaundrySession {
     func restore() {
         guard !closed else { return }
         #if os(iOS)
-        do { life798Credential = try life798Store.read()?.credential }
+        do { life798Credential = try life798Store.read()?.credential; restoreDispenser() }
         catch { logger.error("Could not restore Life798 credential") }
         #endif
         do {
@@ -278,7 +311,7 @@ final class LaundrySession {
         #endif
     }
 
-    private func storeUJing(_ value: UJingCredential?, modifiedAt: Date) throws {
+    private func storeUJing(_ value: SmartLaundryCredential?, modifiedAt: Date) throws {
         guard !closed else { throw CancellationError() }
         do {
             try ujingStore.write(value, modifiedAt: modifiedAt)
@@ -290,37 +323,37 @@ final class LaundrySession {
         ujingModifiedAt = modifiedAt
     }
 
-    func setUJingCredential(_ value: UJingCredential?) throws {
+    func setUJingCredential(_ value: SmartLaundryCredential?) throws {
         try storeUJing(value, modifiedAt: max(.now, ujingModifiedAt.addingTimeInterval(0.001)))
         LaundryDiagnostics.ujing(value == nil ? "signOut" : "credentialSaved")
         onCredentialChange()
     }
 
-    func applyCloudUJing(_ value: UJingCredential?, modifiedAt: Date) throws {
+    func applyCloudUJing(_ value: SmartLaundryCredential?, modifiedAt: Date) throws {
         guard modifiedAt > ujingModifiedAt ||
                 (modifiedAt == ujingModifiedAt && value == nil && ujingCredential != nil) else { return }
         try storeUJing(value, modifiedAt: modifiedAt)
         LaundryDiagnostics.ujing(value == nil ? "cloud signedOut" : "cloud restored")
     }
 
-    func authorizedUJing<T>(_ step: StaticString, _ operation: (UJingCredential) async throws -> T) async throws -> T {
+    func authorizedUJing<T>(_ step: StaticString, _ operation: (SmartLaundryCredential) async throws -> T) async throws -> T {
         guard let ujingCredential else {
-            LaundryDiagnostics.ujingFailure(step, UJingError.loginRequired)
-            throw UJingError.loginRequired
+            LaundryDiagnostics.ujingFailure(step, SmartLaundryError.loginRequired)
+            throw SmartLaundryError.loginRequired
         }
         let version = ujingModifiedAt
         do {
             let result = try await LaundryDiagnostics.ujingRequest(step) { try await operation(ujingCredential) }
             guard !closed, self.ujingCredential != nil, version == ujingModifiedAt else { throw CancellationError() }
             return result
-        } catch UJingError.loginRequired {
+        } catch where WUSTOperation.laundryOrder.failure(for: error).code == .expired {
             // An expired session must not revoke a newer login on another device.
             if !Task.isCancelled, version == ujingModifiedAt, self.ujingCredential != nil {
                 try storeUJing(nil, modifiedAt: version)
                 LaundryDiagnostics.ujing("credentialExpired")
                 onCredentialChange()
             }
-            throw UJingError.loginRequired
+            throw SmartLaundryError.loginRequired
         }
     }
 
@@ -329,7 +362,7 @@ final class LaundrySession {
         try pangguaiStore.write(credential, modifiedAt: modifiedAt)
         monitors.removeAll()
         running = nil
-        orderError = false
+        orderFailure = nil
         self.credential = credential
         credentialModifiedAt = modifiedAt
     }
@@ -354,7 +387,7 @@ final class LaundrySession {
             try await signOut(expired: true)
         } catch {
             logger.error("Could not clear expired laundry credentials: \(error, privacy: .private)")
-            orderError = true
+            orderFailure = WUSTOperation.deviceLogin.failure(for: error)
         }
     }
 
@@ -380,15 +413,17 @@ final class LaundrySession {
         ujingRequest = request
         defer { if ujingRequest == request { ujingRequest = nil } }
         do {
-            let orders = try await authorizedUJing("runningOrders") { try await ujingOrders.fetchRunningOrders(credential: $0) }
+            let orders = try await WUSTOperation.laundryOrder.perform {
+                try await authorizedUJing("runningOrders") { try await ujingOrders.fetchRunningOrders(credential: $0) }
+            }
             guard !Task.isCancelled, ujingRequest == request else { return }
             ujingRunning = orders
-            ujingOrderError = false
+            ujingOrderFailure = nil
             #if os(iOS)
             let version = ujingModifiedAt
             let active = orders.filter { ($0.estimatedEndTime ?? .distantPast) > .now }
             let ids = Set(active.map { $0.activityID(version: version) })
-            for id in trackedOrderIDs where UJingOrder.isActivity(id) && !ids.contains(id) {
+            for id in trackedOrderIDs where SmartLaundryOrder.isActivity(id) && !ids.contains(id) {
                 await LaundryLiveActivities.stop(id, owner: storage)
             }
             for order in active {
@@ -401,7 +436,8 @@ final class LaundrySession {
             reloadTrackedIDs()
             #endif
         } catch {
-            if !Task.isCancelled, ujingRequest == request { ujingOrderError = true }
+            guard !Task.isCancelled, !(error is CancellationError), !closed, ujingRequest == request else { return }
+            ujingOrderFailure = WUSTOperation.laundryOrder.failure(for: error)
         }
     }
 
@@ -415,7 +451,7 @@ final class LaundrySession {
             guard !Task.isCancelled, credentialModifiedAt == credentialVersion,
                   self.credential?.userID == credential.userID else { return }
             running = snapshots
-            orderError = false
+            orderFailure = nil
             #if os(iOS)
             await LaundryLiveActivities.reconcile(snapshots, owner: storage)
             guard !closed, self.credential != nil, credentialModifiedAt == credentialVersion else { return }
@@ -428,14 +464,16 @@ final class LaundrySession {
             }
             reloadTrackedIDs()
             #endif
-        } catch LaundryAuthError.loginRequired {
+        } catch where WUSTOperation.deviceLogin.failure(for: error).code == .expired {
             guard !Task.isCancelled, credentialModifiedAt == credentialVersion,
                   self.credential?.userID == credential.userID else { return }
             await expireCredential()
         } catch {
-            if !Task.isCancelled, !closed, credentialModifiedAt == credentialVersion {
-                orderError = true
-            }
+            guard !Task.isCancelled, !(error is CancellationError), !closed,
+                  credentialModifiedAt == credentialVersion, self.credential?.userID == credential.userID else { return }
+            let failure = WUSTOperation.deviceRead.failure(for: error)
+            orderFailure = failure
+            LaundryDiagnostics.record("runningOrders failed code=\(failure.code.rawValue) diagnostic=\(failure.diagnosticID)")
         }
     }
 
@@ -443,7 +481,7 @@ final class LaundrySession {
     private func reloadTrackedIDs() {
         guard !closed else { return }
         trackedOrderIDs = LaundryLiveActivities.trackedOrderIDs(for: storage).filter {
-            UJingOrder.isActivity($0) ? ujingCredential != nil : credential != nil
+            SmartLaundryOrder.isActivity($0) ? ujingCredential != nil : credential != nil
         }
     }
 
@@ -451,7 +489,7 @@ final class LaundrySession {
         LaundryLiveActivities.watchTimers(for: trackedOrderIDs, owner: storage)
     }
 
-    func startActivity(_ order: UJingOrder) async throws {
+    func startActivity(_ order: SmartLaundryOrder) async throws {
         guard ujingCredential != nil, ujingRunning.contains(order) else { return }
         try await LaundryLiveActivities.start(order, version: ujingModifiedAt, owner: storage)
         reloadTrackedIDs()
@@ -486,13 +524,13 @@ final class LaundrySession {
     }
 
     func refreshTrackedOrders() async {
-        if trackedOrderIDs.contains(where: { UJingOrder.isActivity($0) }) {
+        if trackedOrderIDs.contains(where: { SmartLaundryOrder.isActivity($0) }) {
             await refreshUJingRunning(startActivities: false)
         }
         guard let credential, !checkingOrders else { return }
         checkingOrders = true
         defer { checkingOrders = false }
-        for id in trackedOrderIDs where !UJingOrder.isActivity(id) {
+        for id in trackedOrderIDs where !SmartLaundryOrder.isActivity(id) {
             guard !Task.isCancelled, self.credential?.firstVerifiedAt == credential.firstVerifiedAt else { return }
             let monitor = monitors[id] ?? LaundryOrderMonitor(orderID: id, credential: credential)
             monitors[id] = monitor
@@ -521,14 +559,15 @@ final class LaundrySession {
 
 extension LaundrySession {
     func authorized<T>(_ operation: (LaundryCredential) async throws -> T) async throws -> T {
-        guard let credential else { throw LaundryAuthError.loginRequired }
+        try Task.checkCancellation()
+        guard !closed, let credential else { throw LaundryAuthError.loginRequired }
         let credentialVersion = credentialModifiedAt
         do {
             let result = try await AppDebug.measure("laundry.request \(T.self)") { try await operation(credential) }
             guard !closed, self.credential?.userID == credential.userID,
                   credentialVersion == credentialModifiedAt else { throw CancellationError() }
             return result
-        } catch LaundryAuthError.loginRequired {
+        } catch where WUSTOperation.deviceLogin.failure(for: error).code == .expired {
             if !Task.isCancelled, credentialModifiedAt == credentialVersion,
                self.credential?.userID == credential.userID {
                 await expireCredential()
@@ -539,33 +578,72 @@ extension LaundrySession {
 }
 
 extension LaundrySession {
+    func smartAttempt(_ kind: DeviceAttempt.Kind, resource: String, version: Date) throws -> DeviceAttempt {
+        guard !closed, version == ujingModifiedAt, let credential = ujingCredential else { throw CancellationError() }
+        return try DeviceAttempt(storage: storage, owner: DeviceAttempt.scope(credential), kind: kind, resource: resource)
+    }
+
+    func attempt(_ kind: DeviceAttempt.Kind, resource: String) throws -> DeviceAttempt {
+        guard !closed, let owner = credential?.userID else { throw LaundryAuthError.loginRequired }
+        return try DeviceAttempt(storage: storage, owner: owner, kind: kind, resource: resource)
+    }
+
+    func reviewWasher(_ record: DeviceAttempt.Record, goodsID: String) throws {
+        guard let user = credential?.userID else { throw LaundryAuthError.loginRequired }
+        let slot = try attempt(.washer, resource: goodsID)
+        try slot.releaseAfterReview(record)
+        washerCheckouts[user]?[goodsID] = nil
+    }
+
     func washerCheckout(for goodsID: String) -> WasherCheckout? {
         guard let userID = credential?.userID else { return nil }
         return washerCheckouts[userID]?[goodsID]
     }
 
     func createWasherCheckout(goodsID: String, skuID: String) async throws {
+        try await createWasherCheckout(goodsID: goodsID, skuID: skuID) { account in
+            try await LaundryDeviceStartService().createTrade(goodsID: goodsID, modeID: skuID, credential: account).orderID
+        }
+    }
+
+    func createWasherCheckout(goodsID: String, skuID: String,
+                              submit: (LaundryCredential) async throws -> String) async throws {
         try Task.checkCancellation()
         guard let userID = credential?.userID else { throw LaundryAuthError.loginRequired }
         guard washerCheckout(for: goodsID) == nil else { return }
-        washerCheckouts[userID, default: [:]][goodsID] = .awaitingOrder
+        let slot = try attempt(.washer, resource: goodsID)
+        if let saved = try slot.read() {
+            washerCheckouts[userID, default: [:]][goodsID] = saved.order.map {
+                .created($0, status: saved.status)
+            } ?? .awaitingOrder(saved)
+            return
+        }
+        let record = try slot.begin(mode: skuID)
+        defer { slot.finishRequest(record) }
+        washerCheckouts[userID, default: [:]][goodsID] = .awaitingOrder(record)
         do {
-            let trade = try await authorized {
-                try await LaundryDeviceStartService().createTrade(goodsID: goodsID, modeID: skuID, credential: $0)
+            let orderID = try await authorized(submit)
+            washerCheckouts[userID, default: [:]][goodsID] = .created(orderID)
+            try slot.attach(orderID, to: record)
+        } catch {
+            if let failure = error as? WUSTFailure, failure.recovery != .checkResult,
+               [.busy, .denied, .input].contains(failure.code) {
+                try slot.resolve(record)
+                washerCheckouts[userID]?[goodsID] = nil
             }
-            washerCheckouts[userID, default: [:]][goodsID] = .created(trade.orderID)
-        } catch LaundryAuthError.loginRequired {
-            washerCheckouts[userID]?[goodsID] = nil
-            throw LaundryAuthError.loginRequired
+            throw error
         }
     }
 
     func recordWasherPayment(orderID: String, status: Int) {
-        guard let userID = credential?.userID,
+        guard [2, 3].contains(status), let userID = credential?.userID,
               let entry = washerCheckouts[userID]?.first(where: {
                   if case .created(let id, let previous) = $0.value { return id == orderID && previous != 3 }
                   return false
               }) else { return }
+        if let slot = try? attempt(.washer, resource: entry.key), let pending = try? slot.read(), pending.order == orderID {
+            try? slot.attach(orderID, to: pending, status: status)
+        }
         washerCheckouts[userID]?[entry.key] = .created(orderID, status: status)
     }
 
@@ -578,10 +656,16 @@ extension LaundrySession {
             return options
         }
         let device = LaundryScanDevice(options: options)
-        // Keep the paid receipt visible until a fresh scan of this washer.
-        if device.isWasher, let goodsID = device.goodsID, let userID = credential?.userID,
-           case .created(_, 3) = washerCheckout(for: goodsID) {
-            washerCheckouts[userID]?[goodsID] = nil
+        if device.isWasher, let goodsID = device.goodsID, let userID = credential?.userID {
+            let slot = try attempt(.washer, resource: goodsID)
+            if let record = try slot.read(), record.status != 3 {
+                washerCheckouts[userID, default: [:]][goodsID] = record.order.map {
+                    .created($0, status: record.status)
+                } ?? .awaitingOrder(record)
+            } else {
+                if let record = try slot.read() { try slot.resolve(record) }
+                washerCheckouts[userID]?[goodsID] = nil
+            }
         }
         return device
     }

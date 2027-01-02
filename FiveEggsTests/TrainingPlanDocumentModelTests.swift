@@ -54,3 +54,18 @@ struct TrainingPlanDocumentModelTests {
         #expect(model.row(at: 3).isEmpty)
     }
 }
+
+extension TrainingPlanDocumentModelTests {
+    @Test func singlePlanCacheAndMultiplePlansRemainReadable() throws {
+        let first = TrainingPlan(title: "原专业", blocks: [.paragraph(text: "实习")])
+        let second = TrainingPlan(title: "新专业", blocks: [.paragraph(text: "毕业设计")])
+        let decoder = JSONDecoder()
+        let legacy = try JSONEncoder().encode(first)
+        #expect(try decoder.decode(TrainingPlanCollection.self, from: legacy).plans == [first])
+        let current = try JSONEncoder().encode(TrainingPlanCollection([first, second]))
+        #expect(try decoder.decode(TrainingPlanCollection.self, from: current).plans == [first, second])
+        #expect(throws: DecodingError.self) {
+            try decoder.decode(TrainingPlanCollection.self, from: Data("[]".utf8))
+        }
+    }
+}

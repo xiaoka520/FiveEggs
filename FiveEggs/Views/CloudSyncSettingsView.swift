@@ -86,6 +86,8 @@ struct CloudSyncSettingsView: View {
         case .current: "已同步"
         case .unavailable: "iCloud 不可用"
         case .accountChanged: "Apple 账户已更换，请重新开启同步"
+        case .quotaExceeded: "iCloud 空间不足，请释放空间后重试"
+        case .offline: "暂时无法连接 iCloud，请检查网络"
         case .serverRejected: "iCloud 服务器拒绝请求，稍后自动重试"
         case .laundryKeyUnavailable: "等待 iCloud 钥匙串同步物联网账户密钥"
         case .failed: "同步失败，稍后自动重试"
@@ -108,6 +110,9 @@ struct KeychainSettingsView: View {
     @State private var learningFailed = false
     @State private var removeLearning = false
     @State private var otpSyncFailed = false
+    #if os(iOS)
+    @ObservedObject private var watch = FiveEggsRuntime.shared.watch
+    #endif
     @State private var passkeySyncEnabled = true
     @State private var passkeySyncFailed = false
 
@@ -165,6 +170,12 @@ struct KeychainSettingsView: View {
                     }
                 ))
                 .disabled(studentID == nil)
+                #if os(iOS)
+                if watch.isPaired, let studentID, !studentID.isEmpty {
+                    WatchPasskeyToggle(studentID: studentID, syncEnabled: passkeySyncEnabled)
+                        .id(studentID)
+                }
+                #endif
                 Toggle("安全令牌（OTP）", isOn: Binding(
                     get: { otpSyncEnabled },
                     set: { value in
@@ -246,6 +257,30 @@ struct KeychainSettingsView: View {
         } catch { learningFailed = true }
     }
 }
+
+#if os(iOS)
+private struct WatchPasskeyToggle: View {
+    @AppStorage private var enabled: Bool
+    let syncEnabled: Bool
+
+    init(studentID: String, syncEnabled: Bool) {
+        _enabled = AppStorage(wrappedValue: true, SchoolPasskey.watchSyncKey(studentID))
+        self.syncEnabled = syncEnabled
+    }
+
+    var body: some View {
+        Toggle("同步通行密钥至 Apple Watch", isOn: Binding(
+            get: { syncEnabled && enabled },
+            set: { value in
+                enabled = value
+                NotificationCenter.default.post(name: SchoolPasskey.watchPolicyChanged, object: nil)
+            }
+        ))
+        .disabled(!syncEnabled)
+        .accessibilityIdentifier("cloud.watchPasskey")
+    }
+}
+#endif
 
 struct MeterSyncToggle: View {
     let studentID: String?

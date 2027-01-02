@@ -41,12 +41,12 @@ struct FiveEggsTests {
     @Test func libraryRejectionDoesNotReplayOrDiscardTheTeachingSession() async throws {
         let (campus, client) = try makeCampusSession()
         _ = await confirmation("Only the initial library read") { attempted in
-            await #expect(throws: LibraryError.authenticationRequired) {
+            await #expect {
                 try await campus.libraryRequest { _ in
                     attempted()
                     throw LibraryError.authenticationRequired
                 }
-            }
+            } throws: { ($0 as? WUSTFailure)?.code == .expired }
         }
         let retained = try await campus.request { $0 }
         #expect(retained === client)
@@ -102,6 +102,24 @@ struct FiveEggsTests {
         #expect(try store.snapshot() == "local")
         _ = try WUSTAccount.recordLogin(profile: other, password: nil, allowPasswordless: true, in: context)
         #expect(try store.snapshot() == nil)
+    }
+
+    @Test func restoredAccountReadsProfileAndOptionalAvatarTogether() throws {
+        let context = container.mainContext
+        let student = StudentProfile.demo
+        _ = try WUSTAccount.recordLogin(profile: student, password: nil, allowPasswordless: true, in: context)
+        let account = try #require(context.fetch(FetchDescriptor<WUSTAccount>()).first)
+        #expect(account.restoredPresentation().student.name == student.name)
+        #expect(account.restoredPresentation().avatar == nil)
+        let avatar = Data([1, 2, 3])
+        try WUSTAccount.cacheAvatar(avatar, studentID: student.studentID, in: context)
+        let restored = account.restoredPresentation()
+        #expect(restored.student.name == student.name)
+        #expect(restored.avatar == avatar)
+        account.studentID = UUID().uuidString
+        let mismatched = account.restoredPresentation()
+        #expect(mismatched.student.studentID == account.studentID)
+        #expect(mismatched.student.name.isEmpty && mismatched.avatar == nil)
     }
 
     @Test func personalSessionIsSeparateAndLegacyCookiesRemainCampusOnly() throws {

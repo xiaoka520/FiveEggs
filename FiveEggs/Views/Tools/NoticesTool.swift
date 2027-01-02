@@ -86,9 +86,6 @@ struct NoticesTool: View {
             NoticeList(reader: reader, source: source, refreshID: refreshID)
                 .id(source)
         }
-        #if os(macOS)
-        .background(Color.primary.opacity(0.035))
-        #endif
         .academicPage()
         .navigationTitle("学校通知")
         .toolbar {
@@ -172,7 +169,7 @@ private struct NoticeList: View {
         }
         .scrollPosition(id: $visibleNotice)
         .task {
-            if !feed.hasPage && !feed.failed { await feed.load(nil, cache: cache) }
+            if !feed.hasPage && !feed.failed { await feed.load(nil, cache: cache, onAppearance: true) }
         }
         // The scroll view owns the request so moving the footer offscreen does not cancel it.
         .task(id: requestedPage) {
@@ -182,11 +179,11 @@ private struct NoticeList: View {
         }
         .refreshable {
             requestedPage = nil
-            await feed.load(nil, cache: cache)
+            await CampusSession.$isManualRefresh.withValue(true) { await feed.load(nil, cache: cache) }
         }
         .onChange(of: refreshID) {
             requestedPage = nil
-            Task { await feed.load(nil, cache: cache) }
+            Task { await CampusSession.$isManualRefresh.withValue(true) { await feed.load(nil, cache: cache) } }
         }
     }
 
@@ -219,7 +216,7 @@ private struct NoticeList: View {
     @ViewBuilder
     private var footer: some View {
         if let failure = feed.failure {
-            ToolIssueView(error: failure, compact: !feed.rows.isEmpty, reauthenticate: { reauthenticate() }) {
+            ToolIssueView(error: failure, compact: !feed.rows.isEmpty && !campusReadCancelled(failure), reauthenticate: { reauthenticate() }) {
                 Task {
                     await CampusSession.$isManualRefresh.withValue(true) {
                         await feed.load(feed.next, cache: cache)
@@ -300,6 +297,9 @@ private struct NoticeCard: View {
 }
 
 private struct NoticeDetailTool: View {
+    #if os(macOS)
+    @Environment(\.openURL) private var openURL
+    #endif
     let reader: NoticeReader
     let summary: NoticeSummary
 
@@ -353,7 +353,18 @@ private struct NoticeDetailTool: View {
                                     }) { data in
                                         NoticePDF(data: data).id(data)
                                     }
-                                    .toolbar { original }
+                                    .toolbar {
+                                        #if os(macOS)
+                                        ToolbarItem(placement: .primaryAction) {
+                                            Button("打开原文", systemImage: "safari") {
+                                                openURL(summary.url)
+                                            }
+                                            .help("打开原文")
+                                        }
+                                        #else
+                                        original
+                                        #endif
+                                    }
                                     .navigationTitle("PDF 附件")
                                     .fiveEggsInlineTitle()
                                 } label: {

@@ -7,6 +7,26 @@ import Testing
 
 @MainActor
 struct CampusCardReuseTests {
+    @Test func watchMetersFollowPhoneOrderAndRemoval() throws {
+        func bookmark(_ room: String) throws -> CampusElectricityLocation.Bookmark {
+            try JSONDecoder().decode(CampusElectricityLocation.Bookmark.self, from:
+                Data(#"{"address":"same","fields":{"room":"\#(room)"}}"#.utf8))
+        }
+        let primary = try bookmark("primary")
+        let additional = try bookmark("manual")
+        var grant = WatchSnapshot.CardAccess(binding: Data(repeating: 1, count: 32), modifiedAt: .now)
+        #expect(grant.meters.isEmpty)
+        grant.setMeters([primary, additional])
+        let copy = try JSONDecoder().decode(WatchSnapshot.CardAccess.self, from: JSONEncoder().encode(grant))
+        #expect(copy.meters == [primary, additional])
+        grant.setMeters([additional])
+        #expect(grant.meters == [additional])
+        grant.setMeters([])
+        #expect(grant.meters.isEmpty)
+        grant.meterBookmarks = Data([0])
+        #expect(grant.meters.isEmpty)
+    }
+
     @Test func migrateCampusCardKeychainWithoutMixingAccounts() throws {
         let id = UUID().uuidString
         let sync = CampusCardSync(studentID: id)

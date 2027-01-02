@@ -18,7 +18,7 @@ enum CampusAuthentication {
         }
         do {
             _ = try await fetchVerifiedStudentInfo(using: client, studentID: studentID)
-        } catch WUSTLoginClientError.teachingSessionUnavailable {
+        } catch where WUSTOperation.login.failure(for: error).code == .teachingUnavailable {
             // WF independently confirmed school SSO before reporting this state.
         }
     }

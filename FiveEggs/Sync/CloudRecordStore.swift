@@ -36,7 +36,26 @@ final class CloudRecordCache {
     func remove(_ name: String) { records[name] = nil }
 }
 
-struct CloudKitRecordStore: CloudRecordStore {
+final class CloudKitRecordStore: CloudRecordStore {
+    // This store lives for one synchronization pass. Consume metadata once so
+    // subsequent exchanges and conflict retries always see fresh server state.
+    private var metadata: [CKRecord.ID: Result<CKRecord, Error>] = [:]
+
+    init(database: CKDatabase, owner: String, cache: CloudRecordCache, checkActive: @escaping () throws -> Void) {
+        self.database = database
+        self.owner = owner
+        self.cache = cache
+        self.checkActive = checkActive
+    }
+
+    func prefetchMetadata(_ names: [String]) async throws {
+        let ids = names.filter { cache.contains($0, owner: owner) }.map { CKRecord.ID(recordName: $0) }
+        guard ids.count > 1 else { return }
+        try checkActive()
+        metadata = try await database.records(for: ids, desiredKeys: [])
+        try checkActive()
+    }
+
     let database: CKDatabase
     let owner: String
     let cache: CloudRecordCache
@@ -59,10 +78,15 @@ struct CloudKitRecordStore: CloudRecordStore {
                 // Read the server tag without downloading the asset on every poll.
                 // A conflict always retries from a full, current server snapshot.
                 if attempt == 0, cache.contains(name, owner: owner) {
-                    let results = try await database.records(for: [id], desiredKeys: [])
-                    try checkActive()
-                    guard let result = results[id] else { throw CKError(.internalError) }
-                    let metadata = try result.get()
+                    let metadata: CKRecord
+                    if let result = self.metadata.removeValue(forKey: id) {
+                        metadata = try result.get()
+                    } else {
+                        let results = try await database.records(for: [id], desiredKeys: [])
+                        try checkActive()
+                        guard let result = results[id] else { throw CKError(.internalError) }
+                        metadata = try result.get()
+                    }
                     cloud = cache.value(type, name: name, owner: owner, tag: metadata.recordChangeTag)
                     existing = metadata
                 }

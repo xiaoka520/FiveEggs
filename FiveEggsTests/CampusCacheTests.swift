@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+@testable import WUSTFoundation
 @testable import FiveEggs
 
 nonisolated private struct CachePayload: Codable, Equatable, Sendable {
@@ -14,6 +15,169 @@ nonisolated private struct CacheQuery: Codable, Equatable, Sendable {
 
 nonisolated struct CampusCacheTests {
     private typealias Entry = CampusCache.Export.Entry
+
+    @MainActor @Test func creditFailureLeavesStaleSnapshotReadable() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: UUID().uuidString, root: root)
+        let old = try ReviewSamples.credits()
+        let date = Date.now.addingTimeInterval(-301)
+        #expect(await cache.write(old, key: "credits.v2", query: true, modifiedAt: date))
+        let snapshot = try #require(await cache.toolSnapshot(CreditProgress.self, key: "credits.v2", query: true))
+        #expect(!snapshot.fresh && snapshot.value.courses.count == old.courses.count)
+        let probe = WUSTOperation.teaching.issue(.unexpectedContent, "sessionPage")
+        let report = WUSTOperation.credits.issue(.unexpectedContent, "creditPage")
+        #expect(CreditRefreshIssue(probe) == .session)
+        #expect(CreditRefreshIssue(report) == .report)
+        #expect(CreditRefreshIssue(WUSTOperation.credits.issue(.maintenance, "response")) == nil)
+        #expect(!probe.requiresReauthentication && !report.requiresReauthentication)
+    }
+
+    @MainActor @Test func expiredToolDataSurvivesOfflineReopen() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = UUID().uuidString
+        let cache = CampusCache(studentID: account, root: root)
+        let reopened = CampusCache(studentID: account, root: root)
+        let other = CampusCache(studentID: UUID().uuidString, root: root)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let later = date.addingTimeInterval(86400)
+        func verify<Value: Codable & Sendable, Query: Encodable & Sendable>(
+            _ key: String, _ query: Query, _ value: Value
+        ) async throws {
+            let missing = await reopened.toolSnapshot(Value.self, key: key, query: query, now: later)
+            #expect(missing == nil)
+            try #require(await cache.write(value, key: key, query: query, modifiedAt: date))
+            let snapshot = try #require(await reopened.toolSnapshot(Value.self, key: key, query: query, now: later))
+            #expect(!snapshot.fresh && snapshot.updatedAt == date)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            #expect(try encoder.encode(snapshot.value) == encoder.encode(value))
+            #expect(await reopened.modificationDate(key: key, query: query) == date)
+            #expect(await other.read(Value.self, key: key, query: query) == nil)
+        }
+        let grades = GradeQuery(courseName: "")
+        let exams = ExamQuery(termID: "2026-2027-1", categoryID: nil)
+        try await verify("grades.options.v2", true, ReviewSamples.gradeOptions)
+        try await verify("grades.results", grades, ReviewSamples.grades(grades))
+        try await verify("exams.options.v2", true, ReviewSamples.examOptions)
+        try await verify("exams.schedule", exams, ReviewSamples.exams(exams))
+        try await verify("credits.v2", true, ReviewSamples.credits())
+        try await verify("training-plan", true, TrainingPlanCollection([ReviewSamples.trainingPlan]))
+        try await verify("shuttle", true, ReviewSamples.shuttle())
+        try await verify("library.statistics", true, ReviewSamples.libraryStatistics())
+        try await verify("library.loans", LibraryPageQuery(page: 1), ReviewSamples.loans(1))
+    }
+
+    @MainActor @Test func damagedGradeEntryRebuildsWithoutChangingExamSnapshot() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString
+        let cache = CampusCache(studentID: id, root: root)
+        let gradeQuery = GradeQuery(courseName: "")
+        let examQuery = ExamQuery(termID: try #require(ReviewSamples.examOptions.terms.first?.id), categoryID: nil)
+        let exam = ExamSchedule(query: examQuery, lists: ReviewSamples.exams(examQuery).lists + [
+            .init(source: .selfRequested, columns: ["学年学期", "课程编号", "课程名称", "时间"], arrangements: [])
+        ])
+        try #require(await cache.write(ReviewSamples.examOptions, key: "exams.options.v2", query: true))
+        try #require(await cache.write(exam, key: "exams.schedule", query: examQuery))
+        let before = await cache.modificationDate(key: "exams.schedule", query: examQuery)
+        let grades = ReviewSamples.grades(gradeQuery)
+        try #require(await cache.write(grades, key: "grades.results", query: gradeQuery))
+        var storage = CampusCacheStorage(studentID: id, root: root)
+        let file = try storage.location(key: "grades.results", query: gradeQuery)
+        try Data([0, 1, 2]).write(to: file)
+        #expect(await cache.toolSnapshot(GradeReport.self, key: "grades.results", query: gradeQuery) == nil)
+        let stillVisible = await CompanionDataSource.savedExams(in: cache)
+        #expect(stillVisible?.arrangements.count == exam.arrangements.count)
+        try #require(await cache.write(grades, key: "grades.results", query: gradeQuery))
+        let recovered = await cache.read(GradeReport.self, key: "grades.results", query: gradeQuery)
+        #expect(recovered?.records.count == grades.records.count)
+        #expect(await cache.modificationDate(key: "exams.schedule", query: examQuery) == before)
+    }
+
+    @MainActor @Test func unconfirmedExamDoesNotReplaceCompanionOrCalendarInput() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: UUID().uuidString, root: root)
+        let options = ReviewSamples.examOptions
+        let query = ExamQuery(termID: try #require(options.terms.first?.id))
+        let columns = ["学年学期", "课程编号", "课程名称", "时间"]
+        let other = ExamArrangementList(source: .selfRequested, columns: columns, arrangements: [])
+        let old = ExamSchedule(query: query, lists: ReviewSamples.exams(query).lists + [other])
+        let empty = ExamSchedule(query: query, lists: [
+            .init(source: .centralized, columns: columns + ["考试场次"], arrangements: []), other
+        ])
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        try #require(await cache.write(options, key: "exams.options.v2", query: true))
+        try #require(await cache.write(old, key: "exams.schedule", query: query, modifiedAt: date))
+        do {
+            let confirmed = try await AcademicResult.confirm(hasRows: { (schedule: ExamSchedule) in
+                try AcademicResult.hasExams(schedule, for: query)
+            }, previouslyPopulated: { true }) { checking in
+                if checking {
+                    let during = await CompanionDataSource.savedExams(in: cache)
+                    #expect(during == old)
+                    return ExamSchedule(query: query, lists: [other])
+                }
+                return empty
+            }
+            _ = await cache.write(confirmed, key: "exams.schedule", query: query)
+            Issue.record("Incomplete confirmation accepted")
+        } catch ExamError.invalidTableStructure {}
+        let final = await CompanionDataSource.savedExams(in: cache)
+        #expect(final == old)
+        #expect(await cache.modificationDate(key: "exams.schedule", query: query) == date)
+    }
+
+    @Test func toolReadFreshness() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: UUID().uuidString, root: root)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        for (key, ttl) in [("library.loans", 60), ("exams.schedule", 60), ("grades.options.v2", 300), ("credits.v2", 300),
+                           ("training-plan", 900), ("shuttle", 0)] {
+            let value = CachePayload(value: key)
+            #expect(await cache.write(value, key: key, query: 1, modifiedAt: date))
+            for offset in [-1, 0, ttl - 1, ttl] {
+                let snapshot = await cache.toolSnapshot(CachePayload.self, key: key, query: 1,
+                                                        now: date.addingTimeInterval(Double(offset)))
+                #expect(snapshot?.value == value)
+                #expect(snapshot?.fresh == (offset >= 0 && offset < ttl))
+            }
+            #expect(await cache.toolSnapshot(CachePayload.self, key: key, query: 2) == nil)
+        }
+    }
+
+    @MainActor @Test func sharedReadsAreScoped() async throws {
+        let first = SharedCampusRead<Int, Int>()
+        let second = SharedCampusRead<Int, Int>()
+        var calls = 0
+        let gate = AsyncStream<Void>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
+        let request = Task {
+            try await first.load(1, generation: 0) {
+                calls += 1
+                started.continuation.finish()
+                for await _ in gate.stream {}
+                return 42
+            }
+        }
+        for await _ in started.stream {}
+        #expect(try await second.load(1, generation: 0) { 9 } == 9)
+        #expect(try await first.load(2, generation: 0) { 8 } == 8)
+        #expect(try await first.load(1, generation: 1) { 7 } == 7)
+        Task { gate.continuation.finish() }
+        let joined = try await first.load(1, generation: 0) { calls += 1; return 0 }
+        #expect(joined == 42)
+        #expect(first.started == 3 && first.joined == 1 && first.peak == 2)
+        #expect(second.started == 1 && second.joined == 0 && second.peak == 1)
+        #expect(try await request.value == 42)
+        #expect(calls == 1)
+        #expect(try await first.load(1, generation: 0) { 12 } == 12)
+        first.close()
+        await #expect(throws: CancellationError.self) { try await first.load(1, generation: 0) { 13 } }
+    }
 
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appending(path: "CampusCacheTests-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -354,3 +518,41 @@ nonisolated struct CampusCacheTests {
         #expect(old.merging(same).entries["a"]?.data == same.entries["a"]?.data)
     }
 }
+
+#if os(macOS)
+import SwiftUI
+
+extension CampusCacheTests {
+    @MainActor @Test func creditBoardRetriesOnlyOnExplicitRefresh() async throws {
+        let report = try ReviewSamples.credits()
+        var loads = 0
+        var stores = 0
+        var displayed = false
+        func board(_ refresh: Int) -> some View {
+            ToolQuery(query: true, load: { _ -> CreditProgress in
+                loads += 1
+                if loads == 1 { throw WUSTOperation.teaching.issue(.unexpectedContent, "sessionPage") }
+                return report
+            }, restore: { _ in (report, false, nil) }, store: { _, _, _ in stores += 1 },
+            refreshID: refresh, content: { _ in
+                Text("cached").onAppear { displayed = true }
+            })
+        }
+        let host = NSHostingView(rootView: board(0))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 300),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        for _ in 0..<100 where !displayed || loads == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(displayed && loads == 1 && stores == 0)
+        host.rootView = board(0)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(loads == 1 && stores == 0)
+        host.rootView = board(1)
+        for _ in 0..<100 where stores == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(loads == 2 && stores == 1)
+    }
+}
+#endif

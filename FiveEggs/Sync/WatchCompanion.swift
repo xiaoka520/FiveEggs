@@ -1,4 +1,5 @@
 #if os(iOS)
+import Combine
 import Observation
 import OSLog
 import UIKit
@@ -6,7 +7,8 @@ import SwiftUI
 import WatchConnectivity
 
 @MainActor
-final class WatchCompanion: NSObject, WCSessionDelegate {
+final class WatchCompanion: NSObject, WCSessionDelegate, ObservableObject {
+    @Published private(set) var isPaired = false
     private let connection = WCSession.default
     private let logger = Logger(subsystem: "top.listfx.FiveEggs", category: "WatchCompanion")
     private let loadAccount: () -> Void
@@ -23,14 +25,22 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
         self.loadAccount = loadAccount
         super.init()
         if WCSession.isSupported() {
+            NotificationCenter.default.addObserver(self, selector: #selector(passkeyChanged),
+                                                   name: SchoolPasskey.watchPolicyChanged, object: nil)
             connection.delegate = self
             connection.activate()
         }
     }
 
+    @objc nonisolated private func passkeyChanged(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.republish() }
+    }
+
     func setSource(_ source: CompanionDataSource?) {
         observationID = UUID()
         refreshTask?.cancel()
+        refreshTask = nil
+        endBackgroundActivity()
         forceNextPublish = false
         self.source = source
         isAccountLoaded = true
@@ -49,7 +59,8 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
     private func observeChanges(_ id: UUID) {
         guard id == observationID else { return }
         let content = withObservationTracking {
-            source?.content
+            _ = source?.watchCard?.watchGrant
+            return source?.content
         } onChange: { [weak self] in
             guard let companion = self else { return }
             Task { @MainActor in companion.observeChanges(id) }
@@ -68,23 +79,32 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
         environment.colorScheme = .dark
         let fill = palette.buttonFill.resolve(in: environment)
         let color = WatchSnapshot.TicketColor(red: fill.red, green: fill.green, blue: fill.blue)
-        if !force, let previous, previous.content == content, previous.ticketColor == color { return }
+        let access = content == nil ? nil : source?.watchAccess
+        let card = content == nil ? nil : source?.watchCard?.watchGrant
+        if !force, let previous, previous.content == content, previous.ticketColor == color,
+           previous.academicAccess == access, previous.cardAccess == card,
+           (access == nil && card == nil) || Date.now.timeIntervalSince(previous.sentAt) < WatchSnapshot.AcademicAccess.validity / 2 { return }
         let sentAt = max(.now, max(lastSentAt, previous?.sentAt ?? .distantPast).addingTimeInterval(0.001))
         do {
-            let data = try JSONEncoder().encode(WatchSnapshot(ticketColor: color, sentAt: sentAt, content: content))
+            let data = try JSONEncoder().encode(WatchSnapshot(ticketColor: color, cardAccess: card, academicAccess: access,
+                                                               sentAt: sentAt, content: content))
             try connection.updateApplicationContext([WatchSnapshot.contextKey: data])
             lastSentAt = sentAt
             AppDebug.log("watch.published force=\(force)")
         } catch {
-            logger.error("Could not update the paired watch: \(error.localizedDescription, privacy: .public)")
+            logger.error("Could not update the paired watch: \((error as NSError).code, privacy: .public)")
         }
     }
 
     private func receiveRequest(id: String, manual: Bool) {
-        guard UUID(uuidString: id) != nil, UserDefaults.standard.string(forKey: lastRequestKey) != id else { return }
+        // The interactive message and application context can arrive out of order.
+        let defaults = UserDefaults.standard
+        let recent = defaults.stringArray(forKey: lastRequestKey)
+            ?? defaults.string(forKey: lastRequestKey).map { [$0] } ?? []
+        guard UUID(uuidString: id) != nil, !recent.contains(id) else { return }
         loadAccount()
         guard isAccountLoaded else { return }
-        UserDefaults.standard.set(id, forKey: lastRequestKey)
+        defaults.set(Array(recent.suffix(15)) + [id], forKey: lastRequestKey)
         publish(source?.content, force: source == nil)
         startRefresh(manual: manual)
     }
@@ -94,15 +114,19 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
         guard let source else { return }
         forceNextPublish = forceNextPublish || manual
         guard refreshTask == nil else { return }
+        let owner = observationID
         backgroundActivity = UIApplication.shared.beginBackgroundTask(withName: "Refresh Apple Watch data") { [weak self] in
+            guard self?.observationID == owner else { return }
             self?.refreshTask?.cancel()
             self?.endBackgroundActivity()
         }
         refreshTask = Task {
             defer {
-                endBackgroundActivity()
-                refreshTask = nil
-                forceNextPublish = false
+                if owner == observationID {
+                    endBackgroundActivity()
+                    refreshTask = nil
+                    forceNextPublish = false
+                }
             }
             await source.refresh(manual: manual, includesFollowedMachines: connection.activationState == .activated
                                  && connection.isPaired && connection.isWatchAppInstalled)
@@ -119,21 +143,28 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
-        guard state == .activated else { return }
+        guard state == .activated else {
+            Task { @MainActor in isPaired = false }
+            return
+        }
         let id = session.receivedApplicationContext[WatchSnapshot.refreshKey] as? String
         let manual = session.receivedApplicationContext[WatchSnapshot.manualKey] as? Bool ?? false
         Task { @MainActor in
+            isPaired = connection.activationState == .activated && connection.isPaired
             publish(source?.content)
             if let id { receiveRequest(id: id, manual: manual) }
             if UIApplication.shared.applicationState == .active { refreshWhenActive() }
         }
     }
 
-    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {
+        Task { @MainActor in isPaired = false }
+    }
     nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
         Task { @MainActor in
+            isPaired = connection.activationState == .activated && connection.isPaired
             publish(source?.content)
             if UIApplication.shared.applicationState == .active { refreshWhenActive() }
         }
@@ -143,6 +174,27 @@ final class WatchCompanion: NSObject, WCSessionDelegate {
         guard let id = context[WatchSnapshot.refreshKey] as? String else { return }
         let manual = context[WatchSnapshot.manualKey] as? Bool ?? false
         Task { @MainActor in receiveRequest(id: id, manual: manual) }
+    }
+
+    // WCSession provides a one-shot callback on its delegate queue. Only the main actor calls it.
+    private nonisolated struct CardReply: @unchecked Sendable {
+        let send: (Data) -> Void
+    }
+
+    // Interactive, read-only response. Tokens rotate via the synchronized Keychain only.
+    nonisolated func session(_ session: WCSession, didReceiveMessageData data: Data,
+                             replyHandler: @escaping (Data) -> Void) {
+        let reply = CardReply(send: replyHandler)
+        Task { @MainActor in
+            guard data.count == 32 else { reply.send(Data()); return }
+            loadAccount()
+            let owner = observationID
+            let reading = await source?.watchCard?.readingForWatch(binding: data)
+            publish(source?.content)
+            guard owner == observationID, let reading, source?.watchCard?.watchGrant?.binding == data,
+                  let response = try? JSONEncoder().encode(reading) else { reply.send(Data()); return }
+            reply.send(response)
+        }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {

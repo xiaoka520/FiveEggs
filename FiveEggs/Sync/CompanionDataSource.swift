@@ -8,7 +8,9 @@ final class CompanionDataSource {
     private let campus: CampusSession?
     private let timetable: TimetableModel
     private let laundry: LaundrySession
-    private var examSchedule: ExamSchedule?
+    @ObservationIgnored private var cacheReadID = UUID()
+    private var companionTerm: String?
+    private var companionCustomCount = 0
     private var companionSchedule: WatchSnapshot.Schedule?
     private var cachedExams: ExamSchedule?
     private var campusStatus: WatchSnapshot.CampusStatus = .ready
@@ -25,6 +27,17 @@ final class CompanionDataSource {
         Task { await loadCompanionCache() }
     }
 
+    var watchCard: CampusCardSession? { campus?.campusCard }
+
+    var watchAccess: WatchSnapshot.AcademicAccess? {
+        guard let campus, let binding = SchoolPasskey.watchBinding(studentID: campus.studentID) else { return nil }
+        return .init(binding: binding,
+                     campus: UserDefaults.standard.string(forKey: TimetableCampus.storageKey) ?? TimetableCampus.huangjiahu.rawValue,
+                     termID: companionTerm, customCourses: companionCustomCount,
+                     customExams: campus.customExams.entries.count,
+                     loginPausedUntil: SilentLoginCooldown(studentID: campus.studentID).pausedUntil)
+    }
+
     var demoWasherEnd: Date?
 
     init(reviewTimetable: TimetableModel) {
@@ -35,7 +48,7 @@ final class CompanionDataSource {
 
     var content: WatchSnapshot.Content {
         guard let campus else { return demoContent }
-        let official = (cachedExams ?? examSchedule)?.arrangements
+        let official = cachedExams?.arrangements
         let custom = campus.customExams.entries.map(\.arrangement)
         let exams = custom.isEmpty ? official : (official ?? []) + custom
         let washers = laundry.running?.filter { $0.order.isRunningWasher }.map {
@@ -45,12 +58,7 @@ final class CompanionDataSource {
         return WatchSnapshot.Content(
             campusStatus: campusStatus,
             schedule: companionSchedule,
-            exams: exams?.map {
-                WatchSnapshot.Exam(name: $0.courseName, time: academicText($0.timeText),
-                                   start: $0.timeRange?.start, end: $0.timeRange?.end,
-                                   location: academicText($0.location), campus: academicText($0.campus),
-                                   seat: academicText($0.seatNumber))
-            },
+            exams: exams.map(WatchScheduleBuilder.exams),
             laundrySignedIn: laundry.credential != nil,
             washers: washers,
             idleMachines: idleShopID == laundry.preferences.shop?.id ? idleMachines : nil
@@ -148,26 +156,31 @@ final class CompanionDataSource {
         guard let campus, Date.now.timeIntervalSince(lastAcademicAttempt) >= (manual ? 60 : 15 * 60) else { return }
         lastAcademicAttempt = .now
         if timetable.selectedTerm == nil || timetable.isCurrentTerm {
-            await timetable.load(refresh: true)
+            await timetable.refreshForCompanion(manual: manual)
         }
         do {
             try Task.checkCancellation()
             let cache = campus.cache
             let token = await cache.state()
-            let options = try await campus.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() }
-            await cache.write(options, key: "exams.options.v2", query: true, expected: token)
-            if let query = Self.examQuery(options) {
-                let result = try await campus.request(replay: .readOnly) { try await $0.fetchExamSchedule(query: query) }
-                guard await cache.write(result, key: "exams.schedule", query: query, expected: token) else { return }
-                examSchedule = result
+            let options: ExamQueryOptions
+            if !manual, let saved = await cache.toolSnapshot(ExamQueryOptions.self, key: "exams.options.v2", query: true), saved.fresh {
+                options = saved.value
             } else {
-                examSchedule = ExamSchedule(query: ExamQuery(termID: ""), lists: [])
+                options = try await campus.readExamOptions()
+                guard await cache.write(options, key: "exams.options.v2", query: true, expected: token) else { return }
+            }
+            if let query = WatchScheduleBuilder.examQuery(options) {
+                let fresh = await cache.toolSnapshot(ExamSchedule.self, key: "exams.schedule", query: query)?.fresh == true
+                if manual || !fresh {
+                    let result = try await campus.readExamSchedule(query)
+                    guard await cache.write(result, key: "exams.schedule", query: query, expected: token) else { return }
+                }
             }
             await loadCompanionCache()
             campusStatus = timetable.problem == .signInRequired ? .signInRequired : .ready
-        } catch WUSTLoginClientError.notAuthenticated {
+        } catch where WUSTOperation.login.failure(for: error).code == .expired {
             campusStatus = .signInRequired
-        } catch WUSTLoginClientError.teachingSessionUnavailable {
+        } catch where WUSTOperation.login.failure(for: error).code == .teachingUnavailable {
             // School sign-in still works; only the teaching system is down.
             campusStatus = .unavailable
         } catch is CancellationError {
@@ -185,19 +198,25 @@ final class CompanionDataSource {
 
     private func loadCompanionCache() async {
         guard let campus else { return }
-        companionSchedule = await timetable.companionSchedule()
-        cachedExams = await Self.savedExams(in: campus.cache)
+        let id = UUID()
+        cacheReadID = id
+        let generation = await campus.cache.state().generation
+        let current = await timetable.currentSchedule()
+        let schedule = current?.schedule
+        let customCount = current == nil ? 0 : timetable.watchCustomCourseCount
+        let exams = await Self.savedExams(in: campus.cache)
+        guard await campus.cache.state().generation == generation, id == cacheReadID, !Task.isCancelled else { return }
+        companionTerm = current?.term
+        companionCustomCount = customCount
+        if companionSchedule != schedule { companionSchedule = schedule }
+        if cachedExams != exams { cachedExams = exams }
     }
 
     static func savedExams(in cache: CampusCache) async -> ExamSchedule? {
         guard let options = await cache.read(ExamQueryOptions.self, key: "exams.options.v2", query: true),
-              let query = Self.examQuery(options) else { return nil }
-        return await cache.read(ExamSchedule.self, key: "exams.schedule", query: query)
-    }
-
-    private static func examQuery(_ options: ExamQueryOptions) -> ExamQuery? {
-        guard let term = options.selectedTermID ?? options.terms.first?.id else { return nil }
-        let category = options.categories.contains { $0.id.isEmpty } ? nil : options.selectedCategoryID
-        return ExamQuery(termID: term, categoryID: category)
+              let query = WatchScheduleBuilder.examQuery(options) else { return nil }
+        guard let saved = await cache.read(ExamSchedule.self, key: "exams.schedule", query: query),
+              (try? AcademicResult.hasExams(saved, for: query)) != nil else { return nil }
+        return saved
     }
 }

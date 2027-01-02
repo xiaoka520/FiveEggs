@@ -6,12 +6,6 @@ import WUSTFoundation
 
 // MARK: - 文本与数值
 
-/// 去掉首尾空白，空串视为 nil；String 与 String? 都能直接传入
-func academicText(_ value: String?) -> String? {
-    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-    return trimmed
-}
-
 /// 把可能是非可选的值统一提升为可选，便于 if-let
 func academicOptional<Value>(_ value: Value?) -> Value? { value }
 
@@ -126,14 +120,11 @@ enum AcademicTone: Hashable {
 extension View {
     @ViewBuilder
     func academicColumns(_ twoColumns: Binding<Bool>) -> some View {
-        #if os(iOS) || os(macOS)
-        onGeometryChange(for: Bool.self) { $0.size.width >= 700 } action: { wide in
-            #if os(iOS)
-            twoColumns.wrappedValue = wide && UIDevice.current.userInterfaceIdiom == .pad
-            #else
-            twoColumns.wrappedValue = wide
-            #endif
-        }
+        #if os(iOS)
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        adaptiveLayout(twoColumns) { isPad && $0.width >= 700 }
+        #elseif os(macOS)
+        adaptiveLayout(twoColumns) { $0.width >= 700 }
         #else
         self
         #endif

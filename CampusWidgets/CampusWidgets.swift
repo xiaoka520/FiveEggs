@@ -7,6 +7,9 @@ struct FiveEggsWidgetBundle: WidgetBundle {
         TimetableWidget()
         ExamsWidget()
         LaundryWidget()
+        #if os(iOS)
+        CampusCodeControl()
+        #endif
     }
 }
 
@@ -111,11 +114,15 @@ private struct CampusWidgetView: View {
     }
 
     private var heading: some View {
-        Label(kind.title, systemImage: kind.icon)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(renderingMode == .fullColor ? kind.tint : .primary)
-            .lineLimit(1)
-            .widgetAccentable()
+        Label {
+            Text(kind.title).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: kind.icon)
+                .foregroundStyle(renderingMode == .fullColor ? kind.tint : .primary)
+                .widgetAccentable()
+        }
+        .font(.caption.weight(.semibold))
+        .lineLimit(1)
     }
 
     #if os(iOS)
@@ -497,3 +504,17 @@ private extension CampusWidgetKind {
         }
     }
 }
+
+#if os(iOS)
+private struct CampusCodeControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "top.listfx.FiveEggs.controls.code") {
+            ControlWidgetButton(action: CampusCodeIntent()) {
+                Label("校园身份码", systemImage: "qrcode")
+            }
+        }
+        .displayName("校园身份码")
+        .description("解锁后打开五颗蛋的校园身份码。")
+    }
+}
+#endif

@@ -19,16 +19,16 @@ struct UJingScanTests {
     @Test func life798Routes() throws {
         let link = "https://i.hnkzy.com/q/1/001234567890123"
         let other = "https://i.ilife798.com/q/1/001234567890123"
-        let device = try #require(Life798Device(link))
+        let device = try #require(UtilityDevice(link))
         #expect(try LaundryDeviceCode.select([link, other]) == .life798(device))
         #expect(throws: LaundryDeviceStartError.ambiguousQRCodes) {
             try LaundryDeviceCode.select([link, "https://h5.qiekj.com/skip?NQT=fixture"])
         }
         for bad in [link + "?id=2", link + "/2", link + "%26", "https://i.hnkzy.com.evil.org/q/1/12345678",
                     "https://i.hnkzy.com/q/2/12345678", "001234567890123"] {
-            #expect(Life798Device(bad) == nil)
+            #expect(UtilityDevice(bad) == nil)
         }
-        let url = try #require(Life798Device.destination(for: device))
+        let url = try #require(UtilityDevice.destination(for: device))
         let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         #expect(items.first { $0.name == "query" }?.value == "qrCode=" + other)
         #expect(items.first { $0.name == "page" }?.value == "pages/index/index?isShowAd=false")
@@ -54,10 +54,10 @@ struct UJingScanTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let session = LaundrySession(studentID: suite, defaults: defaults)
         let prefs = session.ujingPreferences
-        try session.setUJingCredential(UJingCredential(token: "fixture"))
+        try session.setUJingCredential(SmartLaundryCredential(token: "fixture"))
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WasherFixture.self]
-        let service = UJingDiscovery(session: URLSession(configuration: config))
+        let service = SmartLaundryDiscovery(session: URLSession(configuration: config))
         let checkout = UJingCheckoutView(session: session, service: service, version: session.ujingModifiedAt)
         let payload = "https://app.littleswan.com/u_download.html?type=Ujing&uuid=fixture"
         let qr = try #require(CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(payload.utf8)])?.outputImage)

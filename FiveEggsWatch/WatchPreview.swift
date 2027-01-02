@@ -8,7 +8,8 @@ extension WatchSnapshot {
         let today = calendar.startOfDay(for: now)
         let weekday = (calendar.component(.weekday, from: today) + 5) % 7 + 1
         let monday = calendar.date(byAdding: .day, value: 1 - weekday, to: today) ?? today
-        return Self(ticketColor: TicketColor(red: 0.40, green: 0.30, blue: 0.63), sentAt: now, content: Content(
+        return Self(ticketColor: TicketColor(red: 0.40, green: 0.30, blue: 0.63), cardAccess: .init(binding: Data(), modifiedAt: now,
+                    meterBookmarks: Data(#"[{"address":"示例宿舍照明","fields":{"id":"demo"}},{"address":"示例宿舍空调","fields":{"id":"demo2"}}]"#.utf8)), sentAt: now, content: Content(
             campusStatus: .ready,
             schedule: Schedule(firstMonday: monday, totalWeeks: 18, courses: [
                 Course(name: String(localized: "数据结构"), location: String(localized: "教四楼 402"), weekday: weekday,

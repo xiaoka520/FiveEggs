@@ -70,7 +70,9 @@ final class FiveEggsUITests: XCTestCase {
             account.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
         }
         account.typeText(reviewAccount)
-        guard account.value as? String == reviewAccount else {
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", reviewAccount), object: account)
+        guard XCTWaiter.wait(for: [entered], timeout: 3) == .completed,
+              account.value as? String == reviewAccount else {
             XCTFail("Demo account was not entered exactly. Skipping login.")
             return false
         }
@@ -103,8 +105,8 @@ final class FiveEggsUITests: XCTestCase {
 
     @MainActor
     func testLoginErrorExposesAccessibleMessage() {
-        let app = XCUIApplication()
-        app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsFreshInstall", "YES", "-FiveEggsReviewReset", "YES", "-AppleLanguages", "(zh-Hans)"]
         app.launch()
         let account = app.textFields["login.studentID"]
         XCTAssertTrue(account.waitForExistence(timeout: 10))
@@ -131,6 +133,17 @@ final class FiveEggsUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
         app.launch()
+        // Exercise the same run's login diagnostics through the current profile menu.
+        let account = app.textFields["login.studentID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        account.tap()
+        guard enterReviewAccount(account) else { return }
+        enterReviewPassword(in: app)
+        app.buttons["我"].tap()
+        let menu = app.buttons["日志"]
+        for _ in 0..<4 where !menu.isHittable { app.swipeUp() }
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
         let logs = app.buttons["诊断日志"]
         XCTAssertTrue(logs.waitForExistence(timeout: 10))
         logs.tap()
@@ -165,8 +178,12 @@ final class FiveEggsUITests: XCTestCase {
         account.tap()
         account.typeText("2026000000")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
-        XCTAssertEqual(forgotPassword.frame.midY, footerY, accuracy: 1)
-        app.swipeDown()
+        // Both actions must stay visible and usable above the keyboard.
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertLessThan(forgotPassword.frame.midY, footerY)
+        XCTAssertLessThanOrEqual(forgotPassword.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertEqual(forgotPassword.frame.midY, networkSettings.frame.midY, accuracy: 1)
+        XCTAssertTrue(forgotPassword.isHittable && networkSettings.isHittable)
         forgotPassword.tap()
 
         XCTAssertTrue(app.navigationBars["忘记密码"].waitForExistence(timeout: 5))
@@ -196,8 +213,19 @@ final class FiveEggsUITests: XCTestCase {
     }
 
     @MainActor
+    func testOfflinePasswordReturn() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsFreshInstall", "YES", "-FiveEggsReviewReset", "YES"]
+        reviewPasswordRecovery(app, enterDemo: false)
+    }
+
+    @MainActor
     func testReviewPasswordRecoveryUsesSimulatedSMS() {
-        let app = XCUIApplication()
+        reviewPasswordRecovery(XCUIApplication(), enterDemo: true)
+    }
+
+    @MainActor
+    private func reviewPasswordRecovery(_ app: XCUIApplication, enterDemo: Bool) {
         app.launchArguments += ["-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO", "-AppleLanguages", "(zh-Hans)"]
         app.launch()
 
@@ -238,8 +266,10 @@ final class FiveEggsUITests: XCTestCase {
         add(screenshot)
 
         app.buttons["返回登录"].tap()
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
         XCTAssertEqual(account.value as? String, reviewAccount)
-        enterReviewPassword(in: app)
+        if enterDemo { enterReviewPassword(in: app) }
+        else { XCTAssertFalse(app.buttons["login.submit"].isEnabled) }
     }
 
     @MainActor
@@ -789,7 +819,7 @@ final class FiveEggsUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         if !entry.isHittable { app.swipeUp() }
         entry.tap()
-        let toggle = app.switches["同步账号与课表"]
+        let toggle = app.switches["打开 iCloud 同步"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertFalse(app.buttons["立即同步"].exists)
@@ -798,6 +828,10 @@ final class FiveEggsUITests: XCTestCase {
         screenshot.name = "iCloud 同步设置"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+
+        app.buttons["完成"].tap()
+        XCTAssertTrue(toggle.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["login.studentID"].isHittable)
     }
 
     #if os(iOS)
@@ -903,7 +937,13 @@ final class FiveEggsUITests: XCTestCase {
         add(settingsScreenshot)
         XCTAssertTrue(app.switches[LoginBiometricLabel(app)].exists)
         app.buttons["移除学校登录密钥"].tap()
-        app.buttons["再次点击确认移除"].tap()
+        let dialog = app.alerts["移除学校登录密钥"]
+        if dialog.waitForExistence(timeout: 2) {
+            XCTAssertTrue(dialog.buttons["取消"].exists)
+            dialog.buttons["移除学校登录密钥"].tap()
+        } else {
+            app.buttons["再次点击确认移除"].tap()
+        }
         XCTAssertTrue(app.buttons["获取验证码"].waitForExistence(timeout: 5))
         app.buttons["获取验证码"].tap()
         app.textFields["验证码"].tap()
@@ -959,10 +999,540 @@ final class FiveEggsUITests: XCTestCase {
     }
 
     @MainActor
+    private func offlineBenchmark() -> XCUIApplication {
+        let app = XCUIApplication()
+        // Fail closed even if a non-Debug app is selected by mistake.
+        app.launchArguments += ["-FiveEggsOfflineBenchmark", "YES", "-restoreCampusSession", "NO", "-cloudSyncEnabled", "NO"]
+        return app
+    }
+
+    #if os(iOS)
+    @available(iOS 26.0, *)
+    @MainActor
+    func testOfflineWeekSwipeHitches() {
+        let app = offlineBenchmark()
+        app.launch()
+        let week = app.buttons["timetable.week"].firstMatch
+        guard week.waitForExistence(timeout: 6) else { return XCTFail("Missing offline week") }
+        let initial = week.label
+        let forward = app.buttons["timetable.nextWeek"].firstMatch.isEnabled
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTHitchMetric(application: app)], options: options) {
+            if forward { app.swipeLeft() } else { app.swipeRight() }
+            XCTAssertNotEqual(week.label, initial)
+            if forward { app.swipeRight() } else { app.swipeLeft() }
+            XCTAssertEqual(week.label, initial)
+        }
+    }
+
+    @MainActor
+    func testOfflineLargeSchedule() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-UIPreferredContentSizeCategoryName",
+                                "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let day = app.buttons["后一天"].firstMatch
+        guard day.waitForExistence(timeout: 6) else { return XCTFail("Missing daily layout") }
+        day.tap()
+        let addCourse = app.buttons["添加课程"].firstMatch
+        for _ in 0..<4 {
+            if addCourse.exists && addCourse.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(addCourse.isHittable)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testOfflineDeviceRecovery() {
+        let app = offlineBenchmark()
+        app.launchEnvironment["FIVE_EGGS_DEVICE_FIXTURE"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-SeedDeviceFixture"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture-payment"].waitForExistence(timeout: 6))
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "-SeedDeviceFixture" }
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture-payment"].waitForExistence(timeout: 6))
+        let review = app.buttons.matching(NSPredicate(format: "label == %@", "我已了解风险，继续操作"))
+        guard review.firstMatch.waitForExistence(timeout: 6) else { return XCTFail("Missing review action") }
+        XCTAssertEqual(review.count, 2)
+        XCTAssertTrue(app.buttons["查询设备状态"].isEnabled)
+        XCTAssertTrue(app.buttons["结束用水并结算"].isEnabled)
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        capture("warning")
+        review.element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["可重新操作"].waitForExistence(timeout: 3))
+        XCTAssertEqual(review.count, 1)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        review.firstMatch.tap()
+        XCTAssertFalse(review.firstMatch.exists)
+    }
+
+    @MainActor
+    func testOfflineManualCode() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsCodeFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let code = app.textFields["educg.manualCode"].firstMatch
+        guard code.waitForExistence(timeout: 6) else { return XCTFail("Missing manual entry") }
+        code.tap()
+        code.typeText("abc")
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "manual"
+        image.lifetime = .keepAlways
+        add(image)
+        XCTAssertEqual(code.value as? String, "abc")
+        app.buttons["更换验证码"].firstMatch.tap()
+        XCTAssertNotEqual(code.value as? String, "abc")
+    }
+
+    @MainActor
+    func testOfflineReconnect() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsReconnectFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["cached"].waitForExistence(timeout: 6))
+        let timestamp = app.descendants(matching: .any)["tool.lastSuccess"].firstMatch
+        XCTAssertTrue(timestamp.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["网络连接中断"].firstMatch.exists)
+        let before = XCTAttachment(screenshot: app.screenshot())
+        before.name = "cached"
+        before.lifetime = .keepAlways
+        add(before)
+        app.buttons["Reconnect"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["online"].waitForExistence(timeout: 5))
+        let after = XCTAttachment(screenshot: app.screenshot())
+        XCTAssertFalse(timestamp.exists)
+        after.name = "online"
+        after.lifetime = .keepAlways
+        add(after)
+    }
+
+    @MainActor
+    func testOfflineMeterHistory() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsMeterHistoryFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let chart = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "近 30 天统计")).firstMatch
+        let found = chart.waitForExistence(timeout: 6)
+        let timestamp = app.descendants(matching: .any)["card.history.timestamp"].firstMatch
+        XCTAssertTrue(timestamp.waitForExistence(timeout: 3))
+        if found {
+            chart.tap()
+            XCTAssertTrue(app.buttons["电费余额（元）"].firstMatch.waitForExistence(timeout: 3))
+        }
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "offline-meter"
+        image.lifetime = .keepAlways
+        add(image)
+        XCTAssertTrue(found)
+        XCTAssertFalse(app.staticTexts["预计还可用"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testOfflineStartupStates() {
+        for scenario in ["install", "empty", "corrupt", "offline"] {
+            let app = offlineBenchmark()
+            if scenario == "install" { app.launchArguments.append("-FiveEggsFreshInstall") }
+            else { app.launchEnvironment["FIVE_EGGS_CACHE_FIXTURE"] = scenario }
+            app.launch()
+            let target = app.buttons[scenario == "install" ? "login.submit" : "timetable.nextWeek"].firstMatch
+            let ready = target.waitForExistence(timeout: 6)
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = scenario
+            image.lifetime = .keepAlways
+            add(image)
+            XCTAssertTrue(ready, scenario)
+            if ready && scenario != "install" {
+                let week = app.buttons["timetable.week"].firstMatch
+                let before = week.label
+                let frame = target.frame
+                target.tap()
+                let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", before), object: week)
+                XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 4), .completed, scenario)
+                XCTAssertEqual(target.frame, frame, scenario)
+            }
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testOfflineInterruptedSchedule() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsInterruptedFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let retry = app.buttons["重新获取"].firstMatch
+        guard retry.waitForExistence(timeout: 6) else { return XCTFail("No recovery after cancellation") }
+        XCTAssertFalse(app.progressIndicators.firstMatch.exists)
+        XCTAssertTrue(retry.isHittable)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testOfflinePickerRetry() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsPickerFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let campus = app.buttons["示例校区"].firstMatch
+        guard campus.waitForExistence(timeout: 6) else { return XCTFail("Missing campus") }
+        campus.tap()
+        let retry = app.buttons["重试"].firstMatch
+        guard retry.waitForExistence(timeout: 5) else { return XCTFail("Missing inline retry") }
+        XCTAssertTrue(campus.isHittable)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.lifetime = .keepAlways
+        add(image)
+        retry.tap()
+        XCTAssertTrue(app.buttons["示例宿舍"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(retry.exists)
+    }
+
+    @MainActor
+    func testOfflineQueryTimeout() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsTimeoutFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let retry = app.buttons["重试"]
+        guard retry.waitForExistence(timeout: 6) else { return XCTFail("Missing retry") }
+        XCTAssertEqual(app.buttons.matching(identifier: "重试").count, 1)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.lifetime = .keepAlways
+        add(image)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["recovered"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["stale"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["recovered"].exists)
+    }
+
+    @MainActor
+    func testOfflineRevealAfterSwipe() {
+        let app = offlineBenchmark()
+        app.launch()
+        let week = app.buttons["timetable.week"].firstMatch
+        guard week.waitForExistence(timeout: 6) else { return XCTFail("Missing offline week") }
+        let initial = week.label
+        if app.buttons["timetable.nextWeek"].firstMatch.isEnabled { app.swipeLeft() } else { app.swipeRight() }
+        XCTAssertNotEqual(week.label, initial)
+        week.tap()
+        let selected = app.buttons.matching(NSPredicate(format: "selected == true")).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 4))
+        XCTAssertTrue(selected.isHittable)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testOfflineForeground() throws {
+        let app = offlineBenchmark()
+        app.launch()
+        let title = app.buttons["timetable.week"].firstMatch
+        guard title.waitForExistence(timeout: 8) else { return XCTFail("Missing offline week") }
+        // Select a non-default week so a cold relaunch cannot pass for a resume.
+        let initial = title.label
+        let next = app.buttons["timetable.nextWeek"].firstMatch
+        (next.isEnabled ? next : app.buttons["timetable.previousWeek"].firstMatch).tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", initial), object: title)
+        guard XCTWaiter.wait(for: [changed], timeout: 4) == .completed else { return XCTFail("Week did not change") }
+        let before = title.label
+        for _ in 0..<3 {
+            XCUIDevice.shared.press(.home)
+            guard app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended
+            else { return XCTFail("Could not background") }
+            let clock = ContinuousClock()
+            let start = clock.now
+            app.activate()
+            guard title.isHittable || title.wait(for: \.isHittable, toEqual: true, timeout: 5)
+            else { return XCTFail("Could not resume the same process") }
+            print("OfflineForeground to hittable: \(clock.now - start)")
+            XCTAssertEqual(title.label, before)
+        }
+    }
+
+    @MainActor
+    private func keepScreen(_ app: XCUIApplication, _ name: String) {
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testOfflineConfirmationTimeout() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsConfirmationFixture", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let counter = app.staticTexts["actions=0"]
+        guard counter.waitForExistence(timeout: 8) else { return XCTFail("Missing counter") }
+        // The normal-mode fixture intentionally excludes the button from the AX tree.
+        // Its 60-point frame is directly above the visible action counter.
+        let tap = counter.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            .withOffset(CGVector(dx: 0, dy: -30))
+        tap.tap()
+        XCTAssertFalse(app.staticTexts["actions=1"].waitForExistence(timeout: 6))
+        tap.tap()
+        XCTAssertTrue(counter.exists)
+        tap.tap()
+        XCTAssertTrue(app.staticTexts["actions=1"].waitForExistence(timeout: 2))
+    }
+
+    @MainActor
+    func testOfflineAccessibleConfirmation() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsConfirmationFixture", "-FiveEggsAccessibleConfirmation", "-AppleLanguages", "(zh-Hans)",
+                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let button = app.buttons["移除示例"].firstMatch
+        guard button.waitForExistence(timeout: 8) else { return XCTFail("Missing example") }
+        button.tap()
+        let dialog = app.alerts.firstMatch
+        guard dialog.waitForExistence(timeout: 3) else { return XCTFail("Missing accessible dialog") }
+        XCTAssertFalse(dialog.waitForNonExistence(timeout: 6))
+        keepScreen(app, "Untimed confirmation")
+        dialog.buttons["取消"].tap()
+        XCTAssertTrue(app.staticTexts["actions=0"].waitForExistence(timeout: 3))
+        button.tap()
+        dialog.buttons["移除示例"].tap()
+        XCTAssertTrue(app.staticTexts["actions=1"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testOfflineWeekKeyboardRoundTrip() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = offlineBenchmark()
+        app.launch()
+        let title = app.buttons["timetable.week"].firstMatch
+        guard title.waitForExistence(timeout: 10) else { return XCTFail("Missing timetable") }
+        let initial = title.label
+        let forward = app.buttons["timetable.nextWeek"].firstMatch.isEnabled
+        app.typeKey(forward ? .rightArrow : .leftArrow, modifierFlags: .command)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", initial), object: title)
+        guard XCTWaiter.wait(for: [changed], timeout: 5) == .completed else { return XCTFail("Week did not change") }
+        app.typeKey(forward ? .leftArrow : .rightArrow, modifierFlags: .command)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: initial, timeout: 5))
+    }
+
+    @MainActor
+    func testOfflineTabletRotation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = offlineBenchmark()
+        app.launch()
+        let device = XCUIDevice.shared
+        let initial = device.orientation
+        defer { device.orientation = initial }
+        let week = app.buttons["timetable.week"].firstMatch
+        guard week.waitForExistence(timeout: 8) else { return XCTFail("Missing week") }
+        let selected = week.label
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft, .portrait] {
+            device.orientation = orientation
+            let wide = orientation == .landscapeLeft
+            let shape = NSPredicate { object, _ in
+                guard let window = object as? XCUIElement else { return false }
+                return (window.frame.width > window.frame.height) == wide
+            }
+            let changed = XCTNSPredicateExpectation(predicate: shape, object: app.windows.firstMatch)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+            XCTAssertEqual(week.label, selected)
+            XCTAssertTrue(week.isHittable)
+            keepScreen(app, wide ? "Landscape" : "Portrait")
+        }
+    }
+
+    @MainActor
+    func testOfflineCompactLogin() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsFreshInstall", "YES", "-FiveEggsReviewReset", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let account = app.textFields["login.studentID"]
+        guard account.waitForExistence(timeout: 6) else { return XCTFail("Missing student ID") }
+        account.tap()
+        let help = app.scrollViews.buttons["忘记密码"].firstMatch
+        XCTAssertTrue(help.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.scrollViews.buttons["网络设置"].firstMatch.exists)
+        keepScreen(app, "Login focus")
+        if !help.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(app.buttons["忘记密码"].firstMatch.isHittable)
+    }
+
+    @MainActor
+    func testOfflineAcademicStates() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsAcademicStates", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        for title in ["没有符合条件的成绩", "这个学期没有考试安排", "教务系统暂不可用", "学校登录已过期", "服务正在维护"] {
+            let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 4), title)
+        }
+        keepScreen(app, "Academic states")
+        XCTAssertTrue(app.buttons["重试"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["重新登录"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testOfflineTimetableConflict() {
+        let app = offlineBenchmark()
+        app.launchEnvironment["FIVE_EGGS_CACHE_FIXTURE"] = "conflicts"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let lessons = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "数字信号处理与系统实验"))
+        XCTAssertTrue(lessons.firstMatch.waitForExistence(timeout: 6))
+        keepScreen(app, "Conflicting classes")
+        for room in ["101", "102"] {
+            XCTAssertTrue(lessons.matching(NSPredicate(format: "label CONTAINS %@", room)).firstMatch.isHittable)
+        }
+    }
+
+    @MainActor
+    func testOfflineTaskBoundary() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsTaskBoundaryFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let task = app.staticTexts["时间边界测试"]
+        XCTAssertTrue(task.waitForExistence(timeout: 4))
+        let before = XCTAttachment(screenshot: app.screenshot())
+        before.name = "Active task"
+        before.lifetime = .keepAlways
+        add(before)
+        XCTAssertTrue(app.staticTexts["希冀首页暂无未截止的任务。"].waitForExistence(timeout: 9))
+        XCTAssertFalse(task.exists)
+        let after = XCTAttachment(screenshot: app.screenshot())
+        after.name = "Expired task"
+        after.lifetime = .keepAlways
+        add(after)
+    }
+
+    @MainActor
+    func testOfflineExamTiming() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsExamFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let rows = app.descendants(matching: .any)
+        XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", "高等数学")).firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", "09:00")).firstMatch.waitForExistence(timeout: 3))
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Exam timing"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testOfflineGradeScroll() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsGradeFixture", "YES"]
+        app.launch()
+        guard app.scrollViews.firstMatch.waitForExistence(timeout: 6) else { return XCTFail("Missing grade list") }
+        let list = app.scrollViews.firstMatch
+        let initial = list.buttons.firstMatch.label
+        XCTAssertTrue(initial.contains("Course 1"))
+        list.swipeUp()
+        list.swipeUp()
+        let visible = list.buttons.allElementsBoundByIndex.first(where: { $0.isHittable })
+        XCTAssertNotNil(visible)
+        XCTAssertNotEqual(visible?.label, initial)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Grade list"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testOfflineDiagnosticReport() {
+        let app = offlineBenchmark()
+        app.launchArguments += ["-FiveEggsDiagnosticFixture", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let report = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "诊断报告")).firstMatch
+        guard report.waitForExistence(timeout: 5) else { return XCTFail("Missing report") }
+        report.tap()
+        XCTAssertTrue(app.buttons["diagnostic.copy"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["diagnostic.share"].exists)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Report preview"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testOfflineTimetableLayout() throws {
+        let app = offlineBenchmark()
+        app.launch()
+        let week = app.buttons["timetable.week"].firstMatch
+        let next = app.buttons["timetable.nextWeek"].firstMatch
+        let previous = app.buttons["timetable.previousWeek"].firstMatch
+        guard week.waitForExistence(timeout: 6) else { return XCTFail("Offline timetable unavailable") }
+        let initial = week.label
+        let forward = next.isEnabled
+        let arrow = forward ? next : previous
+        XCTAssertTrue(arrow.isHittable)
+        arrow.tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", initial), object: week)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 4), .completed)
+        (forward ? previous : next).tap()
+        XCTAssertTrue(week.wait(for: \.label, toEqual: initial, timeout: 4))
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Offline timetable"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+    #endif
+
+    @MainActor
+    func testLaunchToWeekSwitchPerformance() throws {
+        let app = offlineBenchmark()
+        let title = app.buttons["timetable.week"].firstMatch
+        let next = app.buttons["timetable.nextWeek"].firstMatch
+        let previous = app.buttons["timetable.previousWeek"].firstMatch
+        func launchTimetable() {
+            app.launch()
+            #if os(macOS)
+            if !app.windows.firstMatch.exists {
+                app.typeKey("n", modifierFlags: .command)
+            }
+            #endif
+        }
+        launchTimetable()
+        guard title.waitForExistence(timeout: 10) else { return XCTFail("Missing timetable window") }
+        let options = XCTMeasureOptions()
+        options.invocationOptions = [.manuallyStart, .manuallyStop]
+        measure(metrics: [XCTClockMetric()], options: options) {
+            app.terminate()
+            startMeasuring()
+            launchTimetable()
+            XCTAssertTrue(title.exists || title.waitForExistence(timeout: 10))
+            let forward = next.isEnabled
+            let arrow = forward ? next : previous
+            XCTAssertTrue(arrow.isHittable || arrow.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertTrue(arrow.isEnabled)
+            stopMeasuring()
+            // Validate the action outside the interval to exclude tap and animation latency.
+            let before = title.label
+            #if os(macOS)
+            app.typeKey(forward ? .rightArrow : .leftArrow, modifierFlags: .command)
+            #else
+            arrow.tap()
+            #endif
+            let changed = NSPredicate(format: "exists == true AND label != %@", before)
+            let switched = XCTNSPredicateExpectation(predicate: changed, object: title)
+            XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed)
+        }
+    }
+
+    @MainActor
     func testLaunchPerformance() throws {
-        // This measures how long it takes to launch your application.
-        measure(metrics: [XCTApplicationLaunchMetric()]) {
-            XCUIApplication().launch()
+        let app = offlineBenchmark()
+        measure(metrics: [XCTApplicationLaunchMetric(), XCTClockMetric()]) {
+            app.launch()
         }
     }
 }

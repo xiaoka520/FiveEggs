@@ -118,6 +118,21 @@ extension SchoolPasskeyTests {
         for scope in [true, false, true] {
             try SchoolPasskey.setSynchronization(scope, studentID: account)
             #expect(SchoolPasskey.synchronizationEnabled(studentID: account) == scope)
+            let expected = scope ? SchoolPasskey.watchFingerprint(studentID: account, id: id) : nil
+            #expect(SchoolPasskey.watchBinding(studentID: account) == expected)
+            if scope {
+                let key = SchoolPasskey.watchSyncKey(account)
+                defer { UserDefaults.standard.removeObject(forKey: key) }
+                #expect(SchoolPasskey.watchSyncEnabled(studentID: account))
+                UserDefaults.standard.set(false, forKey: key)
+                #expect(SchoolPasskey.watchBinding(studentID: account) == nil)
+                #expect(SchoolPasskey.watchSyncEnabled(studentID: account + "-other"))
+                #expect(SchoolPasskey.synchronizationEnabled(studentID: account))
+                UserDefaults.standard.set(true, forKey: key)
+                #expect(SchoolPasskey.watchBinding(studentID: account) == expected)
+            }
+            let watchKey = LocalPasskeyAuthenticator(verificationMode: .synchronizedSilent)
+            #expect(try watchKey.hasSynchronizedCredential(id: id) == scope)
             #expect(try SchoolPasskey.silentBinding(studentID: account)?.deviceID == account)
             #expect(try JSONDecoder().decode(StoredKey.self, from: #require(try keyRecord(scope))) == original)
             #expect(try keyRecord(!scope) == nil)

@@ -137,13 +137,47 @@ struct DiagnosticsLogView: View {
     }
 
     private func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
-        copied = NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: text]], options: [.localOnly: true])
-        copied = true
-        #endif
+        copied = copyLocalDiagnostic(text)
+    }
+}
+
+@MainActor
+private func copyLocalDiagnostic(_ text: String) -> Bool {
+    #if os(macOS)
+    NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
+    return NSPasteboard.general.setString(text, forType: .string)
+    #else
+    UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: text]], options: [.localOnly: true])
+    return true
+    #endif
+}
+
+struct CampusReportView: View {
+    let report: CampusReadReport
+    @State private var copied = false
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(verbatim: report.summary).font(.caption.monospaced()).textSelection(.enabled)
+                Button {
+                    copied = copyLocalDiagnostic(report.code)
+                } label: {
+                    Label(copied ? "已复制" : "复制错误代码", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .accessibilityIdentifier("diagnostic.copy")
+                ShareLink(item: report.summary) {
+                    Label("分享诊断报告", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier("diagnostic.share")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.borderless)
+        } label: {
+            Label("诊断报告", systemImage: "doc.text.magnifyingglass")
+        }
+        .font(.footnote)
+        .id(report.summary)
     }
 }
 

@@ -15,6 +15,7 @@ enum EvaluationDiagnostics {
     // Never stringify an error payload, URL, form, user input or school identifier.
     static func reason(_ error: Error) -> String {
         switch error {
+        case let failure as WUSTFailure: return failure.code.rawValue
         case TeachingEvaluationError.httpStatus(let status): return "HTTP=\(status)"
         case TeachingEvaluationError.authenticationRequired: return "authenticationRequired"
         case TeachingEvaluationError.invalidPage: return "invalidPage"

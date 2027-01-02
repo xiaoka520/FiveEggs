@@ -262,7 +262,7 @@ struct CardLedger: View {
         let days = rows.compactMap { formatter.date(from: String($0.date.prefix(10))) }
         guard let first = days.min(), let last = days.max() else { return [] }
         if filters == nil {
-            let options = try await session.cardRequestValue { try await $0.balanceFilters() }
+            let options = try await session.cardRead(.transactions) { try await $0.fetchBalanceFilters() }
             try Task.checkCancellation()
             filters = options
         }
@@ -270,15 +270,11 @@ struct CardLedger: View {
                 ?? filters.tradeTypes.first(where: { $0.name == "全部" }) else { return [] }
         var details: [CampusCardTransaction] = []
         for account in filters.accounts {
-            var number = 1
-            while true {
-                let page = try await session.cardRequestValue {
-                    try await $0.balanceTransactions(account: account, type: type, in: first...last,
-                                                     page: number, pageSize: 50)
+            let query = CampusCardTransactionQuery(type: type, account: account, in: first...last, pageSize: 50)
+            details += try await CampusCardTransactionPage.fetchAllTransactions(maximumPages: 100) { number in
+                try await session.cardRead(.transactions) {
+                    try await $0.fetchTransactions(query: query, page: number)
                 }
-                details += page.records
-                guard page.hasMore else { break }
-                number += 1
             }
         }
         return details
@@ -294,8 +290,8 @@ struct CardLedger: View {
         let range = CardMonthlySummary.range(for: month, now: start)
         var rows: [CampusCardTransaction] = []
         let summary = try await CardMonthlySummary.load(tradeName: trade.name) { page in
-            let batch = try await session.cardRequestValue {
-                try await $0.transactions(type: trade, in: range, page: page, pageSize: 50)
+            let batch = try await session.cardRead(.transactions) {
+                try await $0.fetchTransactions(query: .init(type: trade, in: range, pageSize: 50), page: page)
             }
             rows += batch.records
             return batch
@@ -307,7 +303,8 @@ struct CardLedger: View {
         missing.remove(month)
         // A historical drill-down may finish while another month is refreshing.
         var cache = CardMonthCache(studentID: session.studentID, scope: scope(for: trade))
-        try? cache.save(summary, for: month, requestedAt: start)
+        do { try cache.save(summary, for: month, requestedAt: start) }
+        catch { CardLedgerDiagnostic.cacheWrite.record(error) }
     }
 
     private func load(_ q: Query) async {
@@ -320,26 +317,30 @@ struct CardLedger: View {
         do {
             let generation = session.generation
             if transactionTypes == nil {
-                let options = try await session.cardRequestValue { try await $0.transactionTypes() }
+                let options = try await session.cardRead(.transactions) { try await $0.fetchTransactionTypes() }
                 guard query == q, generation == session.generation, !Task.isCancelled else { return }
                 transactionTypes = options.sorted { $0.name == "全部" && $1.name != "全部" }
             }
             guard let transactionTypes, transactionTypes.indices.contains(q.transactionType) else {
-                throw CampusCardError.invalidResponse
+                throw WUSTOperation.transactions.failure(for: WUSTFailureReason.inconsistent)
             }
             let trade = transactionTypes[q.transactionType]
             if q.mode == .transactions {
-                let page = try await session.cardRequestValue {
-                    try await $0.transactions(type: trade, in: q.start...q.end, page: q.page)
+                let page = try await session.cardRead(.transactions) {
+                    try await $0.fetchTransactions(query: .init(type: trade, in: q.start...q.end), page: q.page)
                 }
                 guard query == q, generation == session.generation, !Task.isCancelled else { return }
                 result = page
                 records = page.records
                 displayed = q
                 // A balance lookup failure must not hide valid transactions.
-                if let details = try? await balances(for: page.records, trade: trade),
-                   query == q, generation == session.generation, !Task.isCancelled {
+                do {
+                    let details = try await balances(for: page.records, trade: trade)
+                    guard query == q, generation == session.generation, !Task.isCancelled else { return }
                     records = Self.enriched(page.records, with: details)
+                } catch {
+                    guard query == q, generation == session.generation else { return }
+                    CardLedgerDiagnostic.balanceLookup.record(error)
                 }
                 return
             }
@@ -376,6 +377,24 @@ struct CardLedger: View {
         } catch {
             if query == q && !Task.isCancelled { failed = true }
         }
+    }
+}
+
+// Export only fixed stage names and SDK metadata, never account or transaction details.
+enum CardLedgerDiagnostic: String {
+    case balanceLookup, cacheRead, cacheWrite
+
+    func record(_ error: Error) {
+        guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+        let reason: String
+        switch self {
+        case .balanceLookup:
+            let failure = WUSTOperation.transactions.failure(for: error)
+            reason = "code=\(failure.code.rawValue) diagnostic=\(failure.diagnosticID)"
+        case .cacheRead: reason = error is DecodingError ? "invalidCache" : "readFailed"
+        case .cacheWrite: reason = error is EncodingError ? "encodingFailed" : "writeFailed"
+        }
+        AppDebug.log("card.ledger.\(rawValue) \(reason)")
     }
 }
 
@@ -459,9 +478,10 @@ struct CardMonthCache {
     init(studentID: String, scope: Scope) {
         item = Self.item(for: studentID)
         self.scope = scope
-        if let data = try? item.read(), let saved = try? JSONDecoder().decode([Entry].self, from: data) {
-            entries = saved
-        } else {
+        do {
+            entries = try item.read().map { try JSONDecoder().decode([Entry].self, from: $0) } ?? []
+        } catch {
+            CardLedgerDiagnostic.cacheRead.record(error)
             entries = []
         }
     }
@@ -547,32 +567,20 @@ struct CardMonthlySummary: Codable, Equatable {
 
     static func load(tradeName: String, page: (Int) async throws -> CampusCardTransactionPage) async throws -> Self {
         var monthlySummary = Self(isTopUp: isTopUp(tradeName))
-        var expected: Int?
-        var received = 0
-        var number = 1
-        while true {
-            try Task.checkCancellation()
-            let batch = try await page(number)
-            if let expected, expected != batch.totalCount { throw CampusCardError.invalidResponse }
-            expected = batch.totalCount
-            received += batch.records.count
-            guard received <= batch.totalCount else { throw CampusCardError.invalidResponse }
-            for row in batch.records {
-                if monthlySummary.isTopUp {
-                    guard row.amount > 0 else { continue }
-                    monthlySummary.total += row.amount
-                } else {
-                    guard let category = row.debitCategory else { continue }
-                    monthlySummary.amounts[category, default: 0] -= row.amount
-                    monthlySummary.total -= row.amount
-                }
-                monthlySummary.maximum = max(monthlySummary.maximum ?? 0, abs(row.amount))
-                monthlySummary.count += 1
+        let rows = try await CampusCardTransactionPage.fetchAllTransactions(maximumPages: 100, using: page)
+        for row in rows {
+            if monthlySummary.isTopUp {
+                guard row.amount > 0 else { continue }
+                monthlySummary.total += row.amount
+            } else {
+                guard let category = row.debitCategory else { continue }
+                monthlySummary.amounts[category, default: 0] -= row.amount
+                monthlySummary.total -= row.amount
             }
-            if received == batch.totalCount { return monthlySummary }
-            guard batch.hasMore, !batch.records.isEmpty else { throw CampusCardError.invalidResponse }
-            number += 1
+            monthlySummary.maximum = max(monthlySummary.maximum ?? 0, abs(row.amount))
+            monthlySummary.count += 1
         }
+        return monthlySummary
     }
 }
 
@@ -779,7 +787,9 @@ private struct MonthlySummaryView: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: monthlySummary.amounts)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: focused)
+            #if !os(visionOS)
             .sensoryFeedback(.selection, trigger: focused) { _, new in new != nil }
+            #endif
             .chartOverlay { proxy in
                 GeometryReader { geometry in
                     if let plot = proxy.plotFrame {
@@ -921,7 +931,7 @@ private struct LedgerEntry: View {
                 Text((row.amount > 0 ? "+" : "") + yuan(row.amount)).bold()
                     .foregroundStyle(row.amount > 0 ? Color.green : .primary)
                 if let balance = row.balance {
-                    Text("余额 \(yuan(balance))").font(.caption).foregroundStyle(.secondary)
+                    Text("余额 \(yuan(balance))").font(.caption).foregroundStyle(.secondary).maskCardBalanceInSwitcher()
                 }
             }.monospacedDigit().layoutPriority(1)
         }.padding(.vertical, 4)
@@ -948,7 +958,7 @@ private struct CardReceipt: View {
                 if let time = row.createdAt { LabeledContent("创建时间", value: time) }
                 if let id = row.transactionID { LabeledContent("交易单号", value: id).textSelection(.enabled) }
                 if let delayed = row.isDelayed { LabeledContent("延时扣款", value: delayed ? String(localized: "是") : String(localized: "否")) }
-                if let balance = row.balance { LabeledContent("交易后余额", value: yuan(balance)) }
+                if let balance = row.balance { LabeledContent("交易后余额") { Text(yuan(balance)).maskCardBalanceInSwitcher() } }
             }
         }.formStyle(.grouped).navigationTitle("交易详情")
     }
@@ -1172,7 +1182,7 @@ struct CardPayments: View {
                     try await client.updatePaymentLimits(for: card, perTransaction: single, daily: daily)
                 }
             }
-        } catch CampusCardError.passwordCheckFailed {
+        } catch where WUSTOperation.cardQuery.failure(for: error).code == .cardPassword {
             messages[action.card] = "校园卡密码验证未通过"
             return
         } catch is CancellationError {
@@ -1312,7 +1322,7 @@ struct CardRecovery: View {
                 if mode == .lost {
                     notices = try await session.cardRequestValue { try await $0.lostCardNotices() }
                 } else {
-                    records = try await session.cardRequestValue { try await $0.pickupRecords() }
+                    records = try await session.cardRead(.pickupRecords) { try await $0.fetchPickupRecords() }
                 }
             } catch {
                 guard !Task.isCancelled else { return }

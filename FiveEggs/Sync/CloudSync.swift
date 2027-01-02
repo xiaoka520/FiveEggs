@@ -355,7 +355,7 @@ extension LaundryCredential: CloudDeviceCredential {
     nonisolated var verifiedAt: Date { lastVerifiedAt }
 }
 
-extension UJingCredential: CloudDeviceCredential {
+extension SmartLaundryCredential: CloudDeviceCredential {
     nonisolated static var recordSuffix: String { "-ujing-v1" }
     nonisolated static var cloudBinding: Data { Data("fiveeggs.cloud.ujing.v1".utf8) }
     nonisolated var verifiedAt: Date { .distantPast }
@@ -463,7 +463,20 @@ final class CloudSync {
     }
 
     enum Status {
-        case waiting, syncing, current, unavailable, accountChanged, serverRejected, laundryKeyUnavailable, failed
+        case waiting, syncing, current, unavailable, accountChanged, serverRejected, quotaExceeded, offline, laundryKeyUnavailable, failed
+    }
+
+    static func failureStatus(_ error: Error) -> Status {
+        guard let cloud = error as? CKError else { return .failed }
+        // A batch can include cancelled siblings as well as the actual cause.
+        let codes = cloud.code == .partialFailure
+            ? cloud.partialErrorsByItemID?.values.compactMap { ($0 as? CKError)?.code } ?? []
+            : [cloud.code]
+        if codes.contains(.notAuthenticated) { return .unavailable }
+        if codes.contains(.quotaExceeded) { return .quotaExceeded }
+        if codes.contains(.networkUnavailable) || codes.contains(.networkFailure) { return .offline }
+        if codes.contains(.serverRejectedRequest) { return .serverRejected }
+        return .failed
     }
 
     private(set) var status: Status = .waiting
@@ -478,10 +491,23 @@ final class CloudSync {
     @ObservationIgnored private var synchronizationWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     @ObservationIgnored private var recordCache = CloudRecordCache()
     var options = CloudSyncOptions.load() {
-        didSet { options.save(); requestID += 1 }
+        didSet { options.save(); requestSync() }
+    }
+
+    @ObservationIgnored private var pendingChange: Task<Void, Never>?
+
+    func localDataChanged() {
+        pendingChange?.cancel()
+        pendingChange = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.requestSync()
+        }
     }
 
     func requestSync() {
+        pendingChange?.cancel()
+        pendingChange = nil
         requestID += 1
     }
 
@@ -490,7 +516,7 @@ final class CloudSync {
     func sessionChanged() {
         recordCache = CloudRecordCache()
         sessionToken = UUID()
-        requestID += 1
+        requestSync()
     }
 
     func reset() {
@@ -588,29 +614,37 @@ final class CloudSync {
             let store = CloudKitRecordStore(database: container.privateCloudDatabase, owner: owner,
                                             cache: recordCache, checkActive: check)
             let tasks = CloudSyncTasks(store: store, checkActive: check)
+            let recordName = localAccount.map { account in
+                Self.recordNames.value(for: account.studentID)
+                    ?? CloudPayloadCrypto.recordName(studentID: account.studentID)
+            }
+            if let recordName, let localAccount, timetable != nil {
+                Self.recordNames.cache(recordName, for: localAccount.studentID)
+                stage = "record metadata"
+                var names = [CloudSyncTasks.accountID, recordName]
+                if context.options.preferences { names.append(CloudSyncTasks.preferencesID) }
+                if context.options.customExams == true, customExams != nil {
+                    names.append(CloudSyncTasks.examsID(recordName))
+                }
+                try await store.prefetchMetadata(names)
+            }
             stage = "campus account"
             account = try await tasks.syncAccount(localAccount)
 
-            if let timetable, let localAccount {
-                stage = "timetable"
-                let recordName = Self.recordNames.value(for: localAccount.studentID)
-                    ?? CloudPayloadCrypto.recordName(studentID: localAccount.studentID)
-                Self.recordNames.cache(recordName, for: localAccount.studentID)
+            if let timetable, let localAccount, let recordName {
                 if let campusCard, campusCard.syncEnabled {
                     stage = "manual electricity meter"
                     try await tasks.syncCampusMeter(campusCard, studentID: localAccount.studentID, recordName: recordName)
-                    stage = "timetable"
                 }
                 if let campusCard, context.options.syncsHistory(for: localAccount.studentID) {
                     stage = "electricity history"
                     try await tasks.syncMeterHistory(campusCard, studentID: localAccount.studentID, recordName: recordName)
-                    stage = "timetable"
                 }
                 if context.options.customExams == true, let customExams {
                     stage = "custom exams"
                     try await tasks.syncCustomExams(customExams, recordName: recordName)
-                    stage = "timetable"
                 }
+                stage = "timetable"
                 let timetableSync = CloudTimetableSync(store: store, context: context, checkActive: check)
                 let merged = try await timetableSync.synchronize(recordName: recordName, timetable: timetable, cache: cache)
                 try check()
@@ -636,11 +670,10 @@ final class CloudSync {
         } catch {
             trace?.failure(error)
             guard !Task.isCancelled, context.requestID == requestID else { return }
-            if (error as? CKError)?.code == .notAuthenticated {
+            status = Self.failureStatus(error)
+            if status == .unavailable {
                 account = nil
-                status = .unavailable
             } else {
-                status = (error as? CKError)?.code == .serverRejectedRequest ? .serverRejected : .failed
                 let failure = error as NSError
                 logger.error("iCloud sync failed during \(stage, privacy: .public) (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
             }
@@ -661,7 +694,7 @@ final class CloudSync {
     /// a newer request, or the campus session changed underneath it.
     private func checkActive(_ context: SyncContext) throws {
         try Task.checkCancellation()
-        guard context.requestID == requestID, context.sessionToken == sessionToken,
+        guard pendingChange == nil, context.requestID == requestID, context.sessionToken == sessionToken,
               UserDefaults.standard.bool(forKey: Self.enabledKey) else { throw CancellationError() }
     }
 

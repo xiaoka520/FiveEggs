@@ -12,7 +12,7 @@ struct ChaoxingCourseTasksTool: View {
             ToolQuery(query: true, load: { _ in
                 try await campus.fetchChaoxingCourseTasks()
             }, restore: { _ in
-                await campus.chaoxingTasks.cached()
+                await campus.chaoxingTasks.cached().map { ($0, false, nil) }
             }, refreshID: refreshID,
                content: { taskContent($0, loading: false) },
                loadingContent: { taskContent($0, loading: $1) })
@@ -36,9 +36,7 @@ struct ChaoxingCourseTasksTool: View {
     }
 
     private func taskList(_ snapshot: Snapshot) -> some View {
-        let deadlines = Set(snapshot.tasks.compactMap(\.deadline)).sorted()
-        return TimelineView(.explicit([Date.distantPast] + deadlines)) { context in
-            let now = max(context.date, Date.now)
+        LearningTimeline(dates: snapshot.tasks.compactMap(\.deadline)) { now in
             let active = snapshot.tasks.filter { !$0.isExpired(at: now) }
             VStack(alignment: .leading, spacing: 16) {
                 if !snapshot.missing.isEmpty {

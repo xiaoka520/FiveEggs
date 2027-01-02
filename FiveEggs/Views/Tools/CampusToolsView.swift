@@ -136,10 +136,16 @@ struct CampusToolsView: View {
         .environment(isDemo ? nil : campus?.campusCard)
         .environment(\.libraryCampus, campus)
         .environment(\.campusCache, campus?.cache)
+        .environment(\.toolReconnectID, campus?.toolReconnectID ?? 0)
     }
 
     private func page(for tool: CampusTool) -> some View {
         toolContent(for: tool)
+            .environment(\.toolReauthenticate, {
+                if let campus, !isDemo {
+                    FiveEggsRuntime.shared.requestReauthentication(owner: campus, tool: tool)
+                } else { onReauthenticate() }
+            })
             .onAppear { AppDebug.log("tool.open \(tool.rawValue)") }
             .onDisappear { AppDebug.log("tool.close \(tool.rawValue)") }
     }
@@ -307,6 +313,7 @@ private struct ToolReauthenticateKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    @Entry var toolReconnectID = 0
     @Entry var campusCache: CampusCache? = nil
     @Entry var libraryCampus: CampusSession? = nil
     @Entry var shuttlePortalPresentation: Binding<Bool>? = nil
@@ -320,7 +327,7 @@ extension EnvironmentValues {
 struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
     let query: Query
     let load: (Query) async throws -> Value
-    var restore: ((Query) async -> Value?)? = nil
+    var restore: ((Query) async -> (value: Value, fresh: Bool, updatedAt: Date?)?)? = nil
     /// Receives the cache state captured before the request; the write is refused if a clear
     /// happened in between.
     var store: ((Query, Value, CampusCache.State?) async -> Void)? = nil
@@ -334,10 +341,15 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
     @Environment(\.toolReauthenticate) private var reauthenticate
     @State private var result: (Query, Value)?
     @State private var resultRevision = 0
+    @State private var lastSuccess: Date?
     @State private var issue: (Query, Error)?
     @State private var requestID: UUID?
     @State private var retry = 0
     @State private var handledRetry = 0
+    @State private var activeTrigger: (trigger: Trigger, manual: Bool)?
+    @Environment(\.toolReconnectID) private var reconnectID
+    @State private var reconnectAttempt: Trigger?
+    var responseLimit: Duration = .seconds(90)
 
     private var isShowingCachedResult: Bool { result?.0 == query }
 
@@ -346,21 +358,55 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
         return issue.1
     }
 
+    private var isCreditReport: Bool { Value.self == CreditProgress.self }
+
+    @ViewBuilder
     private func issueSection(_ error: Error) -> some View {
-        Section {
-            ToolIssueView(
-                error: error,
-                compact: compactErrors || isShowingCachedResult,
-                reauthenticate: { reauthenticate() },
-                retry: { requestRetry() }
-            )
+        if isShowingCachedResult, let lastSuccess, !campusReadCancelled(error) {
+            Label {
+                Text("上次更新 \(lastSuccess.formatted(date: .abbreviated, time: .shortened))")
+            } icon: { Image(systemName: "clock") }
+            .font(.footnote).foregroundStyle(.secondary)
+            .accessibilityIdentifier("tool.lastSuccess")
+        }
+        if campusReadCancelled(error) {
+            if !isShowingCachedResult { Button("重新获取", action: requestRetry) }
+        } else if isCreditReport, let problem = CreditRefreshIssue(error) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(isShowingCachedResult ? "学分刷新失败，显示上次结果" : "未能获取学分进度",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.subheadline.weight(.semibold))
+                Text(problem.message).font(.footnote).foregroundStyle(.secondary)
+                if let failure = error as? WUSTFailure {
+                    CampusReportView(report: CampusReadReport(failure))
+                }
+                if requestID != nil {
+                    ProgressView("正在刷新")
+                } else {
+                    Button("重试", action: requestRetry).buttonStyle(.bordered).controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Section {
+                ToolIssueView(
+                    error: error,
+                    compact: compactErrors || isShowingCachedResult,
+                    reauthenticate: { reauthenticate() },
+                    retry: { requestRetry() }
+                )
+            }
         }
     }
 
-    var body: some View {
+    private var showIssueFirst: Bool {
+        isCreditReport || currentIssue is LibraryError || (currentIssue as? WUSTFailure)?.service == .library
+    }
+
+    private var sections: some View {
         Group {
             // A cached overview can push an error row below the visible part of the list.
-            if let error = currentIssue as? LibraryError {
+            if let error = currentIssue, showIssueFirst {
                 issueSection(error)
             }
             if let loadingContent {
@@ -372,12 +418,23 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
                 else { content(result.1) }
             }
             if let error = currentIssue {
-                if !(error is LibraryError) { issueSection(error) }
+                if !showIssueFirst { issueSection(error) }
             } else if loadingContent == nil, !isShowingCachedResult {
                 ProgressView("正在获取")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
                     .listRowBackground(Color.clear)
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            // Keep a single task host when the credit warning appears alongside a cached board.
+            if isCreditReport {
+                VStack(alignment: .leading, spacing: 12) { sections }
+            } else {
+                sections
             }
         }
         .task(id: Trigger(query: query, retry: retry)) {
@@ -388,12 +445,35 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
             handledRetry = retry
             await update(isManual: isManual)
         }
+        .onChange(of: reconnectID) {
+            // Only retry cache-backed read-only tools. A timeout, payment, device
+            // command or authentication error must not be replayed on a path change.
+            guard cacheState != nil, restore != nil, requestID == nil,
+                  let error = currentIssue, Self.lostConnection(error) else { return }
+            reconnectAttempt = Trigger(query: query, retry: retry)
+        }
+        .task(id: reconnectAttempt) {
+            guard let attempt = reconnectAttempt else { return }
+            defer { if reconnectAttempt == attempt { reconnectAttempt = nil } }
+            guard attempt == Trigger(query: query, retry: retry), requestID == nil,
+                  let error = currentIssue, Self.lostConnection(error) else { return }
+            await CampusSession.$isReconnectRead.withValue(true) { await update(isManual: false) }
+        }
+        .onChange(of: query) { reconnectAttempt = nil }
         .onChange(of: refreshID) { retry += 1 }
         .refreshable { await update(isManual: true) }
     }
 
+    private static func lostConnection(_ error: Error) -> Bool {
+        let code: URLError.Code
+        if let error = error as? URLError { code = error.code }
+        else if let failure = error as? WUSTFailure, case .network(let reason) = failure.reason { code = reason }
+        else { return false }
+        return code == .notConnectedToInternet || code == .networkConnectionLost
+    }
+
     private func requestRetry() {
-        issue = nil
+        if !isCreditReport { issue = nil }
         retry += 1
     }
 
@@ -404,23 +484,51 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
 
     private func update(isManual: Bool) async {
         guard !Task.isCancelled else { return }
+        let trigger = Trigger(query: query, retry: retry)
+        // A manual refresh can supersede a passive read (e.g. to allow verification).
+        // Two gestures for the same in-flight manual refresh must share its result.
+        if let activeTrigger, activeTrigger.trigger == trigger, !isManual || activeTrigger.manual { return }
+        activeTrigger = (trigger, isManual)
         let id = UUID()
         requestID = id
+        // Bound the UI wait even when an underlying read ignores cancellation.
+        // Do not retry, invalidate credentials, or interrupt a verification sheet.
+        let deadline = Task { @MainActor in
+            repeat {
+                do { try await Task.sleep(for: responseLimit) } catch { return }
+                guard requestID == id else { return }
+            } while FiveEggsRuntime.shared.session?.campus.pendingVerification != nil
+            requestID = nil
+            activeTrigger = nil
+            issue = (query, URLError(.timedOut))
+        }
+        defer { deadline.cancel() }
         var trace = AppDebug.Trace("query.\(Value.self) manual=\(isManual)", id: id)
         defer { trace?.finish() }
-        defer { if requestID == id { requestID = nil } }
-        issue = nil
-        if result?.0 != query {
-            let cache = await restore?(query)
+        defer {
+            if requestID == id {
+                requestID = nil
+                activeTrigger = nil
+            }
+        }
+        let priorIssue = currentIssue
+        if !isCreditReport || issue?.0 != query { issue = nil }
+        if let restore, result?.0 != query || !isManual {
+            let snapshot = await restore(query)
             guard requestID == id, !Task.isCancelled else { return }
-            if let cache {
-                result = (query, cache)
-                resultRevision += 1
+            if let snapshot {
+                if result?.0 != query || snapshot.fresh && !isManual {
+                    result = (query, snapshot.value)
+                    lastSuccess = snapshot.updatedAt
+                    resultRevision += 1
+                }
+                if snapshot.fresh && !isManual { issue = nil; return }
             }
         }
         // Captured before the request: a clear during the request makes the token stale and the
         // write is refused inside the cache actor.
         let token = await cacheState?()
+        guard requestID == id, !Task.isCancelled else { return }
         do {
             let value = try await CampusSession.$isManualRefresh.withValue(isManual) {
                 return try await LoginDiagnostics.$requestID.withValue(String(id.uuidString.prefix(8))) {
@@ -428,13 +536,27 @@ struct ToolQuery<Query: Hashable, Value: Sendable, Content: View>: View {
                 }
             }
             guard requestID == id, !Task.isCancelled else { return }
+            if let token, (await cacheState?())?.generation != token.generation { throw CancellationError() }
+            guard requestID == id, !Task.isCancelled else { return }
+            issue = nil
             result = (query, value)
+            lastSuccess = cacheState == nil ? nil : .now
             trace?.result("success")
             resultRevision += 1
+            deadline.cancel()
             await store?(query, value, token)
         } catch {
             guard requestID == id, !Task.isCancelled else { return }
+            if campusReadCancelled(error) {
+                trace?.result("cancelled")
+                if CampusSession.isReconnectRead, let priorIssue { issue = (query, priorIssue) }
+                else { issue = isShowingCachedResult ? nil : (query, CancellationError()) }
+                return
+            }
             trace?.failure(error)
+            if isCreditReport, let failure = error as? WUSTFailure {
+                AppDebug.log("credits.failed id=\(failure.diagnosticID) code=\(failure.code.rawValue) stage=\(CreditRefreshIssue(error)?.rawValue ?? "other") cached=\(isShowingCachedResult)")
+            }
             #if DEBUG
             if !(error is SecondaryVerificationRequired) {
                 if case LibraryError.ssoFailed(let reason) = error {
@@ -468,6 +590,17 @@ struct ToolIssueView: View {
     }
 
     var body: some View {
+        if campusReadCancelled(error) {
+            if !compact { Button("重新获取", action: retry) }
+        } else {
+            presentation
+            if let failure = error as? WUSTFailure {
+                CampusReportView(report: CampusReadReport(failure))
+            }
+        }
+    }
+
+    @ViewBuilder private var presentation: some View {
         switch error {
         case let verification as SecondaryVerificationRequired:
             issue("需要完成学校验证", icon: "person.badge.key",
@@ -486,7 +619,7 @@ struct ToolIssueView: View {
                   detail: "学校登录仍然有效，教务恢复后再试。") {
                 Button("重试", action: retry)
             }
-        case let failure as UJingError:
+        case let failure as SmartLaundryError:
             issue("U净查询失败", icon: "washer", detail: LocalizedStringKey(failure.localizedDescription)) {
                 Button("重试", action: retry)
             }
@@ -510,7 +643,6 @@ struct ToolIssueView: View {
             case .invalidDocument: "学校返回的文件不是有效的 PDF。"
             case .documentTooLarge: "PDF 文件过大，请打开原文查看。"
             case .unsupportedURL, .invalidURL, .unexpectedRedirect: "通知地址或跳转异常，请打开原文查看。"
-            case .invalidResponse: "通知站点响应异常，请稍后重试。"
             default: "无法识别通知内容，请打开原文查看。"
             }
             issue("通知加载失败", icon: "doc.text.magnifyingglass", detail: detail) {
@@ -543,7 +675,7 @@ struct ToolIssueView: View {
             case .loginForm: "超星登录未完成，请稍后重试。"
             case .authenticationRequired: "超星未确认登录状态，请稍后重试。"
             case .unexpectedStatusCode(let status): "超星请求失败（HTTP \(status)）。"
-            case .invalidResponse, .response: "无法识别超星返回的数据。"
+            case .response: "无法识别超星返回的数据。"
             case .rejected: "超星拒绝了本次查询。"
             }
             issue("超星刷新失败", icon: "list.clipboard", detail: detail) {
@@ -552,13 +684,29 @@ struct ToolIssueView: View {
                     Button("重新认证", action: reauthenticate)
                 }
             }
+        case let failure as WUSTFailure where failure.isRetryable && failure.code == .maintenance:
+            issue("服务正在维护", icon: "wrench.and.screwdriver",
+                  detail: "请稍后重试。") {
+                Button("重试", action: retry)
+            }
+        case let failure as WUSTFailure where failure.isRetryable && failure.code == .timeout:
+            networkIssue(.timedOut)
+        case let failure as WUSTFailure where failure.isRetryable &&
+            (failure.reason == .network(.notConnectedToInternet) || failure.reason == .network(.networkConnectionLost)):
+            networkIssue(.notConnectedToInternet)
+        case let failure as WUSTFailure:
+            issue("没能获取数据", icon: "exclamationmark.triangle", detail: LocalizedStringKey(campusErrorMessage(failure))) {
+                if failure.isRetryable { Button("重试", action: retry) }
+                else if failure.recovery == .authenticateService && failure.service == .authentication {
+                    Button("重新登录", action: reauthenticate)
+                }
+            }
         case let failure as SecondClassError:
             let detail: LocalizedStringKey = switch failure {
             case .loginForm, .authenticationRequired: "学工系统未确认登录，暂时无法读取第二课堂成绩。"
             case .verificationRequired: "学工系统要求额外验证，请在学校页面完成。"
             case .casServiceNotRegistered: "统一认证未识别第二课堂登录地址。"
             case .unexpectedRedirect: "学工系统返回了非预期的跳转地址。"
-            case .invalidResponse: "暂时无法识别学工系统返回的成绩数据。"
             case .unexpectedStatusCode(let status): "学工系统请求失败（HTTP \(status)）。"
             case .rejected: "学工系统拒绝了本次成绩查询。"
             }
@@ -731,7 +879,7 @@ struct CachedToolQuery<Query: Hashable & Encodable & Sendable, Value: Codable & 
     var body: some View {
         ToolQuery(
             query: query, load: load,
-            restore: { query in await cache?.read(Value.self, key: key, query: query) },
+            restore: { query in await cache?.toolSnapshot(Value.self, key: key, query: query) },
             store: { query, value, token in await cache?.write(value, key: key, query: query, expected: token) },
             cacheState: { await cache?.state() },
             refreshID: refreshID,

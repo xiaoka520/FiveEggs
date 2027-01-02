@@ -29,7 +29,7 @@ struct AboutView: View {
     }
 
     var body: some View {
-        List {
+        FiveEggsGroupedPage {
             header
 
             Section {
@@ -63,12 +63,6 @@ struct AboutView: View {
                     .padding(.top, 28)
             }
         }
-        .fiveEggsGroupedList()
-        #if os(macOS)
-        .frame(maxWidth: 660)
-        .frame(maxWidth: .infinity)
-        .background(AppPaletteBackground())
-        #endif
         .overlay(alignment: .bottom) {
             if let notice = versionNotice {
                 VersionNoticeView(message: notice.message)
@@ -324,7 +318,7 @@ struct LicensesView: View {
     ]
 
     var body: some View {
-        List {
+        FiveEggsGroupedPage {
             Section {
                 NavigationLink {
                     AGPLLicenseView()
@@ -354,8 +348,6 @@ struct LicensesView: View {
                 }
             }
         }
-        .fiveEggsGroupedList()
-        .desktopToolWidth()
         .navigationTitle("开源许可")
         .onAppear { AppDebug.log("screen.open 开源许可") }
         .fiveEggsInlineTitle()

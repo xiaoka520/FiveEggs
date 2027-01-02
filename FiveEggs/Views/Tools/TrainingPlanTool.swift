@@ -7,23 +7,27 @@ import WUSTFoundation
 // 从“一、”“（二）”“3.1”这类小标题自动生成目录，点一下就跳过去（导航栏也有目录菜单）；
 // 表格先给一张缩略图，点开后可以切换列宽。
 
+private extension TrainingPlan {
+    nonisolated var displayTitle: String {
+        title.replacingOccurrences(of: "培养方案培养方案及教学计划", with: "培养方案及教学计划")
+    }
+}
+
 struct TrainingPlanTool: View {
     let campus: CampusSession?
     @State private var scrollTarget: Int?
+    @State private var selectedPlan = 0
 
     var body: some View {
         ScrollView {
             CachedToolQuery(
                 key: "training-plan", query: true,
-                load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchTrainingPlan() } ?? ReviewSamples.trainingPlan },
-                content: { plan in
-                    // 兼容尚未提供修订号的通用查询容器。
-                    TrainingPlanDocumentLoader(plan: plan, scrollTarget: $scrollTarget)
+                load: { _ in
+                    let plans = try await campus?.request(replay: .readOnly) { try await $0.fetchTrainingPlans() }
+                    return TrainingPlanCollection(plans ?? [ReviewSamples.trainingPlan])
                 },
-                versionedContent: { plan, revision in
-                    // 成功结果的修订号是稳定 Int，不会因滚动导致整份 Hashable 计划被反复比较。
-                    TrainingPlanDocumentLoader(plan: plan, revision: revision, scrollTarget: $scrollTarget)
-                }
+                content: { documents($0, revision: nil) },
+                versionedContent: { documents($0, revision: $1) }
             )
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -34,6 +38,50 @@ struct TrainingPlanTool: View {
         .scrollPosition(id: $scrollTarget)
         .academicPage()
         .navigationTitle("培养方案")
+    }
+
+    @ViewBuilder
+    private func documents(_ collection: TrainingPlanCollection, revision: Int?) -> some View {
+        let plans = collection.plans
+        let index = plans.indices.contains(selectedPlan) ? selectedPlan : 0
+        if plans.count > 1 {
+            Picker("培养方案", selection: Binding(get: { index }, set: { value in
+                scrollTarget = nil
+                selectedPlan = value
+            })) {
+                ForEach(plans.indices, id: \.self) { offset in
+                    Text("\(offset + 1). \(plans[offset].displayTitle)").tag(offset)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+        if plans.indices.contains(index) {
+            TrainingPlanDocumentLoader(plan: plans[index], revision: revision, scrollTarget: $scrollTarget)
+                .id(index)
+        }
+    }
+}
+
+nonisolated struct TrainingPlanCollection: Codable, Sendable {
+    let plans: [TrainingPlan]
+
+    init(_ plans: [TrainingPlan]) { self.plans = plans }
+
+    init(from decoder: Decoder) throws {
+        // 旧缓存直接存储单份方案，新缓存使用非空数组。
+        let container = try decoder.singleValueContainer()
+        do { plans = try container.decode([TrainingPlan].self) }
+        catch DecodingError.typeMismatch(_, let context) where context.codingPath.count == decoder.codingPath.count {
+            plans = [try container.decode(TrainingPlan.self)]
+        }
+        guard !plans.isEmpty else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Empty training plans")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(plans)
     }
 }
 
@@ -190,7 +238,7 @@ nonisolated struct TrainingPlanDocumentModel: Sendable {
     let readingMinutes: Int
 
     init(plan: TrainingPlan) {
-        self.title = plan.title
+        self.title = plan.displayTitle
         let blocks = plan.blocks.map { block -> PlanBlock in
             switch block {
             case .paragraph(let text): return PlanBlock(paragraph: text)
@@ -232,7 +280,7 @@ private struct TrainingPlanDocumentLoader: View {
     @State private var document: TrainingPlanDocumentModel?
 
     var body: some View {
-        PlanDocument(title: plan.title, model: document, scrollTarget: $scrollTarget)
+        PlanDocument(title: plan.displayTitle, model: document, scrollTarget: $scrollTarget)
             .task(id: LoadKey(plan: plan, revision: revision)) {
                 let plan = plan
                 // 保持旧文档直到新文档在后台准备好；新文档在 actor 上整体替换，

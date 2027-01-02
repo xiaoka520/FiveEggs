@@ -50,23 +50,26 @@ struct LegalDocumentView: View {
     /// 许可证原文这类不含 Markdown 的文件：等宽、保留空行、不解析任何标记
     var plainText = false
 
+    @State private var content: LegalDocumentStore.Content?
+
     var body: some View {
         Group {
-            if let text = documentText {
-                if plainText {
-                    ScrollView {
-                        Text(text)
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: 760, alignment: .leading)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 24)
-                            .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    MarkdownView(text)
+            switch content {
+            case nil:
+                ProgressView()
+            case .plain(let text):
+                ScrollView {
+                    Text(text)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: 760, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity)
                 }
-            } else {
+            case .markdown(let blocks):
+                MarkdownView(blocks: blocks)
+            case .missing:
                 ContentUnavailableView(
                     "无法载入文档",
                     systemImage: "doc.questionmark",
@@ -76,15 +79,42 @@ struct LegalDocumentView: View {
         }
         .navigationTitle(title)
         .fiveEggsInlineTitle()
+        .task(id: resource) {
+            let result = await LegalDocumentStore.shared.document(
+                resource: resource, englishResource: englishResource, plainText: plainText
+            )
+            guard !Task.isCancelled else { return }
+            content = result
+        }
+    }
+}
+
+// 仅缓存随应用发布的固定文档，离开页面后再次打开可复用解析结果。
+private actor LegalDocumentStore {
+    static let shared = LegalDocumentStore()
+
+    enum Content: Sendable {
+        case plain(String)
+        case markdown([MarkdownView.Block])
+        case missing
     }
 
-    private var documentText: String? {
-        if Bundle.main.preferredLocalizations.first == "en",
-           let englishResource,
-           let text = Self.load(englishResource) {
-            return text
+    private var cache: [String: Content] = [:]
+
+    func document(resource: String, englishResource: String?, plainText: Bool) -> Content {
+        let preferred = Bundle.main.preferredLocalizations.first == "en" ? englishResource : nil
+        let key = preferred ?? resource
+        if let cached = cache[key] { return cached }
+        guard let text = preferred.flatMap(Self.load) ?? Self.load(resource) else { return .missing }
+        let result: Content
+        if plainText {
+            result = .plain(text)
+        } else {
+            var parser = Parser(text)
+            result = .markdown(parser.parse())
         }
-        return Self.load(resource)
+        cache[key] = result
+        return result
     }
 
     private static func load(_ resource: String) -> String? {
@@ -157,14 +187,9 @@ struct AGPLLicenseView: View {
 struct MarkdownView: View {
     let blocks: [Block]
 
-    init(_ text: String) {
-        var parser = Parser(text)
-        blocks = parser.parse()
-    }
-
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                     blockView(block)
                 }
@@ -214,7 +239,7 @@ struct MarkdownView: View {
         VStack(alignment: .leading, spacing: 10) {
             if !rows.isEmpty, !header.isEmpty {
                 // 每一行是“表头: 单元格”的纵向小卡，手机上不会被挤成三列
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
@@ -259,7 +284,7 @@ struct MarkdownView: View {
 // MARK: 块与行内
 
 extension MarkdownView {
-    enum Block {
+    nonisolated enum Block: Sendable {
         case heading(level: Int, Inline)
         case paragraph(Inline)
         case list([Inline])
@@ -267,12 +292,11 @@ extension MarkdownView {
         case rule
     }
 
-    /// 一段行内 Markdown，渲染时才解析粗体、链接
-    struct Inline {
-        let raw: String
+    nonisolated struct Inline: Sendable {
+        let attributed: AttributedString
 
-        var attributed: AttributedString {
-            (try? AttributedString(
+        init(raw: String) {
+            attributed = (try? AttributedString(
                 markdown: raw,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
             )) ?? AttributedString(raw)
@@ -282,7 +306,7 @@ extension MarkdownView {
 
 // MARK: - 解析
 
-private struct Parser {
+nonisolated private struct Parser {
     private let lines: [Substring]
     private var index = 0
     private var blocks: [MarkdownView.Block] = []
@@ -393,23 +417,6 @@ private struct Parser {
 
 #Preview {
     NavigationStack {
-        MarkdownView("""
-        # 隐私政策
-
-        **更新日期：** 2026年11月29日
-
-        FiveEggs 由 **曹恩铭** 独立开发，参见 [GitHub](https://github.com/xiaoka520/FiveEggs)。
-
-        ## 1. 处理的信息
-
-        | 信息类别 | 可能涉及的信息 | 处理目的 |
-        | --- | --- | --- |
-        | 身份认证 | 学号、密码 | 登录 |
-        | 教务信息 | 课程表 | 查询 |
-
-        - 第一点
-        - 第二点
-        """)
+        PrivacyPolicyView()
     }
-    .navigationTitle("预览")
 }

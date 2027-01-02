@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 import WUSTFoundation
 #if os(iOS)
 import UIKit
@@ -59,18 +60,20 @@ struct TimetableView: View {
     /// 横屏、超大字号这类一屏放不下的情况，才允许上下滚动
     @State private var pageOverflows = false
 
+    #if os(macOS)
+    private static let topPadding: CGFloat = 14
+    #else
     private static let topPadding: CGFloat = 6
+    #endif
     private static let bottomPadding: CGFloat = 10
     private static let pageMargin: CGFloat = 10
     #if os(macOS)
-    /// Mac 上用鼠标点，不需要 44pt 的手指触控区；照搬过来，按钮在 13pt 的正文旁边又大又空
-    private static let buttonSize: CGFloat = 30
-    private static let compactButtonHeight: CGFloat = 26
-    private static let arrowWidth: CGFloat = 32
+    private static let buttonSize: CGFloat = 36
+    private static let compactButtonHeight: CGFloat = 30
+    private static let arrowWidth: CGFloat = 38
     #else
-    /// 学期菜单、刷新、关闭按钮按 44pt 触控区来；“回到本周”和上下周箭头矮一些
     private static let buttonSize: CGFloat = 44
-    private static let compactButtonHeight: CGFloat = 36
+    private static let compactButtonHeight = buttonSize
     private static let arrowWidth: CGFloat = 44
     #endif
     /// 换周：课程卡片淡出、浮现
@@ -176,14 +179,12 @@ struct TimetableView: View {
             }
         }
         .background(AppPaletteBackground())
-        .onGeometryChange(for: Bool.self) { proxy in
+        .adaptiveLayout($fitsInspector) { size in
             #if os(macOS)
-            proxy.size.width >= 980
+            size.width >= 980
             #else
-            proxy.size.width >= 980 && proxy.size.width > proxy.size.height
+            size.width >= 980 && size.width > size.height
             #endif
-        } action: { wide in
-            fitsInspector = wide
         }
         .onChange(of: displayedMeetings) { _, meetings in
             if fitsInspector, let selectedMeeting, !meetings.contains(selectedMeeting) {
@@ -225,7 +226,11 @@ struct TimetableView: View {
         let shape = RoundedRectangle(cornerRadius: 20)
         return shape.fill(surface)
             #if os(macOS)
-            .overlay { shape.strokeBorder(Color.fiveEggsSeparator.opacity(0.5)) }
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Color.primary.opacity(0.55))
+                }
+            }
             #endif
     }
 
@@ -252,6 +257,9 @@ struct TimetableView: View {
             }
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        .modifier(DesktopCardHover(radius: 20))
+        #endif
         let tasks = upcomingTasks(at: now)
         summaryCard("待办任务", icon: "checkmark.square") {
             if tasks.isEmpty {
@@ -269,6 +277,9 @@ struct TimetableView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    #if os(macOS)
+                    .modifier(DesktopCardHover(radius: 10))
+                    #endif
                 }
             }
         }
@@ -536,6 +547,7 @@ struct TimetableView: View {
         .buttonStyle(.plain)
         .foregroundStyle(accent)
         .accessibilityLabel(Text("第 \(model.week) 周"))
+        .accessibilityIdentifier("timetable.week")
         .accessibilityHint(dynamicTypeSize.isAccessibilitySize ? "选择教学周" :
             (isWeekStripVisible ? "收起每周缩略图" : "展开每周缩略图"))
         .macTooltip("点按选择教学周，右键切换学期")
@@ -631,7 +643,8 @@ struct TimetableView: View {
         let isEnabled = (1...max(model.weekCount, 1)).contains(next)
 
         return Button {
-            switchWeek(to: next)
+            // A keyboard shortcut can outlive the layout that registered it.
+            switchWeek(to: model.week + offset)
         } label: {
             Image(systemName: icon)
                 .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 18, weight: .semibold) : .footnote.bold())
@@ -642,6 +655,7 @@ struct TimetableView: View {
         .foregroundStyle(accent.opacity(isEnabled ? 1 : 0.3))
         .disabled(!isEnabled)
         .keyboardShortcut(shortcut(offset < 0 ? .leftArrow : .rightArrow))
+        .accessibilityIdentifier(offset < 0 ? "timetable.previousWeek" : "timetable.nextWeek")
         .accessibilityLabel(title)
         .accessibilityInputLabels([Text(title), offset < 0 ? Text("上周") : Text("下周")])
         .macTooltip(title)
@@ -838,19 +852,10 @@ struct TimetableView: View {
 
     private func weekStrip(currentWeek: Int?, today: Int, isRevealed: Bool) -> some View {
         let weekCount = max(model.weekCount, 1)
-        var weekStarts: [Int: TimetableWeekStrip.WeekStart] = [:]
-        if let calendar = model.calendar {
-            for week in 1...weekCount {
-                if let monday = try? calendar.date(inWeek: week, on: .monday) {
-                    weekStarts[week] = TimetableWeekStrip.WeekStart(month: Int(monday.month), day: Int(monday.day))
-                }
-            }
-        }
-
         return TimetableWeekStrip(
             meetings: model.visibleTimetable?.meetings ?? [],
             weekCount: weekCount,
-            weekStarts: weekStarts,
+            calendar: model.calendar,
             selectedWeek: model.week,
             currentWeek: currentWeek,
             todayColumn: today,
@@ -927,7 +932,9 @@ struct TimetableView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Group {
-                if model.isLoading || !model.hasLoadedTerms || model.selectedTerm != nil {
+                if model.loadInterrupted {
+                    Button("重新获取", action: refresh).buttonStyle(.bordered)
+                } else if model.isLoading || !model.hasLoadedTerms || model.selectedTerm != nil {
                     ProgressView("正在加载课表")
                 } else {
                     ContentUnavailableView("暂无可用学期", systemImage: "calendar.badge.exclamationmark")
@@ -953,7 +960,7 @@ struct TimetableView: View {
         let day = chosenDay ?? Weekday(rawValue: (today ?? 0) + 1) ?? .monday
         let meetings = displayedMeetings.filter { $0.weekday == day }
         let entries = meetings.flatMap { meeting in
-            TimetableWeekGrid.runs(meeting.sections).map { (meeting: meeting, sections: $0) }
+            TimetableCampus.runs(meeting.sections).map { (meeting: meeting, sections: $0) }
         }.sorted { $0.sections.lowerBound < $1.sections.lowerBound }
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -1078,7 +1085,7 @@ struct TimetableView: View {
 
     /// 按整个学期的课程名排序取色，切换周次时同一门课颜色不变
     private var courseOrder: [String: Int] {
-        CourseTint.order(for: model.visibleTimetable?.meetings.map(\.name) ?? [])
+        model.courseOrder
     }
 
     // MARK: - 切换
@@ -1087,6 +1094,7 @@ struct TimetableView: View {
     /// 两周都有的课不动，没有了的课淡出，新出现的课浮上来，数字滚到新的值
     private func switchWeek(to week: Int) {
         guard week != model.week, (1...max(model.weekCount, 1)).contains(week) else { return }
+        AppDebug.performance.emitEvent("WeekSwitchAccepted")
         withAnimation(reduceMotion ? nil : Self.weekAnimation) {
             model.week = week
         }
@@ -1122,7 +1130,9 @@ struct TimetableView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 24))
                     .padding(16)
             }
+            #if !os(visionOS)
             .scrollDismissesKeyboard(.interactively)
+            #endif
             .frame(maxWidth: 472)
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollBounceBehavior(.basedOnSize)
@@ -1135,7 +1145,7 @@ struct TimetableView: View {
 
     private func courseDetails(_ meeting: CourseMeeting) -> some View {
         let weekday = TimetableWeekGrid.column(of: meeting).map { TimetableWeekGrid.weekdayTitles[$0] } ?? ""
-        let times = TimetableWeekGrid.runs(meeting.sections).map { sections in
+        let times = TimetableCampus.runs(meeting.sections).map { sections in
             campus.classTime(sections: sections, location: meeting.location)
                 .map(TimetableCampus.timeLabel) ?? String(localized: "时间待定")
         }
@@ -1212,7 +1222,7 @@ struct TimetableView: View {
     }
 
     private func ranges(_ numbers: [Int]) -> String {
-        TimetableWeekGrid.runs(numbers).map { group in
+        TimetableCampus.runs(numbers).map { group in
             group.lowerBound == group.upperBound
                 ? "\(group.lowerBound)"
                 : "\(group.lowerBound)–\(group.upperBound)"
@@ -1286,16 +1296,40 @@ private struct FillingVStack: Layout {
     var spacing: CGFloat
     var minHeight: CGFloat
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    struct Measurement {
+        let width: CGFloat
+        let spacing: CGFloat
+        let minHeight: CGFloat
+        let heights: [CGFloat]
+    }
+
+    func makeCache(subviews: Subviews) -> Measurement? { nil }
+
+    func updateCache(_ cache: inout Measurement?, subviews: Subviews) {
+        cache = nil
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Measurement?) -> CGSize {
         let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
         let sizes = measure(width: width, subviews: subviews)
+        cache = Measurement(width: width, spacing: spacing, minHeight: minHeight, heights: sizes)
         let total = sizes.reduce(0, +) + spacing * CGFloat(max(subviews.count - 1, 0))
         return CGSize(width: width, height: total)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Measurement?) {
+        // Consume only the matching sizing pass. A new proposal or changed
+        // subviews must measure again, including after Dynamic Type changes.
+        let heights: [CGFloat]
+        if let cached = cache, cached.width == bounds.width, cached.spacing == spacing,
+           cached.minHeight == minHeight, cached.heights.count == subviews.count {
+            heights = cached.heights
+        } else {
+            heights = measure(width: bounds.width, subviews: subviews)
+        }
+        cache = nil
         var y = bounds.minY
-        for (subview, height) in zip(subviews, measure(width: bounds.width, subviews: subviews)) {
+        for (subview, height) in zip(subviews, heights) {
             subview.place(
                 at: CGPoint(x: bounds.minX, y: y),
                 anchor: .topLeading,

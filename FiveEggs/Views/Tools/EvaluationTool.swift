@@ -225,7 +225,7 @@ private struct EvaluationCourses: View {
             }
         } catch {
             busy = false
-            if error as? TeachingEvaluationError == .staleSession {
+            if WUSTOperation.evaluation.failure(for: error).code == .staleSession {
                 message = "登录状态已变化，请重新选择课程并核对问卷。"
                 await reload(step: .refreshAfterStale, id: course.id)
             } else if error is TeachingEvaluationError {
@@ -363,7 +363,9 @@ private struct EvaluationEditor: View {
             }
             .clipped()
             .disabled(writing || (!sheet.canSave && !sheet.canSubmit))
+            #if !os(visionOS)
             .scrollDismissesKeyboard(.interactively)
+            #endif
             .academicPage()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !size.isAccessibilitySize {

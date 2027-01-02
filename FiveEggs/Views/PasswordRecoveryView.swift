@@ -361,7 +361,9 @@ struct PasswordRecoveryView: View {
         operation = Task {
             defer { operation = nil }
             do {
-                try await AppDebug.measure("passwordRecovery.\(step)") { try await action() }
+                try await WUSTOperation.recoverPassword.perform {
+                    try await AppDebug.measure("passwordRecovery.\(step)") { try await action() }
+                }
             } catch {
                 if !Task.isCancelled {
                     showError(error)
@@ -378,7 +380,7 @@ struct PasswordRecoveryView: View {
         if let recovery {
             let challenge = try await recovery.loadCaptcha()
             try Task.checkCancellation()
-            guard let image = captchaImage(challenge.image) else { throw RecoveryError.invalidResponse }
+            guard let image = captchaImage(challenge.image) else { throw WUSTOperation.recoverPassword.failure(for: WUSTFailureReason.business(.invalidImage)) }
             captcha = .school(challenge, image)
         } else {
             captcha = .review("4826")
@@ -455,7 +457,7 @@ struct PasswordRecoveryView: View {
                 sentCodeMethod = selected == .email ? nil : selected
                 code = ""
             } catch {
-                if case let RecoveryError.rejected(_, _, wait?) = error {
+                if let wait = WUSTOperation.recoverPassword.failure(for: error).retryAfterSeconds {
                     setResendDate(wait, for: selected)
                 }
                 if selected == .sms, resendDates[.sms] == nil { try? await refreshCaptcha() }
@@ -519,17 +521,20 @@ struct PasswordRecoveryView: View {
 
     private func showError(_ error: Error) {
         switch error {
+        case let failure as WUSTFailure:
+            if failure.recovery == .verifyInBrowser { needsOfficialRecovery = true }
+            errorMessage = campusErrorMessage(failure)
         case RecoveryError.invalidInput:
             errorMessage = String(localized: "请检查输入后重试。")
         case RecoveryError.additionalIdentityVerificationRequired:
             needsOfficialRecovery = true
             errorMessage = String(localized: "学校要求额外的身份验证，请前往学校页面继续。")
-        case let RecoveryError.rejected(_, message, _), let RecoveryError.passwordRejected(message):
-            errorMessage = message ?? String(localized: "学校未接受本次请求，请检查后重试。")
+        case RecoveryError.rejected, RecoveryError.passwordRejected:
+            errorMessage = WUSTOperation.recoverPassword.failure(for: error).localizedDescription
         case is URLError:
             errorMessage = String(localized: "无法连接学校服务，请检查网络后重试。")
         default:
-            errorMessage = String(localized: "找回密码暂时不可用，请重试或前往学校页面。")
+            errorMessage = WUSTOperation.recoverPassword.failure(for: error).localizedDescription
         }
     }
 

@@ -3,7 +3,7 @@
 "考试" = "Exams";
 "设置" = "Settings";
 "课程配色" = "Course Colors";
-"从 iPhone 同步" = "Sync from iPhone";
+"刷新" = "Refresh";
 "同步于 %@" = "Synced %@";
 "在配对的 iPhone 上打开五颗蛋并登录。" = "Open FiveEggs on your paired iPhone and sign in.";
 "前一天" = "Previous Day";
@@ -54,3 +54,22 @@
 "天后" = "days";
 "小时后" = "hr";
 "分钟后" = "min";
+"正在刷新课表和考试" = "Refreshing classes and exams";
+"一卡通" = "Campus Card";
+"请在 iPhone 登录一卡通并开启一卡通钥匙串同步。" = "Sign in to Campus Card on iPhone and enable Campus Card Keychain sync.";
+"校园卡余额" = "Card Balance";
+"暂不可用" = "Unavailable";
+"宿舍电费" = "Dorm Electricity";
+"剩余电量" = "Energy Left";
+"%@ 度" = "%@ kWh";
+"预估余额" = "Est. Balance";
+"电费余额" = "Balance";
+"暂无电表读数" = "No meter reading";
+"刷新失败，请检查网络或连接 iPhone。" = "Refresh failed. Check your network or connect to iPhone.";
+"请在 iPhone 设置电表" = "Set up your meter on iPhone";
+
+"预计还可用" = "Estimated time left";
+"%lld 天" = "%lld days";
+"照明" = "Lighting";
+"空调" = "AC";
+"电表 %lld" = "Meter %lld";

@@ -66,15 +66,15 @@ enum CampusTool: String, CaseIterable, Identifiable {
         switch self {
         case .evaluation: return ["评教"]
         case .grades: return ["成绩", "查成绩"]
-        case .exams: return ["考试"]
+        case .exams: return ["考试", "考场", "考试时间"]
         case .credits: return ["学分"]
         case .chaoxing: return ["超星", "学习通"]
         case .educg: return ["Educg"]
         case .pta: return ["拼题A"]
-        case .shuttle: return ["校车"]
+        case .shuttle: return ["校车", "校车时刻表", "班车"]
         case .notices: return ["通知"]
         case .laundry: return ["洗衣机", "饮水", "洗衣"]
-        case .campusCard: return ["校园卡余额", "宿舍电费", "电费"]
+        case .campusCard: return ["校园卡", "校园卡余额", "宿舍电费", "电费"]
         default: return []
         }
     }

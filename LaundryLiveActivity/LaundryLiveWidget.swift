@@ -16,7 +16,7 @@ struct LaundryLiveWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(context.attributes.washer, systemImage: "washer")
+                    Label(context.attributes.washer, systemImage: "washer").privacySensitive()
                         .offset(y: expandedSideContentOffset)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -29,7 +29,7 @@ struct LaundryLiveWidget: Widget {
                         if context.state.confirmedFinished {
                             Text("洗衣完成，请及时取衣").font(.subheadline.weight(.semibold))
                         }
-                        Text(context.attributes.shop).font(.caption).foregroundStyle(.secondary)
+                        Text(context.attributes.shop).privacySensitive().font(.caption).foregroundStyle(.secondary)
                     }
                 }
             } compactLeading: {
@@ -56,9 +56,9 @@ struct LaundryLiveWidget: Widget {
                     .foregroundStyle(.teal)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(attributes.washer).font(.headline).lineLimit(1)
+                    Text(attributes.washer).privacySensitive().font(.headline).lineLimit(1)
                     if family != .small {
-                        Text(attributes.shop).font(.caption).foregroundStyle(.secondary)
+                        Text(attributes.shop).privacySensitive().font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 4)

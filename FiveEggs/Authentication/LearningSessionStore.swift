@@ -219,56 +219,6 @@ struct LearningSessionStore<Snapshot: Codable> {
     }
 }
 
-struct LearningItem {
-    let service: String
-    let studentID: String
-    let cloud: Bool
-
-    private var query: [String: Any] {
-        let prefix = Bundle.main.bundleIdentifier ?? "top.listfx.FiveEggs"
-        return [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: prefix + (cloud ? ".learning.sync.v1." : ".") + service,
-            kSecAttrAccount as String: studentID,
-            kSecAttrSynchronizable as String: cloud,
-            kSecUseDataProtectionKeychain as String: true
-        ]
-    }
-
-    func read() throws -> Data? {
-        var search = query
-        search[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(search as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
-        guard cloud else { return data }
-        return try (data as NSData).decompressed(using: .lzfse) as Data
-    }
-
-    func write(_ data: Data) throws {
-        let encoded = cloud ? try (data as NSData).compressed(using: .lzfse) as Data : data
-        let values: [String: Any] = [
-            kSecValueData as String: encoded,
-            kSecAttrAccessible as String: cloud ? kSecAttrAccessibleWhenUnlocked : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        ]
-        var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(query.merging(values) { _, value in value } as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-    }
-
-    func remove() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
-    }
-}
-
 /// Keep campus SSO, library and teaching cookies out of the Chaoxing record.
 nonisolated struct ChaoxingCookie: Codable, Equatable, Sendable {
     let name: String

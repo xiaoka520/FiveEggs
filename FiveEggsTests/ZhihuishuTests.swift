@@ -185,6 +185,28 @@ struct ZhihuishuTests {
         #expect(!store.allowsAutomaticLogin)
     }
 
+    @Test func partialRefreshKeepsOnlyMissingLists() throws {
+        func task(_ id: String, _ batch: String, _ kind: String, name: String = "示例") throws -> ZhihuishuCourseTask {
+            try JSONDecoder().decode(ZhihuishuCourseTask.self, from: Data("""
+            {"id":"\(id)","course":{"kind":"shared","name":"\(name)","courseID":"1","recruitID":"\(batch)"},
+             "kind":"\(kind)","title":"同名","deadline":100,"allowsLateSubmission":false}
+            """.utf8))
+        }
+        let old = try task("a", "1", "assignment")
+        let completed = try task("b", "1", "exam")
+        let other = try task("c", "2", "assignment")
+        let fresh = try task("d", "1", "exam", name: "新名称")
+        let prior = [old, completed, other]
+        let merged = ZhihuishuSession.updatedTasks([fresh, fresh], previous: prior,
+            missing: [.tasks(fresh.course, .assignment)])
+        #expect(merged == [fresh, old])
+        #expect(ZhihuishuSession.updatedTasks([], previous: prior, missing: [.directory(.shared)]) == prior)
+        #expect(ZhihuishuSession.updatedTasks([], previous: prior, missing: [.tasks(old.course, .assignment)]) == [old])
+        #expect(ZhihuishuSession.updatedTasks([], previous: prior, missing: []).isEmpty)
+        #expect(!old.isExpired(at: Date(timeIntervalSinceReferenceDate: 99)))
+        #expect(old.isExpired(at: Date(timeIntervalSinceReferenceDate: 100)))
+    }
+
     @Test func accountLocalCache() async throws {
         let id = UUID().uuidString
         let store = ZhihuishuStore(studentID: id)

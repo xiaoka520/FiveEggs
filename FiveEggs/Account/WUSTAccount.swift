@@ -55,9 +55,21 @@ final class WUSTAccount {
         try save(in: context)
     }
 
-    static func cachedAvatar(studentID: String, in context: ModelContext) throws -> Data? {
-        guard let data = try find(studentID: studentID, in: context)?.encryptedAvatar else { return nil }
-        return try AccountDataVault.open(data, authenticating: avatarIdentity(studentID))
+    @MainActor
+    func restoredPresentation() -> (student: StudentProfile, avatar: Data?) {
+        let fallback = StudentProfile(studentID: studentID)
+        guard encryptedProfile != nil || encryptedAvatar != nil else { return (fallback, nil) }
+        // The caller has already selected the account. Damaged fields fail independently.
+        return (try? AccountDataVault.withReader { open in
+            let profile = encryptedProfile.flatMap { data -> StudentProfile? in
+                guard let bytes = try? open(data, Self.profileIdentity(studentID)),
+                      let decoded = try? JSONDecoder().decode(StudentProfile.self, from: bytes),
+                      decoded.studentID == studentID else { return nil }
+                return decoded
+            }
+            let avatar = encryptedAvatar.flatMap { try? open($0, Self.avatarIdentity(studentID)) }
+            return (profile ?? fallback, avatar)
+        }) ?? (fallback, nil)
     }
 
     // Keep distinct cookie jars inside the existing account-bound ciphertext.

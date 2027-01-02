@@ -84,6 +84,8 @@ final class WeLearnSession {
         start(allowSavedLogin: true)
     }
 
+    func waitForPreload() async { await request?.value }
+
     func preload() async {
         await request?.value
         guard !closed, !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
@@ -167,10 +169,13 @@ final class WeLearnSession {
                 try await persist(client)
                 guard self.client != nil, tasksRequested else { return }
                 // WF filters by completion status and sorts by deadline, undated last.
+                #if DEBUG
+                StartupTraffic.mark("WeLearnTasks")
+                #endif
                 let rows: [WeLearnPendingTask]
                 do {
-                    rows = try await client.pendingTasks()
-                } catch WeLearnLoginError.sessionNotConfirmed {
+                    rows = try await WUSTOperation.weLearnTasks.perform { try await client.fetchCourseTasks() }
+                } catch let failure as WUSTFailure where failure.code == .expired {
                     LearningLoginRetry.log("welearn", "sessionExpired")
                     // WF has already tried SSO. Retry only the same independent account.
                     guard !neededPassword, !client.account.isEmpty,
@@ -180,25 +185,36 @@ final class WeLearnSession {
                     self.client = renewed
                     try await persist(renewed)
                     guard self.client != nil else { return }
-                    rows = try await renewed.pendingTasks()
+                    rows = try await WUSTOperation.weLearnTasks.perform { try await renewed.fetchCourseTasks() }
                 }
                 try Task.checkCancellation()
                 LearningLoginRetry.log("welearn", "tasksFetched")
                 guard let current = self.client else { return }
+                let confirmed = try await LearningPreloader.confirmTasks(
+                    rows, populated: tasks?.isEmpty == false, completeEmpty: { $0.isEmpty }
+                ) {
+                    guard !closed, self.client === current else { throw CancellationError() }
+                    return try await current.fetchCourseTasks()
+                }
+                guard !closed, self.client === current else { return }
                 try await persist(current)
                 try Task.checkCancellation()
                 guard self.client != nil else { return }
                 let date = Date.now
-                let display = rows.map(WeLearnTaskRow.init)
+                let display = confirmed.map(WeLearnTaskRow.init)
                 tasks = display
                 fetchedAt = date
-                do { try taskCache.write(display, at: date, account: client.account, session: savedSnapshot) }
-                catch {
+                do {
+                    try await LearningRequest.write { [taskCache, savedSnapshot, account = current.account] in
+                        _ = try taskCache.write(display, at: date, account: account, session: savedSnapshot)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
                     LearningLoginRetry.log("welearn", "storageFailed", error: error)
                     storageFailure = true
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !campusReadCancelled(error) else { return }
                 LearningLoginRetry.log("welearn", "requestFailed", error: error)
                 if restoring, client == nil {
                     LearningLoginRetry.log("welearn", "failed", error: error)
@@ -209,7 +225,7 @@ final class WeLearnSession {
                         self.start(allowSavedLogin: true)
                     }
                 }
-                if error as? WeLearnLoginError == .sessionNotConfirmed {
+                if WUSTOperation.weLearnTasks.failure(for: error).code == .expired {
                     signOut(explicit: false)
                     expired = true
                 } else {
@@ -243,7 +259,7 @@ final class WeLearnSession {
                   try store.snapshot() == savedSnapshot else { return nil }
             prepareAccount(candidate.account)
             return candidate
-        } catch WeLearnLoginError.rejected {
+        } catch where WUSTOperation.weLearnLogin.failure(for: error).code == .denied {
             LearningLoginRetry.log("welearn", "rejected")
             return nil
         }
@@ -265,9 +281,12 @@ final class WeLearnSession {
                 try store.save(snapshot)
                 let previous = savedSnapshot
                 savedSnapshot = snapshot
-                try taskCache.renew(from: previous, to: snapshot, account: client.account)
+                try await LearningRequest.write { [taskCache, account = client.account] in
+                    try taskCache.renew(from: previous, to: snapshot, account: account)
+                }
+                try Task.checkCancellation()
             }
-        } catch WeLearnLoginError.invalidStep {
+        } catch where WUSTOperation.weLearnLogin.failure(for: error).code == .staleStep {
             // No confirmed replacement yet. Keep the existing Keychain snapshot.
             throw WeLearnLoginError.invalidStep
         } catch {
@@ -289,7 +308,7 @@ final class WeLearnSession {
     private func discardTasks() {
         tasks = nil
         fetchedAt = nil
-        do { try taskCache.clear() } catch {
+        do { try LearningRequest.clear { try taskCache.clear() } } catch {
             LearningLoginRetry.log("welearn", "storageFailed", error: error)
             storageFailure = true
         }

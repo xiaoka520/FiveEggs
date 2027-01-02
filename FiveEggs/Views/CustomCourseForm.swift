@@ -452,7 +452,7 @@ struct CustomCourseForm: View {
                 ? String(localized: "第 \(first)–\(last) 周（双周）")
                 : String(localized: "第 \(first)–\(last) 周（单周）")
         }
-        if TimetableWeekGrid.runs(sorted).count <= 3 {
+        if TimetableCampus.runs(sorted).count <= 3 {
             return String(localized: "第 \(Self.rangeText(sorted)) 周")
         }
         return String(localized: "共 \(sorted.count) 周")
@@ -483,7 +483,7 @@ struct CustomCourseForm: View {
 
     /// [1, 2, 3, 5] → “1–3、5”，和课程详情里的写法一样
     private static func rangeText(_ numbers: [Int]) -> String {
-        TimetableWeekGrid.runs(numbers)
+        TimetableCampus.runs(numbers)
             .map { $0.lowerBound == $0.upperBound ? "\($0.lowerBound)" : "\($0.lowerBound)–\($0.upperBound)" }
             .joined(separator: "、")
     }
@@ -935,7 +935,7 @@ private extension CustomCourseForm {
         private func bands(columns: Int) -> [ClosedRange<Int>] {
             let weeks = selection.filter { (1...limit).contains($0) }.sorted()
             if typeSize.isAccessibilitySize { return weeks.map { $0...$0 } }
-            return TimetableWeekGrid.runs(weeks).flatMap { run -> [ClosedRange<Int>] in
+            return TimetableCampus.runs(weeks).flatMap { run -> [ClosedRange<Int>] in
                 var pieces: [ClosedRange<Int>] = []
                 var start = run.lowerBound
                 while start <= run.upperBound {

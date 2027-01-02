@@ -72,12 +72,39 @@ final class ZhihuishuSession {
         clearTasks()
     }
 
+    func waitForPreload() async { await request?.value }
+
     func preload() async {
         await request?.value
         guard !closed, !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
               client != nil, !needsLogin, !failed else { return }
         refreshOnAppear()
         await request?.value
+    }
+
+    // WF task IDs include course kind, course ID, enrollment, task kind and task ID.
+    // A successful list replaces its old rows, even when a sibling list failed.
+    static func updatedTasks(_ rows: [ZhihuishuCourseTask], previous: [ZhihuishuCourseTask],
+                             missing: [ZhihuishuCourseTasks.MissingList]) -> [ZhihuishuCourseTask] {
+        var seen = Set<String>()
+        var result = rows.filter { seen.insert($0.id).inserted }
+        guard !missing.isEmpty else { return result }
+        for row in previous where !seen.contains(row.id) {
+            let unavailable = missing.contains { list in
+                switch list {
+                case .directory(let kind):
+                    return row.course.kind == kind
+                case .tasks(let course, let kind):
+                    return row.kind == kind && row.course.kind == course.kind
+                        && row.course.courseID == course.courseID && row.course.recruitID == course.recruitID
+                }
+            }
+            if unavailable {
+                seen.insert(row.id)
+                result.append(row)
+            }
+        }
+        return result
     }
 
     private func restoreTasks() {
@@ -233,10 +260,13 @@ final class ZhihuishuSession {
                 let newLogin = snapshotPending
                 if snapshotPending { try await saveSession(client, renewing: needsSSO) }
                 guard self.client != nil, tasksRequested else { return }
+                #if DEBUG
+                StartupTraffic.mark("ZhihuishuTasks")
+                #endif
                 let result: ZhihuishuCourseTasks
                 do {
-                    result = try await client.fetchCourseTasks()
-                } catch ZhihuishuLoginError.additionalVerificationRequired {
+                    result = try await WUSTOperation.zhihuishuCourses.perform { try await client.fetchCourseTasks() }
+                } catch let failure as WUSTFailure where failure.code == .gateway {
                     LearningLoginRetry.log("zhihuishu", "verificationRequired")
                     try Task.checkCancellation()
                     // A fresh login asking for verification needs the user. Do not loop.
@@ -249,21 +279,35 @@ final class ZhihuishuSession {
                     snapshotPending = true
                     try await saveSession(renewed, renewing: true)
                     guard self.client != nil else { return }
-                    result = try await renewed.fetchCourseTasks()
+                    result = try await WUSTOperation.zhihuishuCourses.perform { try await renewed.fetchCourseTasks() }
                 }
                 try Task.checkCancellation()
-                let rows = result.exams + result.assignments
+                guard let current = self.client else { return }
+                let confirmed = try await LearningPreloader.confirmTasks(
+                    result, populated: tasks?.isEmpty == false,
+                    completeEmpty: { $0.isComplete && $0.exams.isEmpty && $0.assignments.isEmpty }
+                ) {
+                    guard !closed, self.client === current else { throw CancellationError() }
+                    return try await current.fetchCourseTasks()
+                }
+                guard !closed, self.client === current else { return }
+                let rows = confirmed.exams + confirmed.assignments
                 LearningLoginRetry.log("zhihuishu", "tasksFetched")
-                fetchedAt = result.missingLists.isEmpty ? .now : nil
-                tasks = rows
-                issues = result.issues
-                do { try store.cache(rows, missing: result.missingLists) }
-                catch {
+                fetchedAt = confirmed.isComplete ? .now : nil
+                let updated = Self.updatedTasks(rows, previous: tasks ?? [], missing: confirmed.missingLists)
+                tasks = updated
+                issues = confirmed.issues
+                do {
+                    try await LearningRequest.write { [store, missing = confirmed.missingLists] in
+                        try store.cache(updated, missing: missing)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
                     LearningLoginRetry.log("zhihuishu", "storageFailed", error: error)
                     storageFailure = true
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !campusReadCancelled(error) else { return }
                 LearningLoginRetry.log("zhihuishu", "requestFailed", error: error)
                 if restoring, client == nil {
                     LearningLoginRetry.log("zhihuishu", "failed", error: error)
@@ -274,10 +318,10 @@ final class ZhihuishuSession {
                         self.start()
                     }
                 }
-                if case ZhihuishuLoginError.additionalVerificationRequired = error {
+                if WUSTOperation.zhihuishuCourses.failure(for: error).code == .gateway {
                     invalidateSession()
                 } else {
-                    if error is ZhihuishuCourseError || error is ZhihuishuListFailure {
+                    if error is WUSTFailure || error is ZhihuishuCourseError || error is ZhihuishuListFailure {
                         failureDetail = campusErrorMessage(error)
                     }
                     failed = true
@@ -302,7 +346,7 @@ final class ZhihuishuSession {
         tasks = nil
         fetchedAt = nil
         issues = []
-        storageFailure = !store.clearTasks()
+        storageFailure = !LearningRequest.clear { store.clearTasks() }
     }
 
     private func revokeAutomaticLogin() {
@@ -364,8 +408,8 @@ final class ZhihuishuSession {
 
 struct ZhihuishuStore {
     let studentID: String
-    private var identity: Data { Data("zhihuishu.tasks.\(studentID)".utf8) }
-    private var hash: String { SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined() }
+    nonisolated private var identity: Data { Data("zhihuishu.tasks.\(studentID)".utf8) }
+    nonisolated private var hash: String { SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined() }
     fileprivate var access: SchoolLearningAccess {
         SchoolLearningAccess(platform: .zhihuishu, studentID: studentID)
     }
@@ -374,7 +418,7 @@ struct ZhihuishuStore {
         nonmutating set { access.allowsAutomaticLogin = newValue }
     }
 
-    private var file: URL {
+    nonisolated private var file: URL {
         return URL.cachesDirectory.appending(path: "zhihuishu-\(hash)")
     }
 
@@ -393,7 +437,7 @@ struct ZhihuishuStore {
         return try encoder.encode(previous) == encoder.encode(current)
     }
 
-    func cache(_ rows: [ZhihuishuCourseTask], missing: [ZhihuishuCourseTasks.MissingList]) throws {
+    nonisolated func cache(_ rows: [ZhihuishuCourseTask], missing: [ZhihuishuCourseTasks.MissingList]) throws {
         guard missing.isEmpty else { return }
         let data = try AccountDataVault.seal(JSONEncoder().encode(rows), authenticating: identity)
         try data.write(to: file, options: .atomic)

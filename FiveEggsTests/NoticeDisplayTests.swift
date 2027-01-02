@@ -42,6 +42,47 @@ extension NoticeDisplayTests {
                                             sourceURL: url ?? NoticeSource.campus.listURL)
     }
 
+    @Test func clearingNoticeCacheEndsTheInitialLoad() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: UUID().uuidString, root: root)
+        var calls = 0
+        let feed = NoticeFeed(source: .campus) { _, _ in
+            calls += 1
+            if calls == 1 { try await cache.clear() }
+            return try page([calls])
+        }
+        await feed.load(nil, cache: cache)
+        #expect(feed.failure is CancellationError)
+        #expect(!feed.refreshing && !feed.hasPage && feed.rows.isEmpty)
+        await feed.load(nil, cache: cache)
+        #expect(!feed.failed && feed.rows.first?.notice.title == "通知 2")
+    }
+
+    @Test func freshNoticeAppearanceSkipsFetchButRefreshDoesNot() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = CampusCache(studentID: UUID().uuidString, root: root)
+        var calls = 0
+        func make() -> NoticeFeed {
+            NoticeFeed(source: .campus) { _, _ in
+                calls += 1
+                if calls == 3 { throw URLError(.cancelled) }
+                return try page([calls])
+            }
+        }
+        await make().load(nil, cache: cache)
+        let feed = make()
+        await feed.load(nil, cache: cache, onAppearance: true)
+        #expect(calls == 1 && feed.rows.first?.notice.title == "通知 1")
+        #expect(!feed.showingCache && !feed.refreshing)
+        await feed.load(nil, cache: cache)
+        #expect(calls == 2 && feed.rows.first?.notice.title == "通知 2")
+        await feed.load(nil, cache: cache)
+        #expect(!feed.failed && !feed.refreshing && !feed.showingCache)
+        #expect(feed.rows.first?.notice.title == "通知 2")
+    }
+
     @Test func appendsOnceAndStopsAtRepeatedPage() async throws {
         let second = try #require(URL(string: "https://www.wust.edu.cn/index/tzgg/2.htm"))
         var requests = 0

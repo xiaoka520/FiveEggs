@@ -40,20 +40,33 @@ struct CampusWidgetProvider: TimelineProvider {
     func timeline(at now: Date, data: CampusWidgetData?) -> Timeline<CampusWidgetEntry> {
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
         let dayAfterTomorrow = calendar.date(byAdding: .day, value: 1, to: tomorrow)!
-        let events = allEvents(around: now, data: data)
+        let days = kind == .timetable ? courseDays(around: now, count: 9, data: data) : []
+        let events = kind == .timetable ? days.dropLast().flatMap { $0 } : allEvents(around: now, data: data)
         let changes = events.flatMap { event in
             [event.start, event.end, displayUntil(event), relevanceWindow(event)?.start]
                 .compactMap { $0 }
         }
         let dates = Set([now, tomorrow] + changes.filter { now < $0 && $0 < dayAfterTomorrow }).sorted()
-        let entries = dates.map { entry(at: $0, data: data) }
+        // A timeline spans two calendar days. Reuse each day's lookahead for all
+        // changes within it, keeping tomorrow's extra day at the end of the range.
+        let nextEvents = kind == .timetable ? days.dropFirst().flatMap { $0 } : events
+        let todayCourses = days.first ?? []
+        let tomorrowCourses = days.dropFirst().first ?? []
+        let entries = dates.map { date in
+            entry(at: date, data: data, candidates: date < tomorrow ? events : nextEvents,
+                  today: date < tomorrow ? todayCourses : tomorrowCourses)
+        }
         return Timeline(entries: entries, policy: .after(dayAfterTomorrow))
     }
 
     func entry(at date: Date, data: CampusWidgetData?) -> CampusWidgetEntry {
-        let events = allEvents(around: date, data: data)
-            .filter { displayUntil($0).map { $0 > date } ?? false }
-        let today = courses(on: date, schedule: data?.schedule)
+        entry(at: date, data: data, candidates: allEvents(around: date, data: data),
+              today: kind == .timetable ? courses(on: date, schedule: data?.schedule) : [])
+    }
+
+    private func entry(at date: Date, data: CampusWidgetData?, candidates: [CampusWidgetEvent],
+                       today: [CampusWidgetEvent]) -> CampusWidgetEntry {
+        let events = candidates.filter { displayUntil($0).map { $0 > date } ?? false }
         let relevance = entryRelevance(events, at: date)
         let hasData = switch kind {
         case .timetable: data?.schedule != nil
@@ -98,10 +111,7 @@ struct CampusWidgetProvider: TimelineProvider {
     private func allEvents(around date: Date, data: CampusWidgetData?) -> [CampusWidgetEvent] {
         switch kind {
         case .timetable:
-            let day = calendar.startOfDay(for: date)
-            return (0...7).flatMap { offset in
-                courses(on: calendar.date(byAdding: .day, value: offset, to: day)!, schedule: data?.schedule)
-            }
+            return courseDays(around: date, count: 8, data: data).flatMap { $0 }
         case .exams:
             return (data?.exams ?? []).compactMap { exam in
                 guard let start = exam.start else { return nil }
@@ -121,6 +131,13 @@ struct CampusWidgetProvider: TimelineProvider {
                                          orderCreatedAt: washer.orderCreatedAt)
             }
             .sorted { ($0.end ?? .distantFuture, $0.name) < ($1.end ?? .distantFuture, $1.name) }
+        }
+    }
+
+    private func courseDays(around date: Date, count: Int, data: CampusWidgetData?) -> [[CampusWidgetEvent]] {
+        let day = calendar.startOfDay(for: date)
+        return (0..<count).map { offset in
+            courses(on: calendar.date(byAdding: .day, value: offset, to: day)!, schedule: data?.schedule)
         }
     }
 

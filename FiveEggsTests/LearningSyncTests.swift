@@ -423,7 +423,7 @@ struct LearningSyncTests {
             if attempts == 1 { throw URLError(.notConnectedToInternet) }
             switch challenge {
             case 0: throw EducgCaptchaRecognitionError.invalidImage
-            case 1: throw EducgLoginError.expired
+            case 1: throw WUSTOperation.educgLogin.failure(for: EducgLoginError.expired)
             default: throw EducgLoginError.rejected
             }
         }

@@ -99,6 +99,10 @@ struct CampusToolsHome: View {
         GeometryReader { geometry in
             let columnCount = type.isAccessibilitySize ? 1 : min(4, max(2, Int(geometry.size.width / 200)))
             let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
+            #if os(macOS)
+            let split = geometry.size.width >= 720 && type <= .xLarge
+            let wide = split && geometry.size.width >= 980
+            #endif
             let order = drag?.order ?? ToolOrder(savedOrder)
             let shortcuts = platforms(order, now: now)
             ScrollView {
@@ -152,12 +156,17 @@ struct CampusToolsHome: View {
                         #endif
                     }
                     #if os(macOS)
-                    if geometry.size.width >= 720 && type <= .xLarge {
-                        let academicCount = geometry.size.width >= 980 ? 6 : 3
+                    if split {
+                        let academicCount = min(wide ? 6 : 3, max(1, order.visible(tools, in: .academics).count))
                         category(.academics, order: order, columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: academicCount))
-                        let pair = Array(repeating: GridItem(.flexible(), spacing: 14), count: 2)
+                        let column = GridItem(.flexible(), spacing: 14)
+                        let pair = [column, column]
+                        let lifeCount = order.visible(tools, in: .life).count
+                        let splitFive = wide && lifeCount == 3 && order.visible(tools, in: .services).count == 2
+                        let available = min(geometry.size.width, 1050) - 44
                         HStack(alignment: .top, spacing: 14) {
-                            category(.life, order: order, columns: pair)
+                            category(.life, order: order, columns: splitFive ? [column, column, column] : pair)
+                                .frame(width: splitFive ? (available + 14) * 3 / 5 - 14 : nil)
                             category(.services, order: order, columns: pair)
                         }
                     } else {
@@ -167,9 +176,17 @@ struct CampusToolsHome: View {
                     categories(order: order, columns: columns)
                     #endif
                 }
+                #if os(macOS)
+                .animation(reduceMotion ? nil : .adaptiveLayout, value: split)
+                .animation(reduceMotion ? nil : .adaptiveLayout, value: wide)
+                #endif
                 .onChange(of: geometry.size.width) { drag = nil }
                 .padding(.horizontal, 22)
+                #if os(macOS)
+                .padding(.top, 18)
+                #else
                 .padding(.top, 10)
+                #endif
                 .padding(.bottom, 20)
                 .frame(maxWidth: 1050)
                 .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
@@ -222,8 +239,12 @@ struct CampusToolsHome: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text(group.title)
+                    #if os(macOS)
+                    .font(.headline)
+                    #else
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    #endif
                     .padding(.leading, 4)
                     .accessibilityAddTraits(.isHeader)
                 toolGrid(items, columns: columns)
@@ -236,6 +257,7 @@ struct CampusToolsHome: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                 ForEach(items) { tool in toolLink(tool, in: items) }
             }
+            .animation(reduceMotion || editing ? nil : .adaptiveLayout, value: columns.count)
         }
     }
 
@@ -271,6 +293,10 @@ struct CampusToolsHome: View {
         let pressing = pressed == tool && drag == nil
         let feedback: Animation = pressing ? .easeOut(duration: 0.12) : .spring(duration: 0.23, bounce: 0.23)
         return CampusToolCard(tool: tool, background: cardColor)
+            #if os(macOS)
+            .modifier(DesktopCardHover(radius: type.isAccessibilitySize ? 18 : (tool.usesMiniCard ? 14 : 22),
+                                       enabled: !editing && drag == nil))
+            #endif
             .modifier(ToolWiggle(active: editing && !lifted && !pressing && !reduceMotion, tool: tool))
             .modifier(ToolLiftEffect(raised: pressing, reduceMotion: reduceMotion))
             .animation(reduceMotion ? nil : feedback, value: pressing)
@@ -494,7 +520,11 @@ private struct CampusToolCard: View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         return VStack(alignment: .leading, spacing: 0) {
             Text(tool.title)
+                #if os(macOS)
+                .font(.body.weight(.semibold))
+                #else
                 .font(.subheadline.weight(.medium))
+                #endif
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 16)

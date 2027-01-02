@@ -84,7 +84,7 @@ enum EvaluationReceipt: Equatable {
         do {
             try await write()
             return .confirmed
-        } catch TeachingEvaluationError.staleSession {
+        } catch where WUSTOperation.evaluationChange.failure(for: error).code == .staleSession {
             return .stale
         } catch {
             return .unconfirmed

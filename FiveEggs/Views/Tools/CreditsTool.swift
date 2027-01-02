@@ -7,14 +7,45 @@ import WUSTFoundation
 // 每个课程分类是一块带小圆环的卡片，通选课用进度条，
 // 课程明细可以按“已通过 / 在修 / 未通过”快速筛选，学分画成一枚“学分币”。
 
+enum CreditRefreshIssue: String {
+    case session, report, other
+
+    init?(_ error: Error) {
+        guard let failure = error as? WUSTFailure, failure.code == .unexpectedContent else { return nil }
+        switch (failure.operation, failure.fieldPath) {
+        case (.teaching, ["sessionPage"]): self = .session
+        case (.credits, ["creditPage"]): self = .report
+        default: self = .other
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .session: String(localized: "教务会话校验页返回了无法识别的内容。")
+        case .report: String(localized: "教务系统返回了 JSON，无法读取学分表格。")
+        case .other: String(localized: "教务系统返回的内容无法识别。")
+        }
+    }
+
+    nonisolated static func record(_ event: WUSTDiagnosticEvent) {
+        guard let status = event.status else { return }
+        AppDebug.log("credits.response id=\(event.id) status=\(status) shape=\(String(describing: event.actual)) mime=\(String(describing: event.declared)) retries=\(event.retryCount)")
+    }
+}
+
 struct CreditsTool: View {
     let campus: CampusSession?
 
     var body: some View {
         ScrollView {
-            CachedToolQuery(metricKey: "credits.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchCreditProgress() } ?? ReviewSamples.credits() }) { progress in
-                let stats: CreditStats? = progress?.pastSemesterStatistics.map { stats in
-                    CreditStats(
+            CachedToolQuery(metricKey: "credits.v2", query: true, load: { _ in
+                guard let campus else { return try ReviewSamples.credits() }
+                return try await campus.readCredits()
+            }) { progress in
+                let stats: CreditStats? = progress?.pastSemesterStatistics.flatMap { stats -> CreditStats? in
+                    guard stats.completedCredits != nil || stats.completedCourseCount != nil ||
+                          stats.failedCourseCount != nil else { return nil }
+                    return CreditStats(
                         completedCredits: credit(stats.completedCredits),
                         completedCourses: stats.completedCourseCount.map { String($0) },
                         failedCourses: stats.failedCourseCount.map { String($0) },
@@ -77,6 +108,7 @@ private struct CreditGoal {
     }
 
     var remainingText: String? {
+        if required == 0 { return String(localized: "无最低学分要求") }
         if isDone { return String(localized: "已达标") }
         return AcademicCredit.remaining(earned, required).map { String(localized: "还差 \(credit($0)) 学分") }
     }
@@ -247,7 +279,7 @@ private struct CreditGoalTile: View {
     let goal: CreditGoal
 
     private var showsFullRing: Bool {
-        goal.isDone || (goal.required == 0 && (goal.earned ?? 0) > 0)
+        goal.required == 0 || goal.isDone
     }
 
     var body: some View {
@@ -277,9 +309,13 @@ private struct CreditGoalTile: View {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(credit(goal.earned)).rollingValue()
                         .font(.system(.title3, design: .rounded).weight(.bold))
-                    Text("/ \(credit(goal.required))").rollingValue()
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if goal.required == 0 {
+                        Text("学分").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("/ \(credit(goal.required))").rollingValue()
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if let remaining = goal.remainingText {
                     Text(remaining).rollingValue()

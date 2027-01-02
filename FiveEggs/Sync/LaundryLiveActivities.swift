@@ -125,7 +125,7 @@ enum LaundryLiveActivities {
                         shop: snapshot.order.shopName ?? String(localized: "物联网设备"), end: end, snapshot: snapshot)
     }
 
-    static func start(_ order: UJingOrder, version: Date, owner: LaundryAccountStorage) async throws {
+    static func start(_ order: SmartLaundryOrder, version: Date, owner: LaundryAccountStorage) async throws {
         guard let end = order.estimatedEndTime, end > .now else { return }
         try await start(id: order.activityID(version: version), owner: owner, washer: order.machineTitle,
                         shop: order.storeName ?? "U净", end: end)
@@ -150,7 +150,7 @@ enum LaundryLiveActivities {
 
     static func reconcile(_ snapshots: [LaundryOrderSnapshot], owner: LaundryAccountStorage, only id: String? = nil) async {
         for activity in ongoing where owner.ownsActivity(activity.attributes.ownerID) && activity.attributes.orderID != reviewOrderID
-            && !UJingOrder.isActivity(activity.attributes.orderID)
+            && !SmartLaundryOrder.isActivity(activity.attributes.orderID)
             && !activity.content.state.confirmedFinished && completionDismissals[activity.id] == nil
             && (id == nil || activity.attributes.orderID == id) {
             if let snapshot = snapshots.first(where: { $0.order.id == activity.attributes.orderID }) {
@@ -222,7 +222,7 @@ enum LaundryLiveActivities {
     }
 
     static func stopPangguai(owner: LaundryAccountStorage) async {
-        for activity in LaundryActivity.activities where !UJingOrder.isActivity(activity.attributes.orderID) &&
+        for activity in LaundryActivity.activities where !SmartLaundryOrder.isActivity(activity.attributes.orderID) &&
             activity.attributes.orderID != reviewOrderID && owner.ownsActivity(activity.attributes.ownerID) {
             await stop(activity.attributes.orderID, owner: owner)
         }

@@ -12,7 +12,7 @@ struct FiveEggsWatchApp: App {
             return page
         }
         #endif
-        return .laundry
+        return .timetable
     }()
 
     var body: some Scene {
@@ -20,6 +20,8 @@ struct FiveEggsWatchApp: App {
             NavigationStack {
                 let content = sync.snapshot?.content
                 TabView(selection: $page) {
+                    WatchCardView(sync: sync)
+                        .tag(WatchPage.card)
                     WatchLaundry(content: content)
                         .tag(WatchPage.laundry)
                     WatchTimetable(schedule: content?.schedule, campusStatus: content?.campusStatus,
@@ -32,6 +34,9 @@ struct FiveEggsWatchApp: App {
                 }
                 .tabViewStyle(.page(indexDisplayMode: .always))
                 .navigationTitle(page.title)
+            }
+            .onChange(of: page, initial: true) {
+                if page == .card { sync.refreshCard(manual: false) }
             }
             .onOpenURL { url in
                 guard let destination = CampusWidgetKind(url: url),
@@ -49,13 +54,14 @@ struct FiveEggsWatchApp: App {
 }
 
 private enum WatchPage: String {
-    case laundry, timetable, exams, settings
+    case card, laundry, timetable, exams, settings
 
     var title: LocalizedStringKey {
         switch self {
         case .laundry: "洗衣"
         case .timetable: "课表"
         case .exams: "考试"
+        case .card: "一卡通"
         case .settings: "设置"
         }
     }
@@ -72,14 +78,14 @@ private struct WatchSettings: View {
             }
 
             Section {
-                Button("从 iPhone 同步", systemImage: "arrow.clockwise") {
+                Button("刷新", systemImage: "arrow.clockwise") {
                     sync.requestRefresh(manual: true)
                 }
             } footer: {
                 if let message = sync.refreshMessage {
                     Text(message)
                 } else if let snapshot = sync.snapshot, snapshot.content != nil {
-                    Text("同步于 \(snapshot.sentAt.formatted(date: .abbreviated, time: .shortened))")
+                    Text("同步于 \((snapshot.academicRefreshAt ?? snapshot.sentAt).formatted(date: .abbreviated, time: .shortened))")
                 } else {
                     Text("在配对的 iPhone 上打开五颗蛋并登录。")
                 }

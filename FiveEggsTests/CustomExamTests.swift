@@ -5,6 +5,20 @@ import WUSTFoundation
 
 @MainActor
 struct CustomExamTests {
+    @Test func examUsesEditedIntervalAndShanghaiMidnight() throws {
+        let start = try #require(AcademicCalendar.shanghai.date(from: DateComponents(year: 2027, month: 1, day: 5)))
+        let end = start.addingTimeInterval(5400)
+        let timing = try #require(ExamTiming("2027-01-03 13:00~15:00", range: .init(start: start, end: end)))
+        #expect(timing.daysUntilStart(from: start.addingTimeInterval(-1)) == 1)
+        #expect(timing.phase(at: start) == .ongoing)
+        #expect(timing.phase(at: end) == .finished)
+        #expect(ExamTiming("2027年1月5日")?.start == start)
+        #expect(ExamTiming("2027-02-29") == nil)
+        #expect(ExamTiming("2027-01-05 25:10~15:00") == nil)
+        #expect(ExamTiming("2027-01-05 12:00~11:00") == nil)
+    }
+
+
     @Test func oldSyncOptionsPreserveChoicesAndRequireExamOptIn() throws {
         let old = Data(#"{"timetable":true,"customCourses":false,"preferences":false,"laundryAccount":true,"caches":false}"#.utf8)
         var options = try JSONDecoder().decode(CloudSyncOptions.self, from: old)

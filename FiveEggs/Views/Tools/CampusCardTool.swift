@@ -236,6 +236,10 @@ struct CampusCardResult {
         var error: String?
         var loading = true
         var history: MeterHistory?
+        var historicalSample: MeterSample? {
+            guard !loading, error != nil, !hasReading else { return nil }
+            return history?.samples.last
+        }
         var hasReading: Bool { quantity != nil || balance != nil || estimate != nil || price != nil }
     }
 
@@ -295,8 +299,12 @@ struct CampusCardSummary<Location: ElectricityChoice>: View {
                 }
             }
             .padding(18)
+            #if os(macOS)
+            .desktopToolWidth()
+            #else
             .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
+            #endif
         }
         .background(AppPaletteBackground())
         .sheet(isPresented: $choosing) {
@@ -331,7 +339,7 @@ struct CampusCardSummary<Location: ElectricityChoice>: View {
             if result.displayedCard == nil, let cardError = result.cardError {
                 Text(cardError)
             } else {
-                Text(result.displayedCard?.formatted(.currency(code: "CNY")) ?? "—").rollingValue()
+                Text(result.displayedCard?.formatted(.currency(code: "CNY")) ?? "—").rollingValue().maskCardBalanceInSwitcher()
                     .font(.system(.largeTitle, design: .rounded, weight: .bold))
             }
         }
@@ -392,6 +400,21 @@ private struct MeterCard: View {
                     Text("下方为上次查询结果。").font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            if let sample = meter.historicalSample {
+                LabeledContent("历史读数") {
+                    Text(sample.date, format: .dateTime.year().month().day().hour().minute())
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+                .accessibilityIdentifier("card.history.timestamp")
+                if let quantity = sample.quantity {
+                    LabeledContent("剩余电量") { Text("\(quantity, format: .number) 度") }
+                }
+                if let balance = sample.balance {
+                    LabeledContent(sample.measuredBalance == true ? LocalizedStringKey("电费余额") : LocalizedStringKey("电费余额（估算）")) {
+                        Text(balance, format: .currency(code: "CNY"))
+                    }
+                }
+            }
             if meter.error == nil || meter.hasReading {
                 Divider()
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
@@ -405,7 +428,10 @@ private struct MeterCard: View {
                     reading(meter.price) { Text("\($0, format: .number) 元/度") }
                 }
                 .font(.footnote).foregroundStyle(.secondary)
-                MeterStatistics(samples: meter.history?.samples ?? [], kind: MeterKind(meter.history?.meter.address ?? meter.address), color: style.color)
+            }
+            if meter.error == nil || meter.hasReading || meter.historicalSample != nil {
+                MeterStatistics(samples: meter.history?.samples ?? [], kind: MeterKind(meter.history?.meter.address ?? meter.address),
+                                color: style.color, showsForecast: meter.error == nil)
             }
         }
         .padding(18)

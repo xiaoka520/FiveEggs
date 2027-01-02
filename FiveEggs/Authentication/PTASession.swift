@@ -12,7 +12,7 @@ final class PTASession {
     private(set) var failure: String?
     private(set) var expired = false
     @ObservationIgnored private var closed = false
-    private var request: Task<Void, Never>?
+    private var request: LearningRequest?
     private let renew: @MainActor (String, String) async throws -> PTAClient
 
     var connected: Bool { snapshot != nil && !expired }
@@ -38,16 +38,15 @@ final class PTASession {
             }
             reset()
             snapshot = incoming
-            if let incoming {
-                entry = try? cache.read(session: incoming)
+            if snapshot != nil {
                 start(restoreOnly: true)
             } else {
-                try? cache.clear()
+                try? LearningRequest.clear { try cache.clear() }
                 resumeLogin()
             }
         } catch {
             LearningLoginRetry.log("pta", "storageFailed", error: error)
-            failure = error.localizedDescription
+            failure = String(localized: "无法读写本机学习数据，请稍后重试。")
         }
         return true
     }
@@ -59,7 +58,7 @@ final class PTASession {
             else { LearningLoginRetry.log("pta", "noSavedLogin") }
         } catch {
             LearningLoginRetry.log("pta", "storageFailed", error: error)
-            failure = error.localizedDescription
+            failure = String(localized: "无法读写本机学习数据，请稍后重试。")
         }
     }
 
@@ -75,27 +74,37 @@ final class PTASession {
             throw error
         }
         reset()
-        try? cache.clear()
+        try? LearningRequest.clear { try cache.clear() }
         client = candidate
         snapshot = value
         if !ProcessInfo.processInfo.isLowPowerModeEnabled { start(restoreOnly: false) }
     }
 
+    func waitForPreload() async { await request?.task.value }
+
     func refresh(force: Bool = false, preload: Bool = false) async {
-        await request?.value
+        while let request {
+            guard await request.needsFetchAfterJoining() else { return }
+        }
         if preload && (failure != nil || ProcessInfo.processInfo.isLowPowerModeEnabled) { return }
         guard !Task.isCancelled, connected, force || !LearningPreloader.isFresh(entry?.fetchedAt) else { return }
         start(restoreOnly: false)
-        await request?.value
+        await request?.task.value
     }
 
     private func start(restoreOnly: Bool) {
         guard !closed, !loading else { return }
         failure = nil
-        request = Task {
+        request = LearningRequest(restoreOnly: restoreOnly, task: Task {
             defer { if !Task.isCancelled { request = nil } }
             do {
                 try Task.checkCancellation()
+                if restoreOnly, entry == nil, let snapshot {
+                    let cached = await LearningRequest.cached { [cache] in try cache.read(session: snapshot) }
+                    try Task.checkCancellation()
+                    guard !closed, !reloadIfChanged() else { return }
+                    entry = cached
+                }
                 LearningLoginRetry.log("pta", restoreOnly ? "restore" : "refresh")
                 var tasks: [PTATask]?
                 do {
@@ -108,8 +117,11 @@ final class PTASession {
                         LearningLoginRetry.log("pta", restored == nil ? "snapshotExpired" : "snapshotRestored")
                     }
                     guard let client else { throw PTAError.loginRequired }
+                    #if DEBUG
+                    if !restoreOnly { StartupTraffic.mark("PTATasks") }
+                    #endif
                     if !restoreOnly { tasks = try await client.fetchCourseTasks() }
-                } catch PTAError.loginRequired {
+                } catch where WUSTOperation.ptaLogin.failure(for: error).code == .expired {
                     try Task.checkCancellation()
                     guard !reloadIfChanged() else { return }
                     client = nil
@@ -129,6 +141,16 @@ final class PTASession {
                 }
                 try Task.checkCancellation()
                 guard let client, !reloadIfChanged() else { return }
+                if let initial = tasks {
+                    let confirmed = try await LearningPreloader.confirmTasks(
+                        initial, populated: entry?.rows.isEmpty == false, completeEmpty: { $0.isEmpty }
+                    ) {
+                        guard !closed, !reloadIfChanged() else { throw CancellationError() }
+                        return try await client.fetchCourseTasks()
+                    }
+                    guard !closed, !reloadIfChanged() else { return }
+                    tasks = confirmed
+                }
                 let updated = client.sessionSnapshot()
                 let previous = snapshot
                 try store.save(updated)
@@ -136,23 +158,30 @@ final class PTASession {
                 LearningLoginRetry.log("pta", restoreOnly ? "connected" : "tasksFetched")
                 if let tasks {
                     let now = Date()
-                    entry = try cache.write(tasks, at: now, account: updated.account ?? "", session: updated)
+                    let saved = try await LearningRequest.write { [cache] in
+                        try cache.write(tasks, at: now, account: updated.account ?? "", session: updated)
+                    }
+                    try Task.checkCancellation()
+                    guard !closed, !reloadIfChanged() else { return }
+                    entry = saved
                 } else if entry != nil {
-                    try cache.renew(from: previous, to: updated, account: updated.account ?? "")
+                    try await LearningRequest.write { [cache] in
+                        try cache.renew(from: previous, to: updated, account: updated.account ?? "")
+                    }
                 }
-            } catch PTAError.captchaRequired {
+            } catch where WUSTOperation.ptaLogin.failure(for: error).code == .captchaRequired {
                 LearningLoginRetry.log("pta", "captchaRequired")
                 guard !Task.isCancelled, !reloadIfChanged() else { return }
                 client = nil
                 expired = true
                 failure = String(localized: "PTA 自动验证未完成，自动续登已暂停。")
-            } catch PTAError.mfaRequired {
+            } catch where WUSTOperation.ptaLogin.failure(for: error).code == .gateway {
                 LearningLoginRetry.log("pta", "mfaRequired")
                 guard !Task.isCancelled, !reloadIfChanged() else { return }
                 client = nil
                 expired = true
                 failure = String(localized: "PTA 要求多因素身份验证，自动续登已暂停。")
-            } catch PTAError.loginRequired, PTAError.loginRejected {
+            } catch where [.expired, .credentials].contains(WUSTOperation.ptaLogin.failure(for: error).code) {
                 LearningLoginRetry.log("pta", "loginRequiredOrRejected")
                 guard !Task.isCancelled, !reloadIfChanged() else { return }
                 client = nil
@@ -160,24 +189,26 @@ final class PTASession {
                 failure = String(localized: "请重新登录 PTA。")
             } catch {
                 LearningLoginRetry.log("pta", "failed", error: error)
-                if !Task.isCancelled { failure = error.localizedDescription }
+                if !Task.isCancelled, !campusReadCancelled(error) {
+                    failure = campusErrorMessage(WUSTOperation.ptaTasks.failure(for: error))
+                }
             }
-        }
+        })
     }
 
     func clearTasks() {
-        request?.cancel()
+        request?.task.cancel()
         request = nil
         entry = nil
-        do { try cache.clear() }
+        do { try LearningRequest.clear { try cache.clear() } }
         catch {
             LearningLoginRetry.log("pta", "storageFailed", error: error)
-            failure = error.localizedDescription
+            failure = String(localized: "无法读写本机学习数据，请稍后重试。")
         }
     }
 
     private func reset() {
-        request?.cancel()
+        request?.task.cancel()
         request = nil
         client = nil
         snapshot = nil
@@ -196,7 +227,7 @@ final class PTASession {
             try store.remove()
         } catch {
             LearningLoginRetry.log("pta", "storageFailed", error: error)
-            failure = error.localizedDescription
+            failure = String(localized: "无法读写本机学习数据，请稍后重试。")
         }
     }
 

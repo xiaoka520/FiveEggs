@@ -1,5 +1,31 @@
 import SwiftUI
 
+/// Refresh only when a task changes state. No recurring timer for a static list.
+struct LearningTimeline<Content: View>: View {
+    let dates: [Date]
+    @ViewBuilder let content: (Date) -> Content
+
+    @Environment(\.scenePhase) private var phase
+    @State private var lastBoundary = Date.distantPast
+
+    var body: some View {
+        content(max(lastBoundary, Date.now))
+            .task(id: phase == .active ? dates : nil) {
+                guard phase == .active else { return }
+                let start = Date.now
+                lastBoundary = start
+                for boundary in Set(dates).sorted() where boundary > start {
+                    while boundary > Date.now {
+                        do { try await Task.sleep(for: .seconds(max(0, boundary.timeIntervalSinceNow))) }
+                        catch { return }
+                    }
+                    guard !Task.isCancelled else { return }
+                    if boundary > lastBoundary { lastBoundary = boundary }
+                }
+            }
+    }
+}
+
 struct LearningRefreshButton: View {
     let loading: Bool
     let refresh: () -> Void

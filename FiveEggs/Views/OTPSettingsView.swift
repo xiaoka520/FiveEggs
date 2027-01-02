@@ -97,10 +97,9 @@ struct OTPSettingsView: View {
             }
         } catch is CancellationError {
             return
-        } catch AuthServerReAuthError.methodUnavailable(.otp) {
+        } catch where WUSTOperation.login.failure(for: error).code == .unavailableMethod {
             issue = "学校未向该账号开放安全令牌验证方式。"
-        } catch WUSTLoginClientError.notAuthenticated, AuthServerCredentialError.invalidCredentials,
-                PersonalCenterError.authenticationRequired {
+        } catch where [.expired, .credentials].contains(WUSTOperation.login.failure(for: error).code) {
             needsPassword = true
             if !password.isEmpty { issue = "账号或密码错误，请检查后重试。" }
         } catch {

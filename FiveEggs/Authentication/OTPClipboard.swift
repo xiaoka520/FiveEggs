@@ -17,12 +17,13 @@ final class OTPClipboard: NSObject {
                                                name: NSApplication.willTerminateNotification, object: nil)
     }
 
-    func copy(_ code: String, expiresAt: Date) -> Bool {
-        guard !code.isEmpty, expiresAt > .now else { return false }
+    func copy(_ code: String, expiresAt: Date?) -> Bool {
+        guard !code.isEmpty, (expiresAt ?? .distantFuture) > .now else { return false }
         expiry?.cancel()
         changeCount = nil
         let count = pasteboard.prepareForNewContents(with: .currentHostOnly)
         guard pasteboard.setString(code, forType: .string), pasteboard.changeCount == count else { return false }
+        guard let expiresAt else { return true }
         changeCount = count
         expiry = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(max(0, expiresAt.timeIntervalSinceNow))) }
@@ -43,6 +44,22 @@ final class OTPClipboard: NSObject {
         defer { changeCount = nil }
         guard let changeCount, pasteboard.changeCount == changeCount else { return }
         pasteboard.clearContents()
+    }
+}
+#else
+import UIKit
+import UniformTypeIdentifiers
+
+@MainActor
+struct OTPClipboard {
+    static let shared = OTPClipboard()
+
+    func copy(_ text: String, expiresAt: Date?) -> Bool {
+        guard !text.isEmpty, (expiresAt ?? .distantFuture) > .now else { return false }
+        var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
+        if let expiresAt { options[.expirationDate] = expiresAt }
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: text]], options: options)
+        return true
     }
 }
 #endif

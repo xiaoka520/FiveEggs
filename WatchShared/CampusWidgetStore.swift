@@ -54,7 +54,6 @@ nonisolated enum CampusWidgetStore {
         return try? JSONDecoder().decode(CampusWidgetData.self, from: data)
     }
 
-    @MainActor
     static func publish(_ content: WatchSnapshot.Content?) {
         guard #available(visionOS 26, *) else { return }
         guard let file else {
@@ -78,7 +77,7 @@ nonisolated enum CampusWidgetStore {
                 try FileManager.default.removeItem(at: file)
             }
         } catch {
-            logger.error("Could not save campus widgets: \(error.localizedDescription, privacy: .public)")
+            logger.error("Could not save campus widgets: \((error as NSError).code, privacy: .public)")
             return
         }
 

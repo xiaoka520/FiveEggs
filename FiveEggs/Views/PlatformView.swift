@@ -8,30 +8,40 @@ import UIKit
 typealias FiveEggsPlatformView = UIViewRepresentable
 #endif
 
+extension Animation {
+    static var adaptiveLayout: Animation { .smooth(duration: 0.25) }
+}
+
+private struct AdaptiveLayoutThreshold: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var wide: Bool
+    let matches: @Sendable (CGSize) -> Bool
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: Bool.self) { [matches] in matches($0.size) } action: { old, new in
+            // 首次测量直接排版，之后只在跨过分界点时过渡。
+            withAnimation(old != new && !reduceMotion ? .adaptiveLayout : nil) { wide = new }
+        }
+    }
+}
+
 extension View {
+    func adaptiveLayout(_ wide: Binding<Bool>, when matches: @escaping @Sendable (CGSize) -> Bool) -> some View {
+        modifier(AdaptiveLayoutThreshold(wide: wide, matches: matches))
+    }
+
+    /// Mac 由 NavigationStack 在标题栏提供返回按钮，根页面和弹窗不额外占行。
     @ViewBuilder
     func fiveEggsInlineTitle() -> some View {
         #if os(macOS)
         self
-            .navigationBarBackButtonHidden()
-            .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
-                FiveEggsBackButton()
-                    .padding(.leading, 12)
-                    .padding(.vertical, 8)
-            }
         #else
         navigationBarTitleDisplayMode(.inline)
         #endif
     }
 
-    /// 以 sheet 呈现的页面用这个：sheet 自带关闭方式，不要再加「上一级」。
-    @ViewBuilder
     func fiveEggsSheetTitle() -> some View {
-        #if os(macOS)
-        self
-        #else
-        navigationBarTitleDisplayMode(.inline)
-        #endif
+        fiveEggsInlineTitle()
     }
 
     @ViewBuilder
@@ -45,18 +55,28 @@ extension View {
 }
 
 #if os(macOS)
-/// 页面顶部左侧的「上一级」。只用于二级页面，根页面不调用 `fiveEggsInlineTitle()`。
-private struct FiveEggsBackButton: View {
-    @Environment(\.dismiss) private var dismiss
+struct DesktopCardHover: ViewModifier {
+    var radius: CGFloat
+    var enabled = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
 
-    var body: some View {
-        Button {
-            dismiss()
-        } label: {
-            Label("上一级", systemImage: "chevron.backward")
-        }
-        .labelStyle(.iconOnly)
-        .help("返回上一级")
+    func body(content: Content) -> some View {
+        let active = enabled && hovering
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .overlay {
+                shape.fill(Color.accentColor.opacity(active ? 0.065 : 0))
+                    .overlay {
+                        if contrast == .increased && active {
+                            shape.strokeBorder(Color.primary, lineWidth: 1)
+                        }
+                    }
+                    .allowsHitTesting(false)
+            }
+            .onHover { hovering = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: active)
     }
 }
 #endif
@@ -99,7 +119,9 @@ extension View {
     @ViewBuilder
     func fiveEggsSettingsForm() -> some View {
         #if os(macOS)
-        formStyle(.grouped).fiveEggsListBackground()
+        formStyle(.grouped)
+            .environment(\.defaultMinListRowHeight, 42)
+            .fiveEggsListBackground()
         #else
         fiveEggsListBackground()
         #endif

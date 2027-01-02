@@ -8,6 +8,37 @@ import WUSTFoundation
 struct AcademicCalendarTests {
     private let monday = WatchSnapshot.calendar.date(from: DateComponents(year: 2026, month: 3, day: 2))!
 
+    @Test func gapsDoNotBecomeClassTimeOrLoseTeachers() throws {
+        let calendar = try TeachingCalendar(referenceDate: AcademicDate(date: monday), referenceWeek: 1, totalWeeks: 18)
+        let first = CourseMeeting(name: "实验", weekday: .monday, weeks: [1], sections: [5, 1, 2, 6, 5], teacher: "甲")
+        let second = CourseMeeting(name: "数学", weekday: .tuesday, weeks: [1], sections: [3, 4], teacher: "乙")
+        let result = try #require(WatchScheduleBuilder.build(meetings: [first, second], calendar: calendar, campus: .huangjiahu))
+        #expect(result.meetings.map(\.sections) == [[1, 2], [5, 6], [3, 4]])
+        let noon = monday.addingTimeInterval(12 * 3600)
+        let next = try CampusShortcutData.next(result.schedule, after: noon)
+        #expect(next.start == monday.addingTimeInterval(14 * 3600))
+        var plan = AcademicEvents()
+        plan.addCourses(term: "test", schedule: result.schedule, meetings: result.meetings)
+        plan.addCourses(term: "test", schedule: result.schedule, meetings: result.meetings)
+        #expect(plan.ordered.count == 3)
+        #expect(!plan.ordered.contains { $0.start <= noon && $0.end > noon })
+        #expect(plan.ordered.last?.notes?.contains("乙") == true)
+        #expect(plan.ordered[1].notes?.contains("甲") == true)
+    }
+
+    @Test func sameTitleKeepsDifferentClassroomsAndPeriods() throws {
+        func lesson(_ teacher: String, _ room: String, _ sections: [Int]) -> CourseMeeting {
+            CourseMeeting(name: "实验", weekday: .monday, weeks: [1], sections: sections,
+                          teacher: teacher, location: room)
+        }
+        let rows = [lesson("甲", "A", [1]), lesson("乙", "A", [1]), lesson("甲", "B", [1]), lesson("甲", "A", [2])]
+        let column = TimetableWeekGrid.columns(for: rows, dayCount: 7, prioritizing: 1)[0]
+        let items = column.flatMap(\.items)
+        #expect(items.count == 3)
+        #expect(items.contains { $0.meeting.location == "B" })
+        #expect(items.contains { $0.sections == 2...2 })
+    }
+
     @Test func classDaysUseCampusHoursAndActualWeekNumbers() throws {
         let calendar = try TeachingCalendar(referenceDate: AcademicDate(date: monday), referenceWeek: 1, totalWeeks: 18)
         let meeting = CourseMeeting(name: "高数", weekday: .monday, weeks: [1,3,3], sections: [1,2],

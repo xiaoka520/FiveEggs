@@ -146,8 +146,10 @@ struct MeView: View {
                     profileCard(compactWidth: cardWidth)
                         .frame(width: expanded ? proxy.size.width - 40 : cardWidth)
                         .padding(20)
+                        .transition(.offset(x: -18).combined(with: .opacity))
                 }
             }
+            .animation(reduceMotion || expanded ? nil : .adaptiveLayout, value: wide)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(AppPaletteBackground())
             #if os(iOS)
@@ -316,6 +318,9 @@ struct MeView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        .modifier(DesktopCardHover(radius: 14, enabled: !selected))
+        #endif
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
     #endif
@@ -363,11 +368,16 @@ struct MeView: View {
                 }
             }
             .id(pane)
+            #if os(macOS)
+            .transition(reduceMotion ? .identity : .asymmetric(
+                insertion: .opacity.combined(with: .offset(y: 8)),
+                removal: .opacity
+            ))
+            #else
             .transition(reduceMotion ? .identity : .asymmetric(
                 insertion: .opacity.combined(with: .offset(x: -24)),
                 removal: .opacity.combined(with: .offset(x: 24))
             ))
-            #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
         } else {

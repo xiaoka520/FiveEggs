@@ -9,9 +9,13 @@ import WUSTFoundation
 
 struct ExamsTool: View {
     let campus: CampusSession?
+    #if DEBUG || FIVE_EGGS_BENCHMARK
+    static var emptyFixture: some View { ExamBoard(exams: []) }
+    #endif
     @AppStorage(TimetableCampus.storageKey) private var defaultCampus = TimetableCampus.huangjiahu
     @State private var term = ""
     @State private var category = ""
+    @State private var initializedCategory = false
     @State private var hasNoTerms = false
     @State private var draft: CustomExam?
     @State private var selectedExamID: UUID?
@@ -33,7 +37,7 @@ struct ExamsTool: View {
                     }
                     .buttonStyle(.plain)
                 }
-                CachedToolQuery(key: "exams.options.v2", query: true, load: { _ in try await campus?.request(replay: .readOnly) { try await $0.fetchExamQueryOptions() } ?? ReviewSamples.examOptions }) { options in
+                CachedToolQuery(key: "exams.options.v2", query: true, load: { _ in try await campus?.readExamOptions() ?? ReviewSamples.examOptions }) { options in
                     HStack(spacing: 8) {
                         AcademicFilterMenu(
                             title: "学期", systemImage: "calendar", allTitle: nil,
@@ -57,8 +61,13 @@ struct ExamsTool: View {
                             term = options.selectedTermID ?? options.terms.first?.id ?? ""
                         }
                     }
-                    .onAppear {
-                        if category.isEmpty { category = options.selectedCategoryID ?? "" }
+                    .onChange(of: options.categories, initial: true) {
+                        let ids = options.categories.map(\.id)
+                        guard !ids.isEmpty else { category = ""; return }
+                        // The empty ID is a real selection ("全部"), not an unset filter.
+                        guard !initializedCategory || !ids.contains(category) else { return }
+                        category = options.selectedCategoryID.flatMap { ids.contains($0) ? $0 : nil } ?? ids[0]
+                        initializedCategory = true
                     }
                 }
             }
@@ -72,7 +81,7 @@ struct ExamsTool: View {
                         ExamBoard(exams: customEntries)
                     } else if !term.isEmpty {
                         CachedToolQuery(metricKey: "exams.schedule", query: ExamQuery(termID: term, categoryID: category.isEmpty ? nil : category),
-                                        load: { query in try await campus?.request(replay: .readOnly) { try await $0.fetchExamSchedule(query: query) } ?? ReviewSamples.exams(query) }) { schedule in
+                                        load: { query in try await campus?.readExamSchedule(query) ?? ReviewSamples.exams(query) }) { schedule in
                             ExamBoard(exams: (schedule?.arrangements.map { ExamEntry($0) } ?? []) + customEntries, loading: schedule == nil)
                         }
                     } else if hasNoTerms {
@@ -132,7 +141,7 @@ private struct ExamEntry {
         location = TimetableClassroom.resolvedName(exam.location)
         seat = academicText(exam.seatNumber).flatMap { ["—", "-", "--"].contains($0) ? nil : $0 }
         fields = exam.fields.map { (name: $0.name, value: $0.value) }
-        timing = ExamTiming(time)
+        timing = ExamTiming(time, range: exam.timeRange)
         self.customAction = customAction
     }
 }
@@ -150,7 +159,7 @@ private struct ExamCountdown {
 /// 从教务系统的时间文本里尽力解析出开始、结束时间（北京时间）。
 /// 兼容 “2024-01-08 14:00-16:00”“2024年1月8日(星期一) 14:00~16:00” 等写法；
 /// 认不出日期时返回 nil。
-private struct ExamTiming {
+struct ExamTiming {
     enum Phase { case upcoming, ongoing, finished }
 
     let start: Date
@@ -165,7 +174,15 @@ private struct ExamTiming {
         pattern: #"(\d{1,2})\s*[:：]\s*(\d{2})"#
     )
 
-    init?(_ text: String?) {
+    init?(_ text: String?, range: ExamTimeRange? = nil) {
+        // Use the same interval as Calendar and Watch, including custom exam edits.
+        if let range {
+            guard range.start < range.end else { return nil }
+            start = range.start
+            end = range.end
+            hasClock = true
+            return
+        }
         guard let text else { return nil }
         let source = text as NSString
         let whole = NSRange(location: 0, length: source.length)
@@ -175,10 +192,13 @@ private struct ExamTiming {
               let year = Self.number(in: source, dateMatch, group: 1),
               let month = Self.number(in: source, dateMatch, group: 2),
               let day = Self.number(in: source, dateMatch, group: 3),
+              year > 0,
+              DateComponents(year: year, month: month, day: day).isValidDate(in: calendar),
               let dayStart = calendar.date(from: DateComponents(year: year, month: month, day: day))
         else { return nil }
 
-        let minutes: [Int] = Self.clockPattern.matches(in: text, range: whole).compactMap { match -> Int? in
+        let clocks = Self.clockPattern.matches(in: text, range: whole)
+        let minutes: [Int] = clocks.compactMap { match -> Int? in
             guard let hour = ExamTiming.number(in: source, match, group: 1),
                   let minute = ExamTiming.number(in: source, match, group: 2),
                   hour < 24, minute < 60
@@ -186,6 +206,7 @@ private struct ExamTiming {
             return hour * 60 + minute
         }
 
+        guard minutes.count == clocks.count, minutes.count <= 2 else { return nil }
         let start = dayStart.addingTimeInterval(TimeInterval((minutes.first ?? 0) * 60))
         var end: Date
         if minutes.count > 1 {
@@ -195,7 +216,7 @@ private struct ExamTiming {
         } else {
             end = start.addingTimeInterval(2 * 3600)
         }
-        if end <= start { end = start.addingTimeInterval(2 * 3600) }
+        guard end > start else { return nil }
 
         self.start = start
         self.end = end
@@ -241,7 +262,7 @@ private struct ExamTiming {
         return calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: start)).day ?? 0
     }
 
-    func badge(at now: Date) -> ExamBadge {
+    fileprivate func badge(at now: Date) -> ExamBadge {
         switch phase(at: now) {
         case .finished:
             return ExamBadge(text: String(localized: "已结束"), tone: .muted)
@@ -258,7 +279,7 @@ private struct ExamTiming {
         }
     }
 
-    func countdown(at now: Date) -> ExamCountdown {
+    fileprivate func countdown(at now: Date) -> ExamCountdown {
         switch phase(at: now) {
         case .finished:
             return ExamCountdown(value: "—", unit: String(localized: "已结束"))
@@ -419,23 +440,31 @@ private struct ExamTicketFace: View {
 
     var body: some View {
         let isFinished = exam.timing?.phase(at: now) == .finished
+        let hasStub = exam.campus != nil || exam.location != nil || exam.seat != nil
         VStack(spacing: 0) {
             ExamTicketHead(exam: exam, now: now, prominent: prominent)
                 .padding(18)
-            if exam.campus != nil || exam.location != nil || exam.seat != nil {
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.fiveEggsSecondarySystemGroupedBackground,
+                            in: ExamTicketPaper(perforation: hasStub ? .bottom : nil))
+            if hasStub {
                 ExamTicketStub(exam: exam, prominent: prominent)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 16)
-                    .background(prominent ? palette.buttonFill : Color.clear)
+                    .background(prominent ? palette.buttonFill : Color.fiveEggsSecondarySystemGroupedBackground,
+                                in: ExamTicketPaper(perforation: .top))
                     .overlay(alignment: .top) {
-                        // Center both notches on the color boundary without reserving a row.
-                        ExamPerforation(prominent: prominent).frame(height: 0)
+                        ExamDashedLine()
+                            .stroke(prominent ? Color.white.opacity(0.55) : Color.fiveEggsSeparator,
+                                    style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                            .padding(.horizontal, ExamTicketPaper.radius * 2)
+                            .frame(height: 1)
+                            .frame(height: 0)
+                            .accessibilityHidden(true)
                     }
             }
         }
-        .background(Color.fiveEggsSecondarySystemGroupedBackground)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        // 打孔线两端的半圆缺口靠 destinationOut 擦掉，必须先合成为一层
         .compositingGroup()
         .shadow(color: Color.black.opacity(isFinished ? 0 : 0.07), radius: 10, x: 0, y: 4)
         .overlay(alignment: .topTrailing) {
@@ -572,29 +601,20 @@ private struct ExamStubField: View {
     }
 }
 
-/// 虚线 + 两端半圆缺口
-private struct ExamPerforation: View {
-    let prominent: Bool
-    private let notch: CGFloat = 10
+/// 直接从票面和票根的背景路径扣出缺口，换列时无需混合黑色遮罩。
+private struct ExamTicketPaper: Shape {
+    static let radius: CGFloat = 10
+    let perforation: VerticalEdge?
 
-    var body: some View {
-        HStack(spacing: 0) {
-            Circle()
-                .fill(Color.black)
-                .frame(width: notch * 2, height: notch * 2)
-                .offset(x: -notch)
-                .blendMode(.destinationOut)
-            ExamDashedLine()
-                .stroke(prominent ? Color.white.opacity(0.55) : Color.fiveEggsSeparator,
-                        style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                .frame(height: 1)
-            Circle()
-                .fill(Color.black)
-                .frame(width: notch * 2, height: notch * 2)
-                .offset(x: notch)
-                .blendMode(.destinationOut)
+    func path(in rect: CGRect) -> Path {
+        guard let perforation else { return Path(rect) }
+        let y = perforation == .top ? rect.minY : rect.maxY
+        var holes = Path()
+        for x in [rect.minX, rect.maxX] {
+            holes.addEllipse(in: CGRect(x: x, y: y, width: 0, height: 0)
+                .insetBy(dx: -Self.radius, dy: -Self.radius))
         }
-        .accessibilityHidden(true)
+        return Path(rect).subtracting(holes)
     }
 }
 

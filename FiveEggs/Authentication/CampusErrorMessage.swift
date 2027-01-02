@@ -1,12 +1,13 @@
 import Foundation
 import WUSTFoundation
 
-/// Localize the app’s explanation while preserving any reason supplied by the university.
+/// Present only app text and sanitized SDK descriptions.
 func campusErrorMessage(_ error: Error) -> String {
     switch error {
-    case PasskeyRegistrationError.requestRejected(let endpoint, let code, let reason):
-        let message = String(localized: "学校请求失败（\(endpoint)，业务码 \(code)）。")
-        return message + (reason.map { " " + $0 } ?? "")
+    case let failure as WUSTFailure:
+        return failure.localizedDescription
+    case PasskeyRegistrationError.requestRejected, PasskeyRegistrationError.rejected:
+        return WUSTOperation.registerPasskey.failure(for: error).localizedDescription
     case PasskeyRegistrationError.unexpectedStatusCode(let status):
         return String(localized: "设备密钥请求失败（HTTP \(status)）。")
     case StudentInfoServiceError.unexpectedStatusCode(let status):
@@ -15,14 +16,18 @@ func campusErrorMessage(_ error: Error) -> String {
         return String(localized: "学籍信息缺少必要字段。")
     case ZhihuishuCourseError.directoriesFailed(let shared, let flipped):
         return String(localized: "共享课目录读取失败，\(campusErrorMessage(shared))翻转课目录读取失败，\(campusErrorMessage(flipped))")
-    case PasskeyRegistrationError.rejected(let code):
-        return String(localized: "学校未接受设备密钥请求（业务码 \(code)）。")
     case LocalPasskeyAuthenticator.Failure.storage(let code):
         return String(localized: "系统密钥操作失败（OSStatus \(code)）。")
     case AuthServerLoginError.unexpectedStatusCode(let status):
         return String(localized: "学校认证返回 HTTP \(status)。")
+    case is URLError, is DecodingError:
+        return WUSTOperation.transport.failure(for: error).localizedDescription
+    case let described as LocalizedError:
+        guard let message = described.errorDescription else { return String(localized: "暂时无法完成请求。") }
+        return Bundle.main.localizedString(forKey: message, value: nil, table: nil)
     default:
-        return Bundle.main.localizedString(forKey: error.localizedDescription, value: nil, table: nil)
+        // NSError can contain file URLs, response bodies or debug descriptions.
+        return String(localized: "暂时无法完成请求。")
     }
 }
 
@@ -41,5 +46,27 @@ extension AutomaticReAuthFailure {
         let reason = cause.map { Bundle.main.localizedString(forKey: $0, value: nil, table: nil) }
         let code = errorCode.map { String(localized: "错误码 \($0)。") }
         return [detail, reason, code].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+nonisolated func campusReadCancelled(_ error: Error) -> Bool {
+    if let failure = error as? WUSTFailure, case .network(.cancelled) = failure.reason { return true }
+    return error is CancellationError || (error as? URLError)?.code == .cancelled
+}
+
+// Export an allowlist, never the message, underlying NSError, field path or request.
+nonisolated struct CampusReadReport {
+    let code: String
+    let summary: String
+
+    init(_ failure: WUSTFailure) {
+        code = failure.code.rawValue
+        summary = [
+            "FiveEggs",
+            "operation=\(failure.operation)",
+            "code=\(code)",
+            "recovery=\(failure.recovery)",
+            "id=\(failure.diagnosticID.uuidString)"
+        ].joined(separator: "\n")
     }
 }

@@ -2,7 +2,7 @@ import LocalAuthentication
 import SwiftUI
 import WUSTFoundation
 
-struct OTPDeletionPrompt: DynamicProperty {
+struct OTPActionPrompt: DynamicProperty {
     let account: String?
     @Environment(ReviewDemoState.self) private var review: ReviewDemoState?
 
@@ -19,7 +19,13 @@ struct OTPDeletionPrompt: DynamicProperty {
         context = nil
     }
 
-    func authorize() async throws -> Bool {
+    func authorizeDeletion() async throws -> Bool {
+        try await authorize(reason: synced
+            ? String(localized: "验证身份以从所有同步设备删除安全令牌")
+            : String(localized: "验证身份以删除本机安全令牌"))
+    }
+
+    func authorize(reason: String) async throws -> Bool {
         guard context == nil else { return false }
         let request = LAContext()
         context = request
@@ -27,11 +33,9 @@ struct OTPDeletionPrompt: DynamicProperty {
             request.invalidate()
             if context === request { context = nil }
         }
-        let reason = synced
-            ? String(localized: "验证身份以从所有同步设备删除安全令牌")
-            : String(localized: "验证身份以删除本机安全令牌")
+        request.localizedFallbackTitle = ""
         do {
-            let approved = try await request.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            let approved = try await request.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
             return approved && context === request && !Task.isCancelled
         } catch {
             guard context === request, !Task.isCancelled else { return false }
@@ -66,16 +70,18 @@ struct OTPViewer: View {
     @State private var reading: OTPReading?
     @State private var symbol = "person.badge.key"
     @State private var issue: LocalizedStringKey?
-    private var deletion: OTPDeletionPrompt
+    private var tokenPrompt: OTPActionPrompt
 
     init(source: Source, delete: (() async throws -> Void)? = nil) {
         self.source = source
         self.delete = delete
         switch source {
-        case .school(let account): deletion = OTPDeletionPrompt(account: account)
-        case .review: deletion = OTPDeletionPrompt(account: nil)
+        case .school(let account): tokenPrompt = OTPActionPrompt(account: account)
+        case .review: tokenPrompt = OTPActionPrompt(account: nil)
         }
     }
+    @State private var copyingURL = false
+    @State private var copiedURL = false
     @State private var confirmingDeletion = false
 
     private var active: Bool { phase == .active && authorized && authentication == nil }
@@ -109,14 +115,45 @@ struct OTPViewer: View {
             }
             .onChange(of: phase) { _, newPhase in
                 // The biometric prompt itself can temporarily deactivate the scene.
-                if newPhase == .background { deletion.cancel() }
+                if newPhase == .background { tokenPrompt.cancel(); copyingURL = false }
                 if newPhase == .background || (newPhase == .inactive && authorized) { lock() }
             }
-            .onDisappear { lock(); deletion.cancel() }
+            .onDisappear { lock(); tokenPrompt.cancel(); copyingURL = false }
+            .task(id: copyingURL) {
+                guard copyingURL, case .school(let account) = source else { return }
+                defer { copyingURL = false }
+                do {
+                    guard try await tokenPrompt.authorize(reason: String(localized: "设置 URL 包含令牌密钥。验证身份以拷贝到本机。")) else { return }
+                } catch {
+                    issue = "生物识别未通过，未拷贝设置 URL。"
+                    return
+                }
+                do {
+                    let secret = try await OTPReading.secret(for: account)
+                    guard !Task.isCancelled, copyingURL, phase != .background else { return }
+                    guard let url = OTPAuthURI.standard(secret),
+                          OTPClipboard.shared.copy(url, expiresAt: nil) else {
+                        issue = "无法拷贝设置 URL。"
+                        return
+                    }
+                    copiedURL = true
+                } catch {
+                    if !Task.isCancelled { issue = "无法拷贝设置 URL。" }
+                }
+            }
+            .alert("已拷贝设置 URL", isPresented: $copiedURL) {} message: {
+                Text("请仅粘贴到可信的验证器中。")
+            }
             .toolbar {
                 if delete != nil {
                     Menu {
-                        Button(deletion.action, systemImage: "trash", role: .destructive) {
+                        if case .school = source {
+                            Button("拷贝设置 URL", systemImage: "doc.on.doc") {
+                                lock()
+                                copyingURL = true
+                            }
+                        }
+                        Button(tokenPrompt.action, systemImage: "trash", role: .destructive) {
                             lock()
                             confirmingDeletion = true
                         }
@@ -125,13 +162,13 @@ struct OTPViewer: View {
                     }
                 }
             }
-            .alert(deletion.title, isPresented: $confirmingDeletion) {
+            .alert(tokenPrompt.title, isPresented: $confirmingDeletion) {
                 Button("删除", role: .destructive) {
                     Task {
                         do {
-                            guard try await deletion.authorize() else { return }
+                            guard try await tokenPrompt.authorizeDeletion() else { return }
                         } catch {
-                            issue = OTPDeletionPrompt.failure
+                            issue = OTPActionPrompt.failure
                             return
                         }
                         do { try await delete?() }
@@ -140,7 +177,7 @@ struct OTPViewer: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text(deletion.message)
+                Text(tokenPrompt.message)
             }
             .alert("安全令牌暂不可用", isPresented: Binding(
                 get: { issue != nil }, set: { if !$0 { issue = nil } }
@@ -249,9 +286,14 @@ struct OTPViewer: View {
 
 private extension OTPReading {
     @concurrent static func current(for id: String) async throws -> Self {
+        try await Self(secret: secret(for: id), at: Date())
+    }
+
+    @concurrent static func secret(for id: String) async throws -> OTPSecret {
+        try Task.checkCancellation()
         guard let secret = try CampusOTPSecretStore().load(
             account: id, host: WUSTLoginClient.otpHost
         ) else { throw WUSTLoginClient.OTPNotConfiguredError() }
-        return try Self(secret: secret, at: Date())
+        return secret
     }
 }

@@ -39,9 +39,7 @@ struct ZhihuishuTool: View {
     }
 
     private func taskList(_ tasks: [ZhihuishuCourseTask]) -> some View {
-        let dates = Set(tasks.flatMap { [$0.startsAt, $0.deadline].compactMap { $0 } })
-        return TimelineView(.explicit([Date.distantPast] + dates.sorted())) { context in
-            let now = max(context.date, Date.now)
+        LearningTimeline(dates: tasks.flatMap { [$0.startsAt, $0.deadline].compactMap { $0 } }) { now in
             let active = tasks.filter { !$0.isExpired(at: now) }
             VStack(alignment: .leading, spacing: 16) {
                 if !session.issues.isEmpty && !session.loading {
