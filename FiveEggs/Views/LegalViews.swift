@@ -11,8 +11,8 @@ import SwiftUI
 
 enum LegalDocument {
     // Change either revision to invalidate the pair, including legacy privacy-only approvals.
-    static let privacyVersion = "2026-12-29"
-    static let termsVersion = "2026-12-29"
+    static let privacyVersion = "2027-01-03"
+    static let termsVersion = "2027-01-03"
     static let acceptanceKey = "acceptedLegalRevisions"
     static var revisions: String { "privacy=\(privacyVersion)&terms=\(termsVersion)" }
 }
@@ -25,7 +25,7 @@ struct LegalUpdateView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("用户服务协议新增设备计费、免密扣款和退款说明，并说明自动续登及同步设置。隐私政策补充了慧生活798用水与结算、支付宝小程序跳转和第三方联系方式。")
+                    Text("本次更新说明了一卡通交易与支付设置、失物招领和 Apple Watch 查询涉及的数据。拷贝安全令牌设置 URL 后，应用不会自动清除剪贴板，请在导入后及时覆盖。")
                     NavigationLink("用户服务协议") { TermsView() }
                     NavigationLink("隐私政策") { PrivacyPolicyView() }
                 }

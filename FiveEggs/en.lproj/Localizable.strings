@@ -1638,7 +1638,7 @@
 "显示今日安排" = "Show Today";
 "收起侧栏" = "Hide Inspector";
 "自动旋转" = "Auto-Rotate";
-"用户服务协议新增设备计费、免密扣款和退款说明，并说明自动续登及同步设置。隐私政策补充了慧生活798用水与结算、支付宝小程序跳转和第三方联系方式。" = "The Terms now explain device charges, password-free payments, refunds, automatic sign-in and sync settings. The Privacy Policy covers Life798 water use and billing, opening Alipay Mini Programs and third-party contact details.";
+"本次更新说明了一卡通交易与支付设置、失物招领和 Apple Watch 查询涉及的数据。拷贝安全令牌设置 URL 后，应用不会自动清除剪贴板，请在导入后及时覆盖。" = "This update explains how Campus Card transactions, payment settings, lost and found, and Apple Watch queries use your data. The app does not automatically clear the security token setup URL from the clipboard. Overwrite it after importing the token.";
 "保存密码并自动续登" = "Save Password and Sign In Automatically";
 "启用学习平台账密同步后，已保存的续登密码会通过 iCloud 钥匙串同步。" = "Saved renewal passwords sync through iCloud Keychain when learning platform credential sync is enabled.";
 "同意以下协议，并允许通过学校统一认证自动登录智慧树。授权可随学习平台同步，退出智慧树即可撤销。" = "Agree to the terms below and allow automatic campus sign-in to Zhihuishu. Permission can sync across devices. Sign out of Zhihuishu to revoke it.";
