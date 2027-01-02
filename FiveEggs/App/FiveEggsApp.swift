@@ -466,9 +466,6 @@ struct FiveEggsApp: App {
                 accountRuntime.shortcutDestination = .tool(tool)
             }
             .onOpenURL { url in
-                #if os(iOS)
-                if UJingAlipay.handle(url) { return }
-                #endif
                 guard let destination = CampusWidgetKind(url: url) else { return }
                 AppDebug.log("widget.open")
                 accountRuntime.loadSavedAccount()

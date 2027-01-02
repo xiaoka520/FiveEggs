@@ -56,5 +56,4 @@ Xcode 工程使用**同步文件夹**（`project.xcproj` 中 `"kind": "folder"`�
 
 ## 构建与测试
 
-- 首次构建 iOS 版前，在仓库根目录执行 `bash Scripts/install-alipay-sdk.sh`，详见 [README](../README.zh-CN.md)。
 - 包依赖钉在 `FiveEggs.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`。

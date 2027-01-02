@@ -1,30 +1,7 @@
 #if os(iOS)
-import AlipaySDK
 import PhotosUI
 import SwiftUI
 import WUSTFoundation
-
-@MainActor
-enum UJingAlipay {
-    static let scheme = "fiveeggs-ujing-pay"
-    static let returned = Notification.Name("FiveEggs.UJingAlipayReturned")
-
-    static func launch(_ order: String) {
-        LaundryDiagnostics.ujing("alipay.launch")
-        AlipaySDK.defaultService().payOrder(order, fromScheme: scheme) { _ in
-            Task { @MainActor in NotificationCenter.default.post(name: returned, object: nil) }
-        }
-    }
-
-    static func handle(_ url: URL) -> Bool {
-        guard url.scheme == scheme, url.host == "safepay" else { return false }
-        LaundryDiagnostics.ujing("alipay.return")
-        AlipaySDK.defaultService().processOrder(withPaymentResult: url) { _ in
-            Task { @MainActor in NotificationCenter.default.post(name: returned, object: nil) }
-        }
-        return true
-    }
-}
 
 struct UJingCheckoutView: View {
     let session: LaundrySession
@@ -121,7 +98,6 @@ struct UJingCheckoutView: View {
         .navigationTitle("扫码用机")
         .fiveEggsInlineTitle()
         .navigationBarBackButtonHidden(busy && (submitting || paying))
-        .onReceive(NotificationCenter.default.publisher(for: UJingAlipay.returned)) { _ in checkReturn() }
         .onChange(of: scene) { if scene == .active { checkReturn() } }
         .alert("确认创建洗衣订单？", isPresented: $confirmOrder) {
             Button("取消", role: .cancel) {}
@@ -192,7 +168,7 @@ struct UJingCheckoutView: View {
                     let action = try await session.authorizedUJing("prepareWalletPayment") { try await service.prepareWalletPayment(bill: bill, credential: $0) }
                     guard session.ujingModifiedAt == version else { return }
                     switch action {
-                    case .openCashier(let value): UJingAlipay.launch(value)
+                    case .openCashier: try await verify(bill.orderID)
                     case .openWalletURL(let url):
                         visitingAlipay = true
                         if !(await UIApplication.shared.open(url)) {
@@ -402,7 +378,7 @@ struct UJingCheckoutView: View {
     private func loadBill(_ id: String, _ device: SmartLaundryWasher) async throws {
         guard session.ujingModifiedAt == version else { return }
         bill = nil
-        let current = try await session.authorizedUJing("bill") { try await service.fetchBill(orderID: id, washer: device, credential: $0) }
+        let current = try await session.authorizedUJing("bill") { try await service.fetchBill(orderID: id, washer: device, credential: $0, allowSignedOrder: false) }
         if let selected, let mode = current.programID, mode != selected.id { throw SmartLaundryCheckoutError.mismatch }
         guard session.ujingModifiedAt == version else { return }
         bill = current
